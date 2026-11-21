@@ -86,9 +86,21 @@ target_link_libraries(mpvx
 
 target_compile_features(mpvx PRIVATE cxx_std_26)
 
+# Slint language edition: slint-project.json is the single source (the LSP and viewer read it
+# directly). slint_target_sources compiles .slint files, not the project file, so pass it on.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/slint-project.json" _SLINT_PROJECT_JSON)
+string(JSON MPVX_SLINT_EDITION GET "${_SLINT_PROJECT_JSON}" edition)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/slint-project.json")
+
+# The generated UI code is one ~2.7 MB translation unit by default; at -O3 it compiles serially
+# for minutes. Splitting it lets the build compile the pieces in parallel.
+set(MPVX_SLINT_COMPILATION_UNITS 8 CACHE STRING "Number of .cpp files the Slint compiler generates per target")
+
 # Compile Slint UI templates and link into executable
 slint_target_sources(mpvx
     ui/app-window.slint
+    EDITION ${MPVX_SLINT_EDITION}
+    COMPILATION_UNITS ${MPVX_SLINT_COMPILATION_UNITS}
 )
 
 # Linker RPATH & rpath-link configuration for Linux

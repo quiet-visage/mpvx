@@ -22,6 +22,8 @@ target_compile_features(mpvx_tests PRIVATE cxx_std_26)
 set(SLINT_COMPILER_ENV_VARS SLINT_EMIT_DEBUG_INFO=1)
 slint_target_sources(mpvx_tests
     ../ui/app-window.slint
+    EDITION ${MPVX_SLINT_EDITION}
+    COMPILATION_UNITS ${MPVX_SLINT_COMPILATION_UNITS}
 )
 unset(SLINT_COMPILER_ENV_VARS)
 
