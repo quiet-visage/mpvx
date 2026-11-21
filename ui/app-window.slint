@@ -360,7 +360,6 @@ export component MainWindow inherits Window {
     // HUD Auto-Hide Timer (250ms tick -> hide at 2500ms)
     hud-timer := Timer {
         interval: 250ms;
-        running: true;
         triggered => {
             if (root.hud-locked) {
                 root.pointer-idle-ms = 0;
@@ -378,8 +377,6 @@ export component MainWindow inherits Window {
     window-shell := Rectangle {
         x: 0px;
         y: 0px;
-        width: 100%;
-        height: 100%;
         background: Theme.canvas-bg;
         border-radius: (root.is-fullscreen || root.is-maximized) ? 0px : Theme.window-radius;
         clip: true;
@@ -591,8 +588,6 @@ export component MainWindow inherits Window {
         if root.active-popover != ActivePopover.None : TouchArea {
             x: 0px;
             y: 0px;
-            width: 100%;
-            height: 100%;
             clicked => {
                 root.reset-hud-timer();
                 root.active-popover = ActivePopover.None;
@@ -696,9 +691,6 @@ export component MainWindow inherits Window {
         Rectangle {
             x: 0px;
             y: 0px;
-            width: 100%;
-            height: 100%;
-            background: transparent;
             border-radius: parent.border-radius;
             border-width: (root.is-fullscreen || root.is-maximized) ? 0px : 1px;
             border-color: Theme.window-border;

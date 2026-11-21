@@ -66,7 +66,6 @@ export component VideoPicker inherits Rectangle {
         // Right: Main Content Pane
         main-pane := Rectangle {
             horizontal-stretch: 1;
-            background: transparent;
             clip: true;
 
             property <int> computed-cols: clamp(Math.floor((self.width - 16px) / 236px), 2, 8);
@@ -168,7 +167,6 @@ export component VideoPicker inherits Rectangle {
                         // The last row carries the mini player inset so it can scroll clear of the tile.
                         height: main-pane.dynamic-card-width * 9 / 16 + 70px
                             + (grid-row.row-index == root.direct-video-rows.length - 1 ? root.bottom-inset : 0px);
-                        background: transparent;
 
                         HorizontalLayout {
                             x: 0px;
@@ -231,7 +229,6 @@ export component VideoPicker inherits Rectangle {
                         // Direct Videos in Current Folder
                         for grid-row in root.direct-video-rows : Rectangle {
                             height: main-pane.dynamic-card-width * 9 / 16 + 70px;
-                            background: transparent;
 
                             HorizontalLayout {
                                 x: 0px;
@@ -258,7 +255,6 @@ export component VideoPicker inherits Rectangle {
                         // Subcategory Shelves
                         for shelf in root.shelves : ShelfRow {
                             section: shelf;
-                            show-see-all: true;
                             card-width: main-pane.dynamic-card-width;
                             see-all-clicked(fp) => { root.nav-selected(PickerNavKind.Folder, fp); }
                             video-clicked(path, resume) => { root.video-clicked(path, resume); }
@@ -278,8 +274,6 @@ export component VideoPicker inherits Rectangle {
 
     // Context Menu Backdrop & Popover
     if root.context-menu-open : TouchArea {
-        width: 100%;
-        height: 100%;
         clicked => { root.context-menu-open = false; }
     }
 

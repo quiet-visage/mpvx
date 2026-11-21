@@ -43,8 +43,6 @@ export component VideoView inherits Rectangle {
 
     // Viewport interaction layer (pointer movement, single-click, double-click fullscreen)
     viewport-touch := TouchArea {
-        width: 100%;
-        height: 100%;
         mouse-cursor: root.mini-mode ? MouseCursor.pointer
                     : (root.is-playing && !root.hud-visible) ? MouseCursor.none
                     : MouseCursor.default;
@@ -81,7 +79,6 @@ export component VideoView inherits Rectangle {
         height: 160px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        background: transparent;
 
         VerticalLayout {
             alignment: center;
@@ -146,10 +143,6 @@ export component VideoView inherits Rectangle {
 
         // Subtle translucent ring track
         Path {
-            width: parent.width;
-            height: parent.height;
-            viewbox-x: 0;
-            viewbox-y: 0;
             viewbox-width: 44;
             viewbox-height: 44;
             stroke: #ffffff26;
@@ -179,10 +172,6 @@ export component VideoView inherits Rectangle {
             property <angle> start-angle: 360deg * Math.mod(animation-tick() / 1ms, 750) / 750;
             property <angle> end-angle: self.start-angle + 110deg;
 
-            width: parent.width;
-            height: parent.height;
-            viewbox-x: 0;
-            viewbox-y: 0;
             viewbox-width: 44;
             viewbox-height: 44;
             stroke: Theme.icon-primary;
