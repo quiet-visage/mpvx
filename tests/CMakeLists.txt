@@ -6,7 +6,10 @@ add_executable(mpvx_tests
     test_picker_ui.cpp
     test_mini_player_ui.cpp
     test_reflect.cpp
+    test_config.cpp
+    ${MPVX_APP_SOURCES}
 )
+target_include_directories(mpvx_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
 target_link_libraries(mpvx_tests
     PRIVATE
@@ -45,6 +48,10 @@ if(UNIX AND NOT APPLE)
             "-Wl,-rpath-link,${_SLINT_DIR}"
         )
     endif()
+endif()
+
+if(MPVX_BUILD_FUZZERS)
+    add_subdirectory(fuzz)
 endif()
 
 include(CTest)

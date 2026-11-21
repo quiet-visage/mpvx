@@ -238,6 +238,7 @@ static_assert(sizeof(MpxtHeader) == 16);
     std::string_view home_dir = {});
 [[nodiscard]] std::filesystem::path resolve_xdg_state_dir(std::string_view home_dir = {});
 [[nodiscard]] std::filesystem::path resolve_xdg_cache_dir(std::string_view home_dir = {});
+[[nodiscard]] std::filesystem::path resolve_xdg_config_dir(std::string_view home_dir = {});
 
 [[nodiscard]] StringSlice normalize_video_title_to(std::string_view filename, StringArena& arena);
 [[nodiscard]] std::string normalize_video_title(std::string_view filename);
@@ -376,6 +377,10 @@ public:
         std::function<void(std::optional<std::string>)> on_finished);
     void reveal_in_file_manager(std::string_view path);
 
+    // Persistence on T3 (config.toml, state.toml): atomic, fsync'd, symlink-preserving.
+    // A later write to the same path replaces a pending one. Flushed by shutdown().
+    void write_file(std::filesystem::path path, std::string data);
+
     // Called on T0 inside slint::invoke_from_event_loop to drain coalesced outbox
     void flush_pending_updates_on_gui_thread();
 
@@ -420,6 +425,11 @@ private:
     bool pending_rescan_{true};
     bool pending_history_flush_{false};
     bool pending_index_flush_{false};
+    struct PendingWrite {
+        std::filesystem::path path;
+        std::string data;
+    };
+    std::vector<PendingWrite> pending_writes_;
 
     // Watch history & media index (owned by T3; short lock only for snapshot reads)
     mutable std::mutex state_mutex_;

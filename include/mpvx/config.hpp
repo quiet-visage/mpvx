@@ -1,0 +1,361 @@
+#pragma once
+
+// Reflection-driven configuration schema (docs/configuration-ui-spec.md §6, §7).
+//
+// Every setting is declared once, below, as an annotated member. The file reader and writer,
+// validation, Settings rows and the field table are generated from these declarations
+// (src/schema.hpp, src/config.cpp). Adding a setting means adding one member here.
+
+#include "mpvx/config_problem.hpp"
+#include "mpvx/reflect.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace mpvx {
+
+inline constexpr int64_t kConfigSchemaVersion = 1;
+
+// Settings categories that hold fields (the rail also has Overview, Keybinds and About).
+enum class Category : uint8_t { General, Playback, Video, Audio, Subtitles, Library, MiniPlayer };
+
+enum class SettingKind : uint8_t { Toggle, Segmented, Dropdown, Slider, LanguageList, Folder, Button };
+
+// --- Enumerations stored in the file ------------------------------------------------------
+
+enum class VolumeMax : uint8_t {
+    Normal [[=cfg::name("normal"), =cfg::label("100%")]],
+    Boost  [[=cfg::name("boost"),  =cfg::label("150%")]],
+};
+
+// Same enumerator names as mpvx::LoopMode, so enum_cast converts between them.
+enum class LoopModeSetting : uint8_t {
+    Off      [[=cfg::name("off"),      =cfg::label("Off")]],
+    File     [[=cfg::name("file"),     =cfg::label("File")]],
+    Playlist [[=cfg::name("playlist"), =cfg::label("Playlist")]],
+};
+
+enum class HwdecMode : uint8_t {
+    AutoSafe [[=cfg::name("auto-safe"), =cfg::label("Auto (safe)")]],
+    No       [[=cfg::name("no"),        =cfg::label("Off")]],
+    Vaapi    [[=cfg::name("vaapi"),     =cfg::label("VA-API")]],
+    Nvdec    [[=cfg::name("nvdec"),     =cfg::label("NVDEC")]],
+};
+
+enum class AspectMode : uint8_t {
+    Auto  [[=cfg::name("auto"),   =cfg::label("Auto")]],
+    R16_9 [[=cfg::name("16:9"),   =cfg::label("16:9")]],
+    R4_3  [[=cfg::name("4:3"),    =cfg::label("4:3")]],
+    R2_35 [[=cfg::name("2.35:1"), =cfg::label("2.35:1")]],
+};
+
+enum class SubAuto : uint8_t {
+    No    [[=cfg::name("no"),    =cfg::label("Off")]],
+    Exact [[=cfg::name("exact"), =cfg::label("Exact name")]],
+    Fuzzy [[=cfg::name("fuzzy"), =cfg::label("Fuzzy")]],
+};
+
+enum class FpsCap : uint8_t {
+    FullRate [[=cfg::name("full-rate"), =cfg::label("Full rate")]],
+    Fps30    [[=cfg::name("30"),        =cfg::label("30 fps")]],
+};
+
+// Same enumerator names as the Slint MiniCorner enum.
+enum class Corner : uint8_t {
+    BottomRight [[=cfg::name("bottom-right"), =cfg::label("Bottom right")]],
+    BottomLeft  [[=cfg::name("bottom-left"),  =cfg::label("Bottom left")]],
+    TopRight    [[=cfg::name("top-right"),    =cfg::label("Top right")]],
+    TopLeft     [[=cfg::name("top-left"),     =cfg::label("Top left")]],
+};
+
+// --- config.toml sections ------------------------------------------------------------------
+
+struct InterfaceConfig {
+    [[=cfg::label("Hide controls after"), =cfg::help("Player controls fade out after this much pointer inactivity."),
+      =cfg::range{1000, 10000, 500}, =cfg::unit("ms")]]
+    int hud_hide_delay_ms = 2500;
+
+    [[=cfg::label("Remember sidebar"), =cfg::help("Restore the library sidebar as you left it.")]]
+    bool remember_sidebar = true;
+
+    friend bool operator==(const InterfaceConfig&, const InterfaceConfig&) = default;
+};
+
+struct PlaybackConfig {
+    [[=cfg::label("Default speed"), =cfg::help("Each session starts at this speed. The player popover changes it for the current session only."),
+      =cfg::range{0.25, 4.0, 0.05}, =cfg::unit("×")]]
+    double speed = 1.0;
+
+    [[=cfg::label("Seek step"), =cfg::help("Left / Right arrows seek by this amount."),
+      =cfg::range{1, 60, 1}, =cfg::unit("s")]]
+    int seek_step_s = 5;
+
+    [[=cfg::label("Volume step"), =cfg::help("Up / Down arrows change the volume by this amount."),
+      =cfg::range{1, 20, 1}, =cfg::unit("%")]]
+    int volume_step = 5;
+
+    [[=cfg::label("Maximum volume"), =cfg::help("Boost allows amplification up to 150%.")]]
+    VolumeMax volume_max = VolumeMax::Boost;
+
+    [[=cfg::label("Remember volume"), =cfg::help("Start at the volume you last used.")]]
+    bool remember_volume = true;
+
+    [[=cfg::label("Resume where you left off"), =cfg::help("Continue partly watched videos from the last position.")]]
+    bool resume = true;
+
+    [[=cfg::label("Loop mode"), =cfg::help("Default loop behaviour for new sessions.")]]
+    LoopModeSetting loop_mode = LoopModeSetting::Off;
+
+    friend bool operator==(const PlaybackConfig&, const PlaybackConfig&) = default;
+};
+
+struct VideoConfig {
+    [[=cfg::label("Hardware decoding"), =cfg::help("Auto (safe) uses the GPU only for codecs mpv considers stable.")]]
+    HwdecMode hwdec = HwdecMode::AutoSafe;
+
+    [[=cfg::label("Aspect ratio"), =cfg::help("Override the video's aspect ratio. Auto uses the file's own.")]]
+    AspectMode aspect = AspectMode::Auto;
+
+    friend bool operator==(const VideoConfig&, const VideoConfig&) = default;
+};
+
+struct AudioConfig {
+    [[=cfg::label("Preferred languages"), =cfg::help("ISO 639 codes in order of preference, e.g. jpn, eng."),
+      =cfg::languages{}]]
+    std::vector<std::string> languages;
+
+    friend bool operator==(const AudioConfig&, const AudioConfig&) = default;
+};
+
+struct SubtitlesConfig {
+    [[=cfg::label("Preferred languages"), =cfg::help("ISO 639 codes in order of preference, e.g. eng, jpn."),
+      =cfg::languages{}]]
+    std::vector<std::string> languages;
+
+    [[=cfg::label("Show subtitles"), =cfg::help("Display the selected subtitle track when a file starts.")]]
+    bool visible = true;
+
+    [[=cfg::label("Load external files"), =cfg::help("Load subtitle files next to the video: exact name match, or fuzzy.")]]
+    SubAuto auto_load = SubAuto::Exact;
+
+    friend bool operator==(const SubtitlesConfig&, const SubtitlesConfig&) = default;
+};
+
+struct LibraryConfig {
+    [[=cfg::label("Library folder"), =cfg::help("The folder the library scans. Empty uses your XDG Videos folder.")]]
+    std::filesystem::path root;  // empty = resolve_xdg_videos_dir()
+
+    [[=cfg::label("Thumbnails"), =cfg::help("Generate preview images for videos.")]]
+    bool thumbnails = true;
+
+    [[=cfg::label("Clear thumbnail cache"), =cfg::help("Delete generated thumbnails. They are rebuilt as needed.")]]
+    cfg::action clear_thumbnail_cache;
+
+    [[=cfg::label("Clear watch history"), =cfg::help("Forget positions and watched marks for every video."),
+      =cfg::danger{}]]
+    cfg::action clear_watch_history;
+
+    friend bool operator==(const LibraryConfig&, const LibraryConfig&) = default;
+};
+
+struct MiniConfig {
+    [[=cfg::label("Frame rate"), =cfg::help("Cap the mini player at 30 fps to save power. The player popover changes it for the current session only.")]]
+    FpsCap fps_cap = FpsCap::FullRate;
+
+    [[=cfg::label("Corner"), =cfg::help("Where the mini player docks.")]]
+    Corner corner = Corner::BottomRight;
+
+    [[=cfg::label("Remember last corner"), =cfg::help("Dock where you last dropped the mini player.")]]
+    bool corner_follows_last = true;
+
+    friend bool operator==(const MiniConfig&, const MiniConfig&) = default;
+};
+
+struct Config {
+    [[=cfg::label("General"), =Category::General]]       InterfaceConfig interface;
+    [[=cfg::label("Playback"), =Category::Playback]]     PlaybackConfig playback;
+    [[=cfg::label("Video"), =Category::Video]]           VideoConfig video;
+    [[=cfg::label("Audio"), =Category::Audio]]           AudioConfig audio;
+    [[=cfg::label("Subtitles"), =Category::Subtitles]]   SubtitlesConfig subtitles;
+    [[=cfg::label("Library"), =Category::Library]]       LibraryConfig library;
+    [[=cfg::label("Mini Player"), =Category::MiniPlayer]] MiniConfig mini;
+
+    friend bool operator==(const Config&, const Config&) = default;
+};
+
+// --- state.toml: remembered UI state, never shown in Settings (spec §7.1) ------------------
+
+enum class SettingsPage : uint8_t {
+    Overview, General, Playback, Video, Audio, Subtitles, Library, MiniPlayer, Keybinds, About,
+};
+
+struct PlayerState {
+    [[=cfg::range{0, 150, 0}]] double volume = 100.0;
+    friend bool operator==(const PlayerState&, const PlayerState&) = default;
+};
+struct InterfaceState {
+    bool sidebar_open = true;
+    SettingsPage last_settings_page = SettingsPage::General;
+    friend bool operator==(const InterfaceState&, const InterfaceState&) = default;
+};
+struct MiniPlayerState {
+    Corner corner = Corner::BottomRight;
+    friend bool operator==(const MiniPlayerState&, const MiniPlayerState&) = default;
+};
+struct WindowState {
+    [[=cfg::range{0, 16384, 1}]] int width = 0;   // 0 = not recorded
+    [[=cfg::range{0, 16384, 1}]] int height = 0;
+    bool maximized = false;
+    friend bool operator==(const WindowState&, const WindowState&) = default;
+};
+
+struct State {
+    [[=cfg::state{}]] PlayerState player;
+    [[=cfg::state{}]] InterfaceState interface;
+    [[=cfg::state{}]] MiniPlayerState mini;
+    [[=cfg::state{}]] WindowState window;
+    friend bool operator==(const State&, const State&) = default;
+};
+
+// --- Field table (generated) ---------------------------------------------------------------
+
+using FieldId = uint16_t;
+
+struct FieldMeta {
+    FieldId id;
+    SettingKind kind;
+    Category category;
+    uint64_t key_hash;           // FNV-1a 64 of "section.key"
+    const char* section;         // "playback"
+    const char* key;             // "seek_step_s"
+    const char* section_label;   // "Playback"
+    const char* label;
+    const char* help;            // "" if none
+    const char* unit;            // "" if none
+    const char* was;             // migration alias "old_section.old_key", or "" if none
+    double min, max, step;       // cfg::range (0 for non-numbers)
+    bool has_range;
+    bool is_integer;
+    bool danger;
+    std::span<const char* const> choice_names;   // enums: file spellings
+    std::span<const char* const> choice_labels;  // enums: display labels
+};
+
+// monostate: Button. bool: Toggle. double: Slider. size_t: enum index. string: Folder (UTF-8
+// path). vector<string>: LanguageList.
+using FieldValue = std::variant<std::monostate, bool, double, std::size_t, std::string, std::vector<std::string>>;
+
+enum class SetStatus : uint8_t { Ok, Adjusted, Invalid };
+struct SetResult {
+    SetStatus status{SetStatus::Ok};
+    std::string message;  // why the value was adjusted or rejected
+};
+
+[[nodiscard]] std::span<const FieldMeta> config_fields() noexcept;
+[[nodiscard]] std::optional<FieldId> find_config_field(std::string_view section, std::string_view key) noexcept;
+[[nodiscard]] FieldValue get_field(const Config&, FieldId);
+SetResult set_field(Config&, FieldId, const FieldValue&);
+[[nodiscard]] bool field_is_default(const Config&, FieldId);
+void reset_field(Config&, FieldId);
+[[nodiscard]] std::string format_field_value(const Config&, FieldId);  // display text with unit
+[[nodiscard]] const Config& default_config();
+
+// Every field inside its declared domain: ranges and steps for numbers, a declared enumerator
+// for enums, ISO 639 codes for language lists. Used by the fuzzers and tests.
+[[nodiscard]] bool all_fields_valid(const Config&);
+[[nodiscard]] bool is_language_code(std::string_view) noexcept;
+
+// --- Load / save (spec §7.4) ------------------------------------------------------------------
+
+struct PassthroughEntry {
+    std::string section;  // "" for root keys
+    std::string key;
+    std::string raw;      // value source text, verbatim
+    friend bool operator==(const PassthroughEntry&, const PassthroughEntry&) = default;
+};
+
+struct WriteMode {
+    bool read_only{false};
+    std::string reason;  // shown in the read-only banner
+    friend bool operator==(const WriteMode&, const WriteMode&) = default;
+};
+
+struct LoadResult {
+    Config config;                              // always usable: defaults + every valid value
+    std::vector<ConfigProblem> problems;
+    std::vector<PassthroughEntry> passthrough;  // unknown tables/keys, written back unchanged
+    WriteMode mode;
+    bool file_existed{false};
+    std::string original;  // original bytes, set when the file had problems (for config.toml.bak)
+};
+
+[[nodiscard]] bool has_errors_or_warnings(std::span<const ConfigProblem>) noexcept;
+[[nodiscard]] std::size_t count_errors_or_warnings(std::span<const ConfigProblem>) noexcept;
+
+[[nodiscard]] LoadResult parse_config(std::string_view content) noexcept;            // pure
+[[nodiscard]] LoadResult load_config(const std::filesystem::path& path) noexcept;    // read + parse
+[[nodiscard]] std::string serialize_config(const Config&, std::span<const PassthroughEntry> passthrough);
+
+struct StateLoadResult {
+    State state;
+    std::vector<ConfigProblem> problems;
+};
+[[nodiscard]] StateLoadResult parse_state(std::string_view content) noexcept;
+[[nodiscard]] StateLoadResult load_state(const std::filesystem::path& path) noexcept;
+[[nodiscard]] std::string serialize_state(const State&);
+
+// Reason the directory that will hold `file` cannot be written, or "" if it can.
+[[nodiscard]] std::string unwritable_reason(const std::filesystem::path& file);
+
+// --- ConfigStore: the live, validated config (GUI thread) ----------------------------------
+
+class ConfigStore {
+public:
+    ConfigStore() = default;
+    ConfigStore(LoadResult loaded, std::filesystem::path path);
+
+    [[nodiscard]] const Config& config() const noexcept { return config_; }
+    [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
+    [[nodiscard]] const WriteMode& mode() const noexcept { return mode_; }
+    [[nodiscard]] const std::vector<ConfigProblem>& problems() const noexcept { return problems_; }
+
+    // Validate, apply, notify on_changed and mark dirty. Invalid values change nothing.
+    SetResult set(FieldId id, const FieldValue& value);
+    void reset(FieldId id);
+    void reset_all();
+    // Replace the whole config (Undo, Reload from disk). Notifies on_changed for every field.
+    void replace(Config next);
+    void reload(LoadResult loaded);
+
+    void set_read_only(std::string reason);
+    [[nodiscard]] bool dirty() const noexcept { return dirty_; }
+    // Serialized file content; clears the dirty flag.
+    [[nodiscard]] std::string take_serialized();
+    // Original bytes of a file that had problems, returned once (the first save keeps a .bak).
+    [[nodiscard]] std::optional<std::string> take_backup();
+
+    std::function<void(FieldId)> on_changed;  // after a field's value changed
+    std::function<void()> on_dirty;           // the config needs saving (arm the debounce)
+    std::function<void()> on_replaced;        // after replace()/reload(): refresh everything
+
+private:
+    void mark_dirty();
+
+    Config config_;
+    std::filesystem::path path_;
+    std::vector<PassthroughEntry> passthrough_;
+    std::vector<ConfigProblem> problems_;
+    WriteMode mode_;
+    std::optional<std::string> backup_;
+    bool dirty_{false};
+};
+
+} // namespace mpvx

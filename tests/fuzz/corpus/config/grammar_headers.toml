@@ -1,0 +1,6 @@
+[ playback ]
+seek_step_s = 7
+[	video	]
+hwdec = "no"
+[a-b_c9]
+k-1 = true

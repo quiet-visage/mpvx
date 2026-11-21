@@ -1,0 +1,13 @@
+[playback]
+seek_step_s = 999
+speed = 0.01
+volume_step = 2.5
+volume_max = "loud"
+resume = "yes"
+[audio]
+languages = ["japanese", "EN"]
+[interface]
+hud_hide_delay_ms = 2600
+[library]
+clear_watch_history = true
+root = 5

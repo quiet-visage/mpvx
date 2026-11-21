@@ -1,0 +1,9 @@
+schema = 1
+root_unknown = 3
+[playback]
+future = ["a", # c
+  "b"]
+[future]
+x = "y"
+flag = true
+n = 1.5

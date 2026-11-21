@@ -1,0 +1,7 @@
+schema = 1
+[playback]
+seek_step_s = 10 # c
+[subtitles]
+languages = [
+  "jpn",
+]

@@ -1,0 +1,7 @@
+[playback]
+seek_step_s = 10
+seek_step_s = 20
+[playback]
+speed = 2.0
+x = 1
+[x]

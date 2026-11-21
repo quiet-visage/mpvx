@@ -1,0 +1,11 @@
+[a]
+empty = []
+spaced = [ ]
+one = ["x"]
+trailing = ["x", "y",]
+multi = [
+  "x", # first
+
+  # standalone comment
+  "y",
+]

@@ -1,0 +1,547 @@
+#include "app/config_bridge.hpp"
+#include "fs_util.hpp"
+#include "mpvx/config.hpp"
+#include "schema.hpp"
+#include "toml_subset.hpp"
+
+#include <private/slint_testing_internal.h>
+
+#include <catch2/benchmark/catch_benchmark.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <chrono>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <map>
+#include <ranges>
+#include <string>
+#include <variant>
+
+namespace {
+
+namespace ts = mpvx::toml_subset;
+
+struct TempDir {
+    std::filesystem::path path;
+    explicit TempDir(std::string_view name) {
+        const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
+        path = std::filesystem::temp_directory_path() / std::format("mpvx_cfg_{}_{}", name, unique);
+        std::filesystem::create_directories(path);
+    }
+    ~TempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+std::string read_all(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+void write_all(const std::filesystem::path& p, std::string_view data) {
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out.write(data.data(), static_cast<std::streamsize>(data.size()));
+}
+
+mpvx::FieldId field(std::string_view section, std::string_view key) {
+    auto id = mpvx::find_config_field(section, key);
+    REQUIRE(id.has_value());
+    return *id;
+}
+
+// Raw parse: section.key -> rendered value, plus problems.
+struct Raw {
+    std::map<std::string, std::string> values;
+    std::vector<mpvx::ConfigProblem> problems;
+};
+
+Raw parse_raw(std::string_view in) {
+    Raw r;
+    ts::Scratch sc;
+    ts::parse(
+        in, sc,
+        [&](const ts::Entry& e) {
+            std::string v = std::visit(
+                [&](const auto& x) -> std::string {
+                    using X = std::decay_t<decltype(x)>;
+                    if constexpr (std::is_same_v<X, bool>) return x ? "true" : "false";
+                    else if constexpr (std::is_same_v<X, int64_t>) return std::format("i:{}", x);
+                    else if constexpr (std::is_same_v<X, double>) return std::format("f:{}", x);
+                    else if constexpr (std::is_same_v<X, ts::StrRef>) return std::format("s:{}", sc.str(x));
+                    else {
+                        std::string s = "a:";
+                        for (uint32_t i = 0; i < x.count; ++i) s += std::format("{}{}", i ? "|" : "", sc.item(x, i));
+                        return s;
+                    }
+                },
+                e.value);
+            r.values[std::format("{}.{}", e.section, e.key)] = v;
+        },
+        r.problems);
+    return r;
+}
+
+std::size_t errors(const std::vector<mpvx::ConfigProblem>& ps) {
+    return static_cast<std::size_t>(
+        std::ranges::count_if(ps, [](const auto& p) { return p.severity == mpvx::Severity::Error; }));
+}
+
+// A non-default sample for every field, derived from the generated field table.
+mpvx::FieldValue sample_for(const mpvx::FieldMeta& f, const mpvx::Config& defaults) {
+    const mpvx::FieldValue def = mpvx::get_field(defaults, f.id);
+    switch (f.kind) {
+        case mpvx::SettingKind::Toggle:
+            return !std::get<bool>(def);
+        case mpvx::SettingKind::Segmented:
+        case mpvx::SettingKind::Dropdown: {
+            const std::size_t last = f.choice_names.size() - 1;
+            return std::get<std::size_t>(def) == last ? std::size_t{0} : last;
+        }
+        case mpvx::SettingKind::Slider:
+            return std::get<double>(def) == f.max ? f.min : f.max;
+        case mpvx::SettingKind::LanguageList:
+            return std::vector<std::string>{"jpn", "eng"};
+        case mpvx::SettingKind::Folder:
+            return std::string("/tmp/mpvx \"quoted\" \\ path");
+        case mpvx::SettingKind::Button:
+            return std::monostate{};
+    }
+    return std::monostate{};
+}
+
+// Test-only schema with a renamed key (cfg::was), for the migration test.
+struct RenamedSection {
+    [[=mpvx::cfg::label("Seek step"), =mpvx::cfg::range{1, 60, 1}, =mpvx::cfg::was("player.seek")]]
+    int seek_step_s = 5;
+    friend bool operator==(const RenamedSection&, const RenamedSection&) = default;
+};
+struct MigrationRoot {
+    RenamedSection playback;
+    friend bool operator==(const MigrationRoot&, const MigrationRoot&) = default;
+};
+
+void ensure_slint_testing_backend() {
+    static const bool initialized = []() {
+        slint::cbindgen_private::slint_testing_init_backend();
+        return true;
+    }();
+    (void)initialized;
+}
+
+} // namespace
+
+TEST_CASE("Config default serializes to header only", "[config]") {
+    const std::string s = mpvx::serialize_config(mpvx::Config{}, {});
+    REQUIRE(s.ends_with("\nschema = 1\n"));
+    REQUIRE(s.find('[') == std::string::npos);
+    for (std::string_view line : std::views::split(s, '\n') | std::views::transform([](auto r) {
+                                     return std::string_view(r.begin(), r.end());
+                                 })) {
+        REQUIRE((line.empty() || line.starts_with("#") || line == "schema = 1"));
+    }
+    const auto r = mpvx::parse_config(s);
+    REQUIRE(r.problems.empty());
+    REQUIRE(r.config == mpvx::Config{});
+}
+
+TEST_CASE("Every field round-trips", "[config][reflect]") {
+    const mpvx::Config defaults{};
+    mpvx::Config all{};
+    std::size_t covered = 0;
+    for (const mpvx::FieldMeta& f : mpvx::config_fields()) {
+        if (f.kind == mpvx::SettingKind::Button) continue;
+        INFO(std::format("{}.{}", f.section, f.key));
+        const mpvx::FieldValue sample = sample_for(f, defaults);
+
+        mpvx::Config one{};
+        const auto res = mpvx::set_field(one, f.id, sample);
+        REQUIRE(res.status == mpvx::SetStatus::Ok);
+        REQUIRE_FALSE(mpvx::field_is_default(one, f.id));
+        REQUIRE(mpvx::set_field(all, f.id, sample).status == mpvx::SetStatus::Ok);
+
+        const std::string text = mpvx::serialize_config(one, {});
+        REQUIRE(text.find(std::format("[{}]\n{} = ", f.section, f.key)) != std::string::npos);
+        const auto back = mpvx::parse_config(text);
+        REQUIRE_FALSE(mpvx::has_errors_or_warnings(back.problems));
+        REQUIRE(mpvx::get_field(back.config, f.id) == sample);
+        REQUIRE(back.config == one);
+        ++covered;
+    }
+    REQUIRE(covered >= 19);
+
+    const std::string text = mpvx::serialize_config(all, {});
+    const auto back = mpvx::parse_config(text);
+    REQUIRE(back.problems.empty());
+    REQUIRE(back.config == all);
+    REQUIRE(mpvx::all_fields_valid(back.config));
+    REQUIRE(mpvx::serialize_config(back.config, back.passthrough) == text);
+}
+
+TEST_CASE("Field table is generated from the annotations", "[config][reflect]") {
+    const auto& f = mpvx::config_fields()[field("playback", "seek_step_s")];
+    REQUIRE(std::string_view(f.label) == "Seek step");
+    REQUIRE(std::string_view(f.help) == "Left / Right arrows seek by this amount.");
+    REQUIRE(std::string_view(f.unit) == "s");
+    REQUIRE(f.kind == mpvx::SettingKind::Slider);
+    REQUIRE(f.is_integer);
+    REQUIRE(f.min == 1);
+    REQUIRE(f.max == 60);
+    REQUIRE(f.category == mpvx::Category::Playback);
+
+    const auto& hw = mpvx::config_fields()[field("video", "hwdec")];
+    REQUIRE(hw.kind == mpvx::SettingKind::Segmented);
+    REQUIRE(hw.choice_names.size() == 4);
+    REQUIRE(std::string_view(hw.choice_names[0]) == "auto-safe");
+    REQUIRE(std::string_view(hw.choice_labels[0]) == "Auto (safe)");
+
+    REQUIRE(mpvx::config_fields()[field("library", "clear_watch_history")].danger);
+    REQUIRE(mpvx::config_fields()[field("library", "root")].kind == mpvx::SettingKind::Folder);
+    REQUIRE(mpvx::config_fields()[field("audio", "languages")].kind == mpvx::SettingKind::LanguageList);
+    REQUIRE_FALSE(mpvx::find_config_field("playback", "nope").has_value());
+    REQUIRE_FALSE(mpvx::find_config_field("video", "seek_step_s").has_value());
+
+    mpvx::Config c{};
+    c.playback.speed = 1.25;
+    REQUIRE(mpvx::format_field_value(c, field("playback", "speed")) == "1.25×");
+    REQUIRE(mpvx::format_field_value(c, field("playback", "seek_step_s")) == "5 s");
+    REQUIRE(mpvx::format_field_value(c, field("video", "hwdec")) == "Auto (safe)");
+}
+
+TEST_CASE("Grammar: accepted subset", "[config][parse]") {
+    const auto r = parse_raw(
+        "# leading comment\r\n"
+        "schema = 1\r\n"
+        "[t]\r\n"
+        "s = \"q\\\"b\\\\n\\n\\t\\u00e9\"  # trailing\r\n"
+        "i = 1_000_000\n"
+        "neg = -42\n"
+        "pos = +7\n"
+        "zero = 0\n"
+        "f1 = 1.5\n"
+        "f2 = 6.02e23\n"
+        "f3 = -1E-3\n"
+        "f4 = 3_000.000_1\n"
+        "b = true\n"
+        "c = false#x\n"
+        "empty = []\n"
+        "one = [\"a\"]\n"
+        "multi = [\n"
+        "  \"x\", # first\n"
+        "  \"y\",\n"
+        "]\n"
+        "[ spaced ]\n"
+        "k-e_y9 = \"v\"\n");
+    REQUIRE(r.problems.empty());
+    REQUIRE(r.values.at(".schema") == "i:1");
+    REQUIRE(r.values.at("t.s") == "s:q\"b\\n\n\té");
+    REQUIRE(r.values.at("t.i") == "i:1000000");
+    REQUIRE(r.values.at("t.neg") == "i:-42");
+    REQUIRE(r.values.at("t.pos") == "i:7");
+    REQUIRE(r.values.at("t.zero") == "i:0");
+    REQUIRE(r.values.at("t.f1") == "f:1.5");
+    REQUIRE(r.values.at("t.f2") == "f:6.02e+23");
+    REQUIRE(r.values.at("t.f3") == "f:-0.001");
+    REQUIRE(r.values.at("t.f4") == "f:3000.0001");
+    REQUIRE(r.values.at("t.b") == "true");
+    REQUIRE(r.values.at("t.c") == "false");
+    REQUIRE(r.values.at("t.empty") == "a:");
+    REQUIRE(r.values.at("t.one") == "a:a");
+    REQUIRE(r.values.at("t.multi") == "a:x|y");
+    REQUIRE(r.values.at("spaced.k-e_y9") == "s:v");
+}
+
+TEST_CASE("Grammar: diagnostics with line:col", "[config][parse]") {
+    struct Case {
+        std::string_view name;
+        std::string text;
+        uint32_t line;
+        uint32_t column;
+    };
+    const Case cases[] = {
+        {"inline table", "[a]\nx = { y = 1 }\nok = 1\n", 2, 5},
+        {"dotted key", "[a]\nx.y = 1\nok = 1\n", 2, 2},
+        {"bad escape", "[a]\nx = \"a\\qb\"\nok = 1\n", 2, 7},
+        {"unterminated string", "[a]\nx = \"abc\nok = 1\n", 2, 5},
+        {"literal string", "[a]\nx = 'abc'\nok = 1\n", 2, 5},
+        {"leading zero", "[a]\nx = 007\nok = 1\n", 2, 5},
+        {"hex", "[a]\nx = 0x1F\nok = 1\n", 2, 5},
+        {"inf", "[a]\nx = inf\nok = 1\n", 2, 5},
+        {"integer overflow", "[a]\nx = 9223372036854775808\nok = 1\n", 2, 5},
+        {"array of tables", "[[a]]\n[a]\nok = 1\n", 1, 1},
+        {"mixed array", "[a]\nx = [\"a\", 1]\nok = 1\n", 2, 11},
+        {"trailing garbage", "[a]\nx = 1 2\nok = 1\n", 2, 7},
+        {"missing equals", "[a]\nx 1\nok = 1\n", 2, 3},
+        {"control char", "[a]\nx = \"a\x01\"\nok = 1\n", 2, 7},
+        {"multi-byte column", "[a]\né = 1\nok = 1\n", 2, 1},
+        {"column counts code points", "[a]\nx = \"éé\" y\nok = 1\n", 2, 10},
+    };
+    for (const Case& c : cases) {
+        INFO(c.name);
+        const auto r = parse_raw(c.text);
+        REQUIRE(r.problems.size() == 1);
+        CHECK(r.problems[0].line == c.line);
+        CHECK(r.problems[0].column == c.column);
+        CHECK(r.values.count("a.ok") == 1);
+    }
+
+    SECTION("non-UTF-8 rejects the whole file") {
+        const auto r = mpvx::parse_config("[playback]\nseek_step_s = 10\nx = \"\xff\"\n");
+        REQUIRE(r.problems.size() == 1);
+        REQUIRE(r.problems[0].line == 3);
+        REQUIRE(r.problems[0].column == 6);
+        REQUIRE(r.config == mpvx::Config{});
+    }
+    SECTION("unterminated array yields one problem and later statements load") {
+        const auto r = parse_raw("[a]\nx = [\"a\",\n  \"b\"\n  \"c\",\n[b]\nok = 1\n");
+        REQUIRE(r.problems.size() == 1);
+        REQUIRE(r.problems[0].line == 4);
+        REQUIRE(r.values.at("b.ok") == "i:1");
+    }
+    SECTION("duplicates are errors and the later value wins") {
+        const auto r = mpvx::parse_config("[playback]\nseek_step_s = 10\nseek_step_s = 20\n[playback]\n");
+        REQUIRE(errors(r.problems) == 2);
+        REQUIRE(r.problems[0].line == 3);
+        REQUIRE(r.problems[0].key == "playback.seek_step_s");
+        REQUIRE(r.problems[1].line == 4);
+        REQUIRE(r.config.playback.seek_step_s == 20);
+    }
+    SECTION("root key and table with the same name") {
+        const auto r = parse_raw("a = 1\n[a]\n");
+        REQUIRE(r.problems.size() == 1);
+        REQUIRE(r.problems[0].line == 2);
+    }
+    SECTION("size limit, BOM and problem cap") {
+        REQUIRE(parse_raw(std::string(300 * 1024, '#')).problems.size() == 1);
+        REQUIRE(parse_raw("\xEF\xBB\xBF[a]\nok = 1\n").problems.empty());
+        std::string bad;
+        for (int i = 0; i < 150; ++i) bad += "x = \n";
+        const auto r = parse_raw(bad);
+        REQUIRE(r.problems.size() == 101);
+        REQUIRE(r.problems.back().message.starts_with("too many problems"));
+    }
+}
+
+TEST_CASE("Range clamp and enum names", "[config]") {
+    auto r = mpvx::parse_config(
+        "[playback]\nseek_step_s = 999\nspeed = 1.23\nvolume_step = 2.5\n"
+        "[video]\nhwdec = \"auto-safe\"\naspect = \"21:9\"\n"
+        "[interface]\nhud_hide_delay_ms = 2600\n");
+    REQUIRE(r.config.playback.seek_step_s == 60);
+    REQUIRE(r.config.playback.speed == 1.25);
+    REQUIRE(r.config.playback.volume_step == 5);  // a float for an int field keeps the default
+    REQUIRE(r.config.video.hwdec == mpvx::HwdecMode::AutoSafe);
+    REQUIRE(r.config.video.aspect == mpvx::AspectMode::Auto);
+    REQUIRE(r.config.interface.hud_hide_delay_ms == 2500);
+    std::map<std::string, mpvx::Severity> by_key;
+    for (const auto& p : r.problems) by_key[p.key] = p.severity;
+    REQUIRE(by_key.at("playback.seek_step_s") == mpvx::Severity::Warning);
+    REQUIRE(by_key.at("playback.speed") == mpvx::Severity::Warning);
+    REQUIRE(by_key.at("playback.volume_step") == mpvx::Severity::Error);
+    REQUIRE(by_key.at("video.aspect") == mpvx::Severity::Error);
+    REQUIRE(by_key.at("interface.hud_hide_delay_ms") == mpvx::Severity::Warning);
+    REQUIRE(by_key.count("video.hwdec") == 0);
+
+    REQUIRE(mpvx::parse_config("[video]\nhwdec = \"vaapi\"\n").config.video.hwdec == mpvx::HwdecMode::Vaapi);
+    REQUIRE(mpvx::parse_config("[video]\naspect = \"16:9\"\n").config.video.aspect == mpvx::AspectMode::R16_9);
+    const auto langs = mpvx::parse_config("[audio]\nlanguages = [\"JPN\", \"en\"]\n");
+    REQUIRE(langs.config.audio.languages == std::vector<std::string>{"jpn", "en"});
+    REQUIRE(mpvx::parse_config("[audio]\nlanguages = [\"japanese\"]\n").config.audio.languages.empty());
+
+    mpvx::Config c{};
+    const auto res = mpvx::set_field(c, field("playback", "seek_step_s"), 0.0);
+    REQUIRE(res.status == mpvx::SetStatus::Adjusted);
+    REQUIRE(c.playback.seek_step_s == 1);
+    REQUIRE(mpvx::set_field(c, field("video", "hwdec"), std::size_t{9}).status == mpvx::SetStatus::Invalid);
+    REQUIRE(mpvx::set_field(c, field("video", "hwdec"), true).status == mpvx::SetStatus::Invalid);
+}
+
+TEST_CASE("Passthrough survives save", "[config]") {
+    const auto r = mpvx::parse_config(
+        "schema = 1\nfuture_root = 7\n[playback]\nseek_step_s = 10\nfuture_key = [\"a\", # c\n  \"b\"]\n"
+        "[future_table]\nx = \"y\"\nx = \"z\"\n");
+    REQUIRE(r.passthrough.size() == 3);
+    const std::string s = mpvx::serialize_config(r.config, r.passthrough);
+    REQUIRE(s.find("future_root = 7\n") != std::string::npos);
+    REQUIRE(s.find("[playback]\nseek_step_s = 10\nfuture_key = [\"a\", # c\n  \"b\"]\n") != std::string::npos);
+    REQUIRE(s.find("[future_table]\nx = \"z\"\n") != std::string::npos);
+    const auto r2 = mpvx::parse_config(s);
+    REQUIRE_FALSE(mpvx::has_errors_or_warnings(r2.problems));
+    REQUIRE(r2.passthrough == r.passthrough);
+    REQUIRE(mpvx::serialize_config(r2.config, r2.passthrough) == s);
+}
+
+TEST_CASE("Newer schema is read-only", "[config]") {
+    TempDir tmp("schema");
+    const auto path = tmp.path / "config.toml";
+    write_all(path, "schema = 99\n[playback]\nseek_step_s = 10\n");
+    const auto r = mpvx::load_config(path);
+    REQUIRE(r.mode.read_only);
+    REQUIRE(r.config.playback.seek_step_s == 10);
+
+    ensure_slint_testing_backend();
+    auto store = std::make_shared<mpvx::ConfigStore>(r, path);
+    auto library = std::make_shared<mpvx::LibraryService>();
+    mpvx::app::ConfigPersistence persistence(store, library);
+    REQUIRE(store->set(field("playback", "seek_step_s"), 20.0).status == mpvx::SetStatus::Ok);
+    persistence.flush();
+    REQUIRE(persistence.writes_issued() == 0);
+    REQUIRE(read_all(path) == "schema = 99\n[playback]\nseek_step_s = 10\n");
+}
+
+TEST_CASE("Migration aliases", "[config]") {
+    MigrationRoot root{};
+    ts::Scratch sc;
+    std::vector<mpvx::ConfigProblem> syntax;
+    std::vector<mpvx::ConfigProblem> semantic;
+    std::vector<mpvx::PassthroughEntry> pt;
+    mpvx::schema::Binder<MigrationRoot> binder{root, sc, semantic, pt};
+    ts::parse("[player]\nseek = 12\n", sc, binder, syntax);
+    REQUIRE(syntax.empty());
+    REQUIRE(root.playback.seek_step_s == 12);
+    REQUIRE(pt.empty());
+    REQUIRE(semantic.size() == 1);
+    REQUIRE(semantic[0].severity == mpvx::Severity::Warning);
+    REQUIRE(semantic[0].message.starts_with("renamed to playback.seek_step_s"));
+    std::string out;
+    mpvx::schema::write_sections(root, pt, out);
+    REQUIRE(out == "\n[playback]\nseek_step_s = 12\n");
+}
+
+TEST_CASE("Atomic write keeps symlink", "[config][io]") {
+    TempDir tmp("symlink");
+    const auto target_dir = tmp.path / "dotfiles";
+    std::filesystem::create_directories(target_dir);
+    const auto target = target_dir / "mpvx.toml";
+    write_all(target, "old\n");
+    const auto link = tmp.path / "config.toml";
+    std::filesystem::create_symlink(target, link);
+
+    REQUIRE(mpvx::write_file_atomic(link, "new\n"));
+    REQUIRE(std::filesystem::is_symlink(link));
+    REQUIRE(read_all(target) == "new\n");
+    REQUIRE_FALSE(std::filesystem::exists(target_dir / "mpvx.toml.tmp"));
+
+    SECTION("a file with problems is kept once as config.toml.bak") {
+        const auto path = tmp.path / "plain.toml";
+        const std::string original = "[playback]\nseek_step_s = 999\nbroken =\n";
+        write_all(path, original);
+        auto loaded = mpvx::load_config(path);
+        REQUIRE(mpvx::has_errors_or_warnings(loaded.problems));
+        ensure_slint_testing_backend();
+        auto store = std::make_shared<mpvx::ConfigStore>(std::move(loaded), path);
+        auto library = std::make_shared<mpvx::LibraryService>();
+        mpvx::app::ConfigPersistence persistence(store, library);
+
+        REQUIRE(store->set(field("playback", "seek_step_s"), 10.0).status == mpvx::SetStatus::Ok);
+        persistence.flush();
+        REQUIRE(read_all(tmp.path / "plain.toml.bak") == original);
+        REQUIRE(mpvx::parse_config(read_all(path)).config.playback.seek_step_s == 10);
+
+        write_all(tmp.path / "plain.toml.bak", "kept\n");
+        REQUIRE(store->set(field("playback", "seek_step_s"), 11.0).status == mpvx::SetStatus::Ok);
+        persistence.flush();
+        REQUIRE(read_all(tmp.path / "plain.toml.bak") == "kept\n");
+        REQUIRE(persistence.writes_issued() == 2);
+    }
+}
+
+TEST_CASE("Missing config file loads defaults without writing", "[config][io]") {
+    TempDir tmp("missing");
+    const auto path = tmp.path / "sub" / "config.toml";
+    const auto r = mpvx::load_config(path);
+    REQUIRE_FALSE(r.file_existed);
+    REQUIRE(r.problems.empty());
+    REQUIRE_FALSE(r.mode.read_only);
+    REQUIRE(r.config == mpvx::Config{});
+    REQUIRE_FALSE(std::filesystem::exists(path));
+}
+
+TEST_CASE("XDG config dir resolution", "[config][io]") {
+    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && xdg[0] != '\0') {
+        REQUIRE(mpvx::resolve_xdg_config_dir("/home/x") == std::filesystem::path(xdg) / "mpvx");
+    } else {
+        REQUIRE(mpvx::resolve_xdg_config_dir("/home/x") == std::filesystem::path("/home/x/.config/mpvx"));
+    }
+}
+
+TEST_CASE("State round-trips sparsely", "[config][state]") {
+    mpvx::State s{};
+    REQUIRE(mpvx::serialize_state(s).find('[') == std::string::npos);
+    s.player.volume = 72.5;
+    s.interface.sidebar_open = false;
+    s.interface.last_settings_page = mpvx::SettingsPage::Keybinds;
+    s.mini.corner = mpvx::Corner::TopLeft;
+    s.window = {1440, 900, true};
+    const std::string text = mpvx::serialize_state(s);
+    REQUIRE(text.find("[mini]\ncorner = \"top-left\"\n") != std::string::npos);
+    const auto back = mpvx::parse_state(text);
+    REQUIRE(back.problems.empty());
+    REQUIRE(back.state == s);
+}
+
+TEST_CASE("ConfigStore set, reset and replace notify and mark dirty", "[config][store]") {
+    mpvx::ConfigStore store(mpvx::parse_config(""), "/nonexistent/config.toml");
+    std::vector<mpvx::FieldId> changed;
+    int dirty_calls = 0;
+    store.on_changed = [&](mpvx::FieldId id) { changed.push_back(id); };
+    store.on_dirty = [&] { ++dirty_calls; };
+
+    const auto seek = field("playback", "seek_step_s");
+    REQUIRE(store.set(seek, 5.0).status == mpvx::SetStatus::Ok);  // unchanged: no notification
+    REQUIRE(changed.empty());
+    REQUIRE(store.set(seek, 12.0).status == mpvx::SetStatus::Ok);
+    REQUIRE(changed == std::vector<mpvx::FieldId>{seek});
+    REQUIRE(store.dirty());
+    REQUIRE(store.set(field("video", "hwdec"), std::size_t{99}).status == mpvx::SetStatus::Invalid);
+    REQUIRE(changed.size() == 1);
+
+    const mpvx::Config snapshot = store.config();
+    store.reset_all();
+    REQUIRE(store.config() == mpvx::Config{});
+    store.replace(snapshot);
+    REQUIRE(store.config().playback.seek_step_s == 12);
+    store.reset(seek);
+    REQUIRE(store.config().playback.seek_step_s == 5);
+    REQUIRE(dirty_calls == 4);
+    const std::string text = store.take_serialized();
+    REQUIRE_FALSE(store.dirty());
+    REQUIRE(text.find('[') == std::string::npos);
+}
+
+TEST_CASE("Player options follow the config", "[config]") {
+    mpvx::Config c{};
+    c.video.hwdec = mpvx::HwdecMode::Vaapi;
+    c.audio.languages = {"jpn", "eng"};
+    c.subtitles.visible = false;
+    c.playback.volume_max = mpvx::VolumeMax::Normal;
+    mpvx::State s{};
+    s.player.volume = 140.0;
+    const auto o = mpvx::app::player_options(c, s);
+    REQUIRE(o.hwdec == "vaapi");
+    REQUIRE(o.alang == "jpn,eng");
+    REQUIRE_FALSE(o.sub_visible);
+    REQUIRE(o.sub_auto == "exact");
+    REQUIRE(o.volume_max == 100.0);
+    REQUIRE(o.volume == 100.0);
+    c.playback.remember_volume = false;
+    REQUIRE(mpvx::app::player_options(c, s).volume == 100.0);
+}
+
+TEST_CASE("Config benchmarks", "[!benchmark][config]") {
+    std::string typical = mpvx::serialize_config(mpvx::Config{}, {});
+    mpvx::Config all{};
+    for (const auto& f : mpvx::config_fields()) {
+        if (f.kind != mpvx::SettingKind::Button) (void)mpvx::set_field(all, f.id, sample_for(f, mpvx::Config{}));
+    }
+    typical = mpvx::serialize_config(all, {});
+    while (typical.size() < 1024) typical += "# padding comment line for a typical file size\n";
+
+    std::string worst = "[future]\n";
+    for (int i = 0; worst.size() < 250 * 1024; ++i) worst += std::format("key_{} = [\"jpn\", \"eng\", \"fra\"]\n", i);
+
+    BENCHMARK("parse_config typical 1 KB") { return mpvx::parse_config(typical); };
+    BENCHMARK("parse_config worst case 250 KiB") { return mpvx::parse_config(worst); };
+    BENCHMARK("serialize_config all fields non-default") { return mpvx::serialize_config(all, {}); };
+}

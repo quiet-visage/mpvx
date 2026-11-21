@@ -7,6 +7,8 @@ export component ControlsBar inherits Rectangle {
     in property <float> progress: 0.0;
     in property <string> time-text: "0:00 | 0:00";
     in property <float> volume: 100.0;
+    in property <float> volume-max: 150.0;     // playback.volume_max (wheel limit)
+    in property <float> volume-step: 5.0;      // playback.volume_step
     in property <bool> is-muted: false;
     in property <bool> has-subtitles-enabled: false;
     in property <LoopMode> loop-mode: LoopMode.Off;
@@ -129,9 +131,9 @@ export component ControlsBar inherits Rectangle {
                         scrolled(dy) => {
                             root.pointer-activity();
                             if (dy > 0) {
-                                root.volume-changed(min(150.0, root.volume + 5.0));
+                                root.volume-changed(min(root.volume-max, root.volume + root.volume-step));
                             } else if (dy < 0) {
-                                root.volume-changed(max(0.0, root.volume - 5.0));
+                                root.volume-changed(max(0.0, root.volume - root.volume-step));
                             }
                         }
                     }
@@ -189,10 +191,10 @@ export component ControlsBar inherits Rectangle {
                             scroll-event(event) => {
                                 root.pointer-activity();
                                 if (event.delta-y > 0px) {
-                                    root.volume-changed(min(150.0, root.volume + 5.0));
+                                    root.volume-changed(min(root.volume-max, root.volume + root.volume-step));
                                     return accept;
                                 } else if (event.delta-y < 0px) {
-                                    root.volume-changed(max(0.0, root.volume - 5.0));
+                                    root.volume-changed(max(0.0, root.volume - root.volume-step));
                                     return accept;
                                 }
                                 return reject;

@@ -1,0 +1,4 @@
+[library]
+root = "/home/user
+[video]
+hwdec = "vaapi"

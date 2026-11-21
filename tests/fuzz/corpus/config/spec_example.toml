@@ -1,0 +1,17 @@
+# mpvx configuration. Written by mpvx; only values that differ from the defaults are stored.
+schema = 1
+
+[playback]
+seek_step_s = 10
+speed = 1.25
+
+[video]
+hwdec = "vaapi"
+
+[subtitles]
+languages = ["jpn", "eng"]
+
+[keybinds]
+next = ["Shift+N"]
+toggle_mute = []          # explicitly unbound: shows SET
+cycle_audio_track = ["A"]

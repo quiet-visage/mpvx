@@ -1,5 +1,7 @@
 #include "mpvx/library.hpp"
 
+#include "fs_util.hpp"
+
 #include <mpv/client.h>
 #include <mpv/render.h>
 
@@ -142,25 +144,6 @@ constexpr uint64_t kCrc64Poly = 0xC96C5795D7870F42ULL;
         ifs.read(out.data(), sz);
     }
     return out;
-}
-
-[[nodiscard]] bool write_file_atomic(const std::filesystem::path& target, std::string_view data) {
-    std::error_code ec;
-    std::filesystem::create_directories(target.parent_path(), ec);
-    const auto tmp = std::filesystem::path(target.string() + ".tmp");
-    {
-        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-        if (!ofs) return false;
-        ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
-        ofs.flush();
-        if (!ofs) return false;
-    }
-    std::filesystem::rename(tmp, target, ec);
-    if (ec) {
-        std::filesystem::remove(tmp, ec);
-        return false;
-    }
-    return true;
 }
 
 [[nodiscard]] std::string escape_tsv_field(std::string_view sv) {
@@ -1633,6 +1616,21 @@ std::filesystem::path resolve_xdg_state_dir(std::string_view home_dir) {
     return std::filesystem::temp_directory_path() / "mpvx-state";
 }
 
+std::filesystem::path resolve_xdg_config_dir(std::string_view home_dir) {
+    if (const char* xdg_config = std::getenv("XDG_CONFIG_HOME"); xdg_config && xdg_config[0] != '\0') {
+        return std::filesystem::path(xdg_config) / "mpvx";
+    }
+    if (home_dir.empty()) {
+        if (const char* env_home = std::getenv("HOME")) {
+            home_dir = env_home;
+        }
+    }
+    if (!home_dir.empty()) {
+        return std::filesystem::path(home_dir) / ".config" / "mpvx";
+    }
+    return std::filesystem::temp_directory_path() / "mpvx-config";
+}
+
 std::filesystem::path resolve_xdg_cache_dir(std::string_view home_dir) {
     if (const char* xdg_cache = std::getenv("XDG_CACHE_HOME"); xdg_cache && xdg_cache[0] != '\0') {
         return std::filesystem::path(xdg_cache) / "mpvx";
@@ -2276,6 +2274,16 @@ void LibraryService::shutdown() {
     }
     reap_spawned_children();
 
+    // Writes queued after the scanner stopped (config debounce flush, state.toml).
+    std::vector<PendingWrite> writes;
+    {
+        std::lock_guard lock(cmd_mutex_);
+        writes.swap(pending_writes_);
+    }
+    for (const PendingWrite& w : writes) {
+        (void)write_file_atomic(w.path, w.data);
+    }
+
     // Final synchronous persistence flush on teardown
     std::string hist_data;
     bool write_hist = false;
@@ -2303,6 +2311,23 @@ void LibraryService::shutdown() {
     if (write_idx) {
         (void)write_media_index_file_atomic(index_file_, idx_records);
     }
+}
+
+void LibraryService::write_file(std::filesystem::path path, std::string data) {
+    if (!initialized_.load(std::memory_order_acquire)) {
+        (void)write_file_atomic(path, data);
+        return;
+    }
+    {
+        std::lock_guard lock(cmd_mutex_);
+        auto it = std::ranges::find(pending_writes_, path, &PendingWrite::path);
+        if (it != pending_writes_.end()) {
+            it->data = std::move(data);
+        } else {
+            pending_writes_.push_back({std::move(path), std::move(data)});
+        }
+    }
+    cmd_cv_.notify_one();
 }
 
 std::filesystem::path LibraryService::videos_root() const {
@@ -2620,15 +2645,24 @@ void LibraryService::scanner_loop(std::stop_token stop) {
         bool do_scan = false;
         bool do_hist_flush = false;
         bool do_idx_flush = false;
+        std::vector<PendingWrite> writes;
         {
             std::unique_lock lock(cmd_mutex_);
             cmd_cv_.wait(lock, stop, [this]() {
-                return pending_rescan_ || pending_history_flush_ || pending_index_flush_;
+                return pending_rescan_ || pending_history_flush_ || pending_index_flush_ ||
+                       !pending_writes_.empty();
             });
             if (stop.stop_requested()) break;
+            writes.swap(pending_writes_);
             do_scan = std::exchange(pending_rescan_, false);
             do_hist_flush = std::exchange(pending_history_flush_, false);
             do_idx_flush = std::exchange(pending_index_flush_, false);
+        }
+
+        for (const PendingWrite& w : writes) {
+            if (!write_file_atomic(w.path, w.data)) {
+                std::println(stderr, "[mpvx] Could not write {}", w.path.string());
+            }
         }
 
         if (do_hist_flush) {

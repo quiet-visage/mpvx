@@ -1,0 +1,6 @@
+[subtitles]
+languages = ["jpn",
+  "eng"
+  "fra",
+[video]
+hwdec = "vaapi"

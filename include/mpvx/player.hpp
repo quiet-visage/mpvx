@@ -24,6 +24,20 @@ namespace mpvx {
 // 90/270 degree rotation). Returns {0, 0} for anything that is not a valid map.
 [[nodiscard]] VideoDisplaySize parse_video_out_params_node(const mpv_node& root);
 
+// Options applied before mpv_initialize, so the first file never starts with the wrong
+// decoder or track (docs/configuration-ui-spec.md §9.2). Defaults match mpvx's built-ins.
+struct PlayerOptions {
+    std::string hwdec{"auto-safe"};
+    std::string aspect{"auto"};    // video-aspect-override; "auto" = the file's own
+    std::string alang;             // comma-separated ISO 639 codes, "" = mpv default
+    std::string slang;
+    std::string sub_auto{"exact"};
+    bool sub_visible{true};
+    double speed{1.0};
+    double volume{100.0};
+    double volume_max{150.0};
+};
+
 class Player {
 public:
     Player();
@@ -36,6 +50,7 @@ public:
     Player& operator=(Player&&) noexcept;
 
     [[nodiscard]] Result<void> initialize();
+    [[nodiscard]] Result<void> initialize(const PlayerOptions& options);
     void shutdown();
 
     [[nodiscard]] Result<void> load_file(std::string_view path);
@@ -77,6 +92,8 @@ public:
     [[nodiscard]] double speed() const noexcept;
     [[nodiscard]] Result<void> set_hwdec(std::string_view mode);
     [[nodiscard]] Result<void> set_aspect_override(std::string_view aspect);
+    // Generic async string property (alang, slang, sub-auto, sub-visibility, volume-max, ...).
+    [[nodiscard]] Result<void> set_property_async(std::string_view name, std::string_view value);
 
     // Mini player profile: hides subtitles and the OSD (both slow down SW rendering and are
     // unreadable at tile size). Leaving restores the values in effect before entering.

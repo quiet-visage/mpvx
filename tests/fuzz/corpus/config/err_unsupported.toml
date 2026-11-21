@@ -1,0 +1,17 @@
+[a]
+inline = { x = 1 }
+dotted.key = 1
+lit = 'abc'
+ml = """abc"""
+hex = 0x1F
+oct = 0o7
+bin = 0b1
+inf = inf
+nan = nan
+date = 1979-05-27
+nested = [["a"]]
+mixed = ["a", 1]
+"quoted" = 1
+[[aot]]
+[b.c]
+ok = 1

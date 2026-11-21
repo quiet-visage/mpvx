@@ -1,0 +1,12 @@
+schema = 1
+
+[keybinds]
+next = ["Shift+N"]
+toggle_mute = []          # explicitly unbound: shows SET
+cycle_audio_track = ["A"]
+play_pause = ["Space", "K", "P"]
+open_settings = ["Ctrl+,"]
+seek_backward = ["Left", "←"]
+toggle_fullscreen = ["F", "F11"]
+back = ["Shift+Esc"]
+unknown_future_action = ["Ctrl+Alt+Super+F24"]

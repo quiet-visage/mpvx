@@ -174,6 +174,12 @@ export component MainWindow inherits Window {
     in-out property <bool> hud-visible: true;
     in-out property <int> pointer-idle-ms: 0;
 
+    // --- Saved preferences (docs/configuration-ui-spec.md §6) ---
+    in property <int> hud-hide-delay-ms: 2500;     // interface.hud_hide_delay_ms
+    in property <float> seek-step: 5.0;            // playback.seek_step_s
+    in property <float> volume-step: 5.0;          // playback.volume_step
+    in property <float> volume-max: 150.0;         // playback.volume_max
+
     property <bool> hud-locked: !root.is-playing
                              || !root.has-video
                              || root.is-buffering
@@ -357,7 +363,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    // HUD Auto-Hide Timer (250ms tick -> hide at 2500ms)
+    // HUD Auto-Hide Timer (250ms tick -> hide after hud-hide-delay-ms)
     hud-timer := Timer {
         interval: 250ms;
         triggered => {
@@ -366,7 +372,7 @@ export component MainWindow inherits Window {
                 root.hud-visible = true;
             } else {
                 root.pointer-idle-ms += 250;
-                if (root.pointer-idle-ms >= 2500) {
+                if (root.pointer-idle-ms >= root.hud-hide-delay-ms) {
                     root.hud-visible = false;
                 }
             }
@@ -633,6 +639,8 @@ export component MainWindow inherits Window {
             progress: root.progress;
             time-text: root.time-text;
             volume: root.volume;
+            volume-max: root.volume-max;
+            volume-step: root.volume-step;
             is-muted: root.is-muted;
             has-subtitles-enabled: root.has-subtitles-enabled;
             loop-mode: root.loop-mode;
@@ -752,19 +760,19 @@ export component MainWindow inherits Window {
                 return accept;
             }
             if (event.text == Key.LeftArrow) {
-                root.relative-seek-requested(-5.0);
+                root.relative-seek-requested(-root.seek-step);
                 return accept;
             }
             if (event.text == Key.RightArrow) {
-                root.relative-seek-requested(5.0);
+                root.relative-seek-requested(root.seek-step);
                 return accept;
             }
             if (event.text == Key.UpArrow) {
-                root.volume-changed(min(100.0, root.volume + 5.0));
+                root.volume-changed(min(100.0, root.volume + root.volume-step));
                 return accept;
             }
             if (event.text == Key.DownArrow) {
-                root.volume-changed(max(0.0, root.volume - 5.0));
+                root.volume-changed(max(0.0, root.volume - root.volume-step));
                 return accept;
             }
             if (event.text == "m" || event.text == "M") {

@@ -1,0 +1,4 @@
+# mpvx configuration. Written by mpvx; only values that differ from the defaults are stored.
+# You can edit this file while mpvx is closed, or use Settings › About › Reload from disk.
+# Comments you add are not preserved when mpvx saves.
+schema = 1

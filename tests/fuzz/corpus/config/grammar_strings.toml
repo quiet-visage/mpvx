@@ -1,0 +1,7 @@
+[t]
+plain = "abc"
+escapes = "q\"b\\s\nn\tt"
+unicode = "\u00e9\u4e2d\uFFFF"
+raw_utf8 = "é中🎬"
+tab = "a	b"
+empty = ""

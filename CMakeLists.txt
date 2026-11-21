@@ -21,6 +21,7 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 # Options
 option(MPVX_BUILD_TESTS "Build mpvx unit tests" ON)
 option(MPVX_ENABLE_WARNINGS "Enable strict compiler warnings" ON)
+option(MPVX_BUILD_FUZZERS "Build the config/chord fuzz targets (built-in driver; AFL++ variants with afl-g++-fast)" ${MPVX_BUILD_TESTS})
 
 # Project dependencies managed via CPM and Find modules
 include(cmake/Dependencies.cmake)
@@ -63,6 +64,9 @@ add_library(mpvx_core
     src/player.cpp
     src/renderer.cpp
     src/library.cpp
+    src/fs_util.cpp
+    src/toml_subset.cpp
+    src/config.cpp
 )
 
 target_include_directories(mpvx_core
@@ -87,9 +91,17 @@ target_compile_options(mpvx_core PUBLIC -freflection)
 # ==============================================================================
 # mpvx Application Executable
 # ==============================================================================
+# App glue that uses the Slint-generated MainWindow. app-window.h is generated per target, so
+# these sources are compiled into both the app and the test executable (tests/CMakeLists.txt).
+set(MPVX_APP_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/config_bridge.cpp
+)
+
 add_executable(mpvx
     src/main.cpp
+    ${MPVX_APP_SOURCES}
 )
+target_include_directories(mpvx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 target_link_libraries(mpvx
     PRIVATE

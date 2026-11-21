@@ -1,4 +1,6 @@
 #include "app-window.h"
+#include "app/config_bridge.hpp"
+#include "mpvx/config.hpp"
 #include "mpvx/core.hpp"
 #include "mpvx/library.hpp"
 #include "mpvx/player.hpp"
@@ -510,6 +512,22 @@ private:
 int main(int argc, char* argv[]) {
     std::println("[{}] Starting {} v{} (C++26)", mpvx::APP_NAME, mpvx::APP_NAME, mpvx::APP_VERSION);
 
+    // Configuration is loaded before the window exists: the values are needed for the first
+    // frame, and a broken file never blocks startup (docs/configuration-ui-spec.md §9.2).
+    const auto config_path = mpvx::resolve_xdg_config_dir() / "config.toml";
+    const auto state_path = mpvx::resolve_xdg_state_dir() / "state.toml";
+    auto config_store = std::make_shared<mpvx::ConfigStore>(mpvx::load_config(config_path), config_path);
+    const mpvx::State initial_state = mpvx::load_state(state_path).state;
+    for (const auto& p : config_store->problems()) {
+        if (p.severity == mpvx::Severity::Info) continue;
+        std::println(stderr, "[mpvx] {}:{}:{}: {}{}{}", config_path.string(), p.line, p.column, p.key,
+                     p.key.empty() ? "" : ": ", p.message);
+    }
+    if (config_store->mode().read_only) {
+        std::println(stderr, "[mpvx] Settings changes apply to this session only: {}", config_store->mode().reason);
+    }
+    const mpvx::Config& cfg = config_store->config();
+
     auto main_window = MainWindow::create();
     auto ui_weak = slint::ComponentWeakHandle(main_window);
 
@@ -519,7 +537,7 @@ int main(int argc, char* argv[]) {
     auto picker_ui = std::make_shared<PickerUiController>(main_window);
     auto active_media_path = std::make_shared<std::string>();
 
-    auto init_res = player->initialize();
+    auto init_res = player->initialize(mpvx::app::player_options(cfg, initial_state));
     if (!init_res.has_value()) {
         std::println(stderr, "[mpvx] Error: Could not initialize MPV core: {}", init_res.error().message);
         return 1;
@@ -541,11 +559,22 @@ int main(int argc, char* argv[]) {
             }
         });
     };
-    library->initialize(std::move(lib_callbacks));
+    library->initialize(std::move(lib_callbacks),
+                        cfg.library.root.empty() ? std::nullopt : std::optional(cfg.library.root));
+    (void)player->set_loop_mode(mpvx::enum_cast<mpvx::LoopMode>(cfg.playback.loop_mode));
+
+    auto config_persistence = std::make_shared<mpvx::app::ConfigPersistence>(config_store, library);
+    config_store->on_dirty = [config_persistence]() { config_persistence->schedule(); };
+
+    mpvx::app::apply_preferences(*main_window, cfg);
+    mpvx::app::apply_session_defaults(*main_window, cfg);
+    mpvx::app::apply_state(*main_window, cfg, initial_state);
+
 
     // Mini player state machine; also owns render-target sizing (largest video-aspect
     // rectangle in physical pixels, so mpv never paints letterbox bars). GUI-thread only.
     auto mini = std::make_shared<MiniPlayerController>(ui_weak, player, renderer, library, active_media_path);
+    mini->set_fps_cap(cfg.mini.fps_cap == mpvx::FpsCap::Fps30);
 
     // Initialize software video renderer -> Slint Image (coalesced to prevent UI queue saturation)
     auto frame_in_flight = std::make_shared<std::atomic<bool>>(false);
@@ -1000,7 +1029,8 @@ int main(int argc, char* argv[]) {
         library->navigate_up();
     });
 
-    main_window->on_picker_video_clicked([player, library, ui_weak, mini, active_media_path](slint::SharedString path, bool resume) {
+    main_window->on_picker_video_clicked([player, library, ui_weak, mini, active_media_path, config_store](slint::SharedString path, bool resume) {
+        resume = resume && config_store->config().playback.resume;
         std::string target(path);
         if (target.empty()) return;
         mini->leave_for_load(); // from the tile, the morph starts at the tile (§3.3)
@@ -1140,6 +1170,9 @@ int main(int argc, char* argv[]) {
     if (!active_media_path->empty()) {
         library->record_playback_progress(*active_media_path, player->time_pos(), player->duration(), true);
     }
+    // A pending debounce and the remembered state go out before T3's own shutdown flush.
+    config_persistence->flush();
+    library->write_file(state_path, mpvx::serialize_state(mpvx::app::capture_state(*main_window, *player, initial_state)));
     library->shutdown();
     const auto render_stats = renderer->stats();
     std::println("[mpvx] Renderer: {} frames rendered, {} pixel-buffer allocations",

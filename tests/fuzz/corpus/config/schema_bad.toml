@@ -1,0 +1,3 @@
+schema = "one"
+[playback]
+seek_step_s = 10

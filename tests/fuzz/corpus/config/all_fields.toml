@@ -1,0 +1,35 @@
+schema = 1
+
+[interface]
+hud_hide_delay_ms = 10000
+remember_sidebar = false
+
+[playback]
+speed = 4.0
+seek_step_s = 60
+volume_step = 20
+volume_max = "normal"
+remember_volume = false
+resume = false
+loop_mode = "playlist"
+
+[video]
+hwdec = "nvdec"
+aspect = "2.35:1"
+
+[audio]
+languages = ["jpn", "eng"]
+
+[subtitles]
+languages = ["eng", "jpn"]
+visible = false
+auto_load = "fuzzy"
+
+[library]
+root = "/home/user/Videos/Anime"
+thumbnails = false
+
+[mini]
+fps_cap = "30"
+corner = "top-left"
+corner_follows_last = false

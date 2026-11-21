@@ -191,7 +191,9 @@ Player& Player::operator=(Player&& other) noexcept {
     return *this;
 }
 
-Result<void> Player::initialize() {
+Result<void> Player::initialize() { return initialize(PlayerOptions{}); }
+
+Result<void> Player::initialize(const PlayerOptions& options) {
     if (mpv_ != nullptr) {
         return {};
     }
@@ -208,7 +210,21 @@ Result<void> Player::initialize() {
     mpv_set_option_string(mpv_, "ytdl", "yes");
     mpv_set_option_string(mpv_, "keep-open", "yes");
     mpv_set_option_string(mpv_, "idle", "yes");
-    mpv_set_option_string(mpv_, "hwdec", "auto-safe");
+    mpv_set_option_string(mpv_, "hwdec", options.hwdec.c_str());
+    if (!options.aspect.empty() && options.aspect != "auto") {
+        mpv_set_option_string(mpv_, "video-aspect-override", options.aspect.c_str());
+    }
+    if (!options.alang.empty()) mpv_set_option_string(mpv_, "alang", options.alang.c_str());
+    if (!options.slang.empty()) mpv_set_option_string(mpv_, "slang", options.slang.c_str());
+    mpv_set_option_string(mpv_, "sub-auto", options.sub_auto.c_str());
+    mpv_set_option_string(mpv_, "sub-visibility", options.sub_visible ? "yes" : "no");
+    sub_visibility_.store(options.sub_visible, std::memory_order_release);
+    const std::string speed = std::format("{}", options.speed);
+    const std::string volume = std::format("{}", options.volume);
+    const std::string volume_max = std::format("{}", options.volume_max);
+    mpv_set_option_string(mpv_, "speed", speed.c_str());
+    mpv_set_option_string(mpv_, "volume-max", volume_max.c_str());
+    mpv_set_option_string(mpv_, "volume", volume.c_str());
 
     int status = mpv_initialize(mpv_);
     if (status < 0) {
@@ -673,6 +689,16 @@ Result<void> Player::set_aspect_override(std::string_view aspect) {
     std::string val = (aspect.empty() || aspect == "auto") ? "-1" : std::string(aspect);
     const char* cstr = val.c_str();
     int status = mpv_set_property_async(mpv_, 0, "video-aspect-override", MPV_FORMAT_STRING, &cstr);
+    if (status < 0) return std::unexpected(PlayerError{status, mpv_error_string(status)});
+    return {};
+}
+
+Result<void> Player::set_property_async(std::string_view name, std::string_view value) {
+    if (!mpv_) return std::unexpected(PlayerError{-1, "Player not initialized"});
+    const std::string name_str(name);
+    const std::string val(value);
+    const char* cstr = val.c_str();
+    int status = mpv_set_property_async(mpv_, 0, name_str.c_str(), MPV_FORMAT_STRING, &cstr);
     if (status < 0) return std::unexpected(PlayerError{status, mpv_error_string(status)});
     return {};
 }

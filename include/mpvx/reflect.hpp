@@ -36,6 +36,10 @@ struct range {
 struct languages {};  // vector<string> of ISO 639 codes -> LanguageList
 struct danger {};
 struct state {};      // persisted to state.toml, never shown in Settings
+struct custom {};     // section member with its own codec (e.g. [keybinds]); skipped by the field walk
+struct action {      // member type for a Settings button (never stored in the file)
+    friend constexpr bool operator==(action, action) = default;
+};
 
 } // namespace mpvx::cfg
 
