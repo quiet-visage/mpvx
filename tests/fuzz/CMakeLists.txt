@@ -13,6 +13,7 @@ function(mpvx_fuzz_executable name)
 endfunction()
 
 mpvx_fuzz_executable(mpvx_fuzz_config fuzz_config.cpp fuzz_driver_main.cpp)
+mpvx_fuzz_executable(mpvx_fuzz_chord fuzz_chord.cpp fuzz_driver_main.cpp)
 mpvx_fuzz_executable(mpvx_fuzz_dict fuzz_dict_main.cpp)
 mpvx_fuzz_executable(mpvx_toml_dump toml_dump_main.cpp)
 
@@ -38,6 +39,14 @@ add_test(NAME fuzz_config_smoke
         --iterations 50000 --seed 1)
 set_tests_properties(fuzz_config_smoke PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}" TIMEOUT 300)
 
+add_test(NAME fuzz_chord_smoke
+    COMMAND mpvx_fuzz_chord
+        --corpus ${MPVX_FUZZ_CORPUS}/chord
+        --regressions ${MPVX_FUZZ_REGRESSIONS}/chord
+        --dict ${MPVX_FUZZ_DICT}
+        --iterations 200000 --seed 1 --max-len 64)
+set_tests_properties(fuzz_chord_smoke PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}" TIMEOUT 300)
+
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
     add_test(NAME fuzz_toml_differential
@@ -54,6 +63,8 @@ if(CMAKE_CXX_COMPILER MATCHES "afl-")
     if(MPVX_AFL_DRIVER)
         mpvx_fuzz_executable(mpvx_fuzz_config_afl fuzz_config.cpp)
         target_link_libraries(mpvx_fuzz_config_afl PRIVATE ${MPVX_AFL_DRIVER})
+        mpvx_fuzz_executable(mpvx_fuzz_chord_afl fuzz_chord.cpp)
+        target_link_libraries(mpvx_fuzz_chord_afl PRIVATE ${MPVX_AFL_DRIVER})
     else()
         message(WARNING "afl-g++-fast in use but libAFLDriver.a not found; *_afl targets skipped")
     endif()

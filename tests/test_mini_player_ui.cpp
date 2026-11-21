@@ -2,6 +2,7 @@
 // These drive MainWindow directly; the C++ state machine in main.cpp is simulated by
 // handlers that assign view-mode / mini-state the way MiniPlayerController does.
 #include "app-window.h"
+#include "app/key_controller.hpp"
 
 #include <private/slint_testing_internal.h>
 // The prebuilt Slint ships the testing backend (SLINT_FEATURE_TESTING) but not the
@@ -230,6 +231,8 @@ TEST_CASE("Mini player pill invokes restore, resume and expand", "[ui][mini]") {
 
 TEST_CASE("Mini player keyboard: Space, Ctrl+W and Esc in the picker", "[ui][mini]") {
     auto ui = make_window_in_tile();
+    // Keys go through the real C++ dispatcher with the default keymap (spec §8.7).
+    auto keys = mpvx::app::KeyController::install(ui, mpvx::Keymap::defaults());
 
     int play_pause = 0;
     int minimized = 0;

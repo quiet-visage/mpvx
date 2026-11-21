@@ -14,6 +14,8 @@ import {
     FolderNode,
     ShelfSection,
     VideoGridRow,
+    KeyInput,
+    KeyContext,
 } from "theme.slint";
 import { VideoView } from "components/video-view.slint";
 import { TopBar } from "components/top-bar.slint";
@@ -39,6 +41,8 @@ export {
     FolderNode,
     ShelfSection,
     VideoGridRow,
+    KeyInput,
+    KeyContext,
 }
 
 export component MainWindow inherits Window {
@@ -238,6 +242,34 @@ export component MainWindow inherits Window {
     callback mini-restore-clicked(bool /* resume */);   // pill body (false) or ▶ / Space (true)
     callback mini-geometry-changed();                   // tile size changed; C++ reads mini-w/h
     callback mini-fps-cap-changed(bool);
+
+    // --- Keyboard (docs/configuration-ui-spec.md §8.7) ---
+    // Global dispatcher: C++ normalizes the key, resolves it in the active contexts and runs
+    // the action. Returns true if the key was used. Not `pure`: it executes the action.
+    callback key-input(KeyInput, KeyContext) -> bool;
+    callback refresh-library-clicked();
+
+    function key-context(text-focused: bool) -> KeyContext {
+        return {
+            view: root.view-mode,
+            mini: root.mini-state,
+            popover-open: root.active-popover != ActivePopover.None,
+            text-focused: text-focused,
+            settings-open: false,
+        };
+    }
+
+    public function focus-search() {
+        top-bar.focus-search();
+    }
+
+    public function toggle-sidebar() {
+        root.sidebar-open = !root.sidebar-open;
+    }
+
+    public function focus-keys() {
+        key-scope.focus();
+    }
 
     function corner-x(c: MiniCorner, w: length) -> length {
         return (c == MiniCorner.BottomRight || c == MiniCorner.TopRight)
@@ -627,6 +659,8 @@ export component MainWindow inherits Window {
             return-to-player-clicked => { root.return-to-player-clicked(); }
             picker-search-changed(q) => { root.picker-search-changed(q); }
             picker-sort-changed(m) => { root.picker-sort-changed(m); }
+            // Keys the search field does not use (text-field rule, §8.4).
+            search-key-pressed(input) => { return root.key-input(input, root.key-context(true)); }
         }
 
         // 6. Bottom Gradient Overlay Bar (104px)
@@ -705,7 +739,8 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Keyboard Shortcuts Handler (when URL modal text input is not active)
+    // Keyboard shortcuts (when the URL modal's text input is not active). Every binding lives
+    // in the C++ keymap; this scope only forwards the event (docs/configuration-ui-spec.md §8.7).
     key-scope := FocusScope {
         width: 0px;
         height: 0px;
@@ -713,97 +748,16 @@ export component MainWindow inherits Window {
 
         key-pressed(event) => {
             root.reset-hud-timer();
-
-            if (root.view-mode == AppViewMode.Picker) {
-                if (event.modifiers.control && (event.text == "b" || event.text == "B")) {
-                    root.sidebar-open = !root.sidebar-open;
-                    return accept;
-                }
-                if (event.text == "/" || (event.modifiers.control && (event.text == "f" || event.text == "F"))) {
-                    top-bar.focus-search();
-                    return accept;
-                }
-                if (event.text == " " && !top-bar.search-focused) {
-                    if (root.mini-state == MiniState.Tile) {
-                        root.play-pause-clicked();
-                        return accept;
-                    } else if (root.mini-state == MiniState.Pill) {
-                        root.mini-restore-clicked(true);
-                        return accept;
-                    }
-                }
-                if (event.modifiers.control && (event.text == "w" || event.text == "W")
-                        && root.mini-state == MiniState.Tile) {
-                    root.mini-minimize-clicked();
-                    return accept;
-                }
-                if (event.text == Key.Backspace && !top-bar.search-focused) {
-                    root.picker-navigate-up();
-                    return accept;
-                }
-                if (event.text == Key.Escape) {
-                    if (root.picker-search-query != "") {
-                        root.picker-search-query = "";
-                        root.picker-search-changed("");
-                        key-scope.focus();
-                        return accept;
-                    } else if (root.has-video) {
-                        root.return-to-player-clicked();
-                        return accept;
-                    }
-                }
-                return reject;
-            }
-
-            if (event.text == " " || event.text == "k" || event.text == "K") {
-                root.play-pause-clicked();
-                return accept;
-            }
-            if (event.text == Key.LeftArrow) {
-                root.relative-seek-requested(-root.seek-step);
-                return accept;
-            }
-            if (event.text == Key.RightArrow) {
-                root.relative-seek-requested(root.seek-step);
-                return accept;
-            }
-            if (event.text == Key.UpArrow) {
-                root.volume-changed(min(100.0, root.volume + root.volume-step));
-                return accept;
-            }
-            if (event.text == Key.DownArrow) {
-                root.volume-changed(max(0.0, root.volume - root.volume-step));
-                return accept;
-            }
-            if (event.text == "m" || event.text == "M") {
-                root.mute-toggled();
-                return accept;
-            }
-            if (event.text == "f" || event.text == "F" || event.text == Key.F11) {
-                root.fullscreen-toggled();
-                return accept;
-            }
-            if (event.text == "l" || event.text == "L") {
-                root.ab-loop-cycled();
-                return accept;
-            }
-            if (event.text == "c" || event.text == "C") {
-                root.cycle-subtitles();
-                return accept;
-            }
-            if (event.text == Key.Escape) {
-                if (root.active-popover != ActivePopover.None) {
-                    root.active-popover = ActivePopover.None;
-                    return accept;
-                } else if (root.is-fullscreen) {
-                    root.fullscreen-toggled();
-                    return accept;
-                } else {
-                    root.return-to-picker-clicked();
-                    return accept;
-                }
-            }
-            return reject;
+            return root.key-input(
+                {
+                    text: event.text,
+                    ctrl: event.modifiers.control,
+                    alt: event.modifiers.alt,
+                    shift: event.modifiers.shift,
+                    meta: event.modifiers.meta,
+                    repeat: event.repeat,
+                },
+                root.key-context(false)) ? accept : reject;
         }
     }
 }

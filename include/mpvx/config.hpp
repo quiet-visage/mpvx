@@ -7,6 +7,7 @@
 // (src/schema.hpp, src/config.cpp). Adding a setting means adding one member here.
 
 #include "mpvx/config_problem.hpp"
+#include "mpvx/keymap.hpp"
 #include "mpvx/reflect.hpp"
 
 #include <cstddef>
@@ -187,6 +188,7 @@ struct Config {
     [[=cfg::label("Subtitles"), =Category::Subtitles]]   SubtitlesConfig subtitles;
     [[=cfg::label("Library"), =Category::Library]]       LibraryConfig library;
     [[=cfg::label("Mini Player"), =Category::MiniPlayer]] MiniConfig mini;
+    [[=cfg::custom{}]]                                    Keymap keybinds;  // [keybinds], own codec (§7.2, §8)
 
     friend bool operator==(const Config&, const Config&) = default;
 };
@@ -269,9 +271,11 @@ void reset_field(Config&, FieldId);
 [[nodiscard]] const Config& default_config();
 
 // Every field inside its declared domain: ranges and steps for numbers, a declared enumerator
-// for enums, ISO 639 codes for language lists. Used by the fuzzers and tests.
+// for enums, ISO 639 codes for language lists, canonical and conflict-free keybinds. Used by
+// the fuzzers and tests.
 [[nodiscard]] bool all_fields_valid(const Config&);
 [[nodiscard]] bool is_language_code(std::string_view) noexcept;
+[[nodiscard]] bool keymap_valid(const Keymap&);
 
 // --- Load / save (spec §7.4) ------------------------------------------------------------------
 
@@ -331,6 +335,8 @@ public:
     SetResult set(FieldId id, const FieldValue& value);
     void reset(FieldId id);
     void reset_all();
+    // Keybinds are edited as a whole keymap; the caller resolves conflicts first (§4.5).
+    void set_keymap(Keymap keymap);
     // Replace the whole config (Undo, Reload from disk). Notifies on_changed for every field.
     void replace(Config next);
     void reload(LoadResult loaded);
@@ -345,6 +351,7 @@ public:
     std::function<void(FieldId)> on_changed;  // after a field's value changed
     std::function<void()> on_dirty;           // the config needs saving (arm the debounce)
     std::function<void()> on_replaced;        // after replace()/reload(): refresh everything
+    std::function<void()> on_keymap_changed;  // after the keymap changed (any cause)
 
 private:
     void mark_dirty();

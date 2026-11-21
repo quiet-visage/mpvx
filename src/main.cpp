@@ -1,5 +1,6 @@
 #include "app-window.h"
 #include "app/config_bridge.hpp"
+#include "app/key_controller.hpp"
 #include "mpvx/config.hpp"
 #include "mpvx/core.hpp"
 #include "mpvx/library.hpp"
@@ -565,6 +566,15 @@ int main(int argc, char* argv[]) {
 
     auto config_persistence = std::make_shared<mpvx::app::ConfigPersistence>(config_store, library);
     config_store->on_dirty = [config_persistence]() { config_persistence->schedule(); };
+
+    // Keyboard: the C++ keymap replaces the former Slint if-chain (spec §8.7).
+    auto keys = mpvx::app::KeyController::install(
+        main_window, cfg.keybinds,
+        {.default_speed = [config_store]() { return config_store->config().playback.speed; },
+         .open_settings = {},
+         .back_in_settings = {}});
+    config_store->on_keymap_changed = [keys, config_store]() { keys->set_keymap(config_store->config().keybinds); };
+    main_window->on_refresh_library_clicked([library]() { library->request_refresh(); });
 
     mpvx::app::apply_preferences(*main_window, cfg);
     mpvx::app::apply_session_defaults(*main_window, cfg);

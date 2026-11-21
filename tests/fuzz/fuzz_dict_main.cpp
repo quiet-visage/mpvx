@@ -43,6 +43,14 @@ int main(int argc, char** argv) {
             tokens.insert(std::format("{}", f.max));
         }
     }
+    for (const mpvx::ActionMeta& a : mpvx::kActions) {
+        tokens.insert(a.key);
+        tokens.insert(std::format("{} = [", a.key));
+        for (mpvx::KeyChord c : a.defaults) tokens.insert(std::format("\"{}\"", mpvx::format_chord(c)));
+    }
+    for (const auto& k : mpvx::detail::kNamedKeys) tokens.insert(std::string(k.name));
+    for (const auto& [name, code] : mpvx::detail::kKeyAliases) tokens.insert(std::string(name));
+    for (std::string_view m : {"Ctrl+", "Alt+", "Shift+", "Super+", "F1", "F12", "F24", "F25"}) tokens.insert(std::string(m));
     for (std::string_view t : {"schema = 1\n", "schema = 99\n", "true", "false", "[", "]", "[[", "=", ",", "#", "\"",
                                "\\\"", "\\\\", "\\n", "\\t", "\\u00e9", "\\ud800", "\"\"\"", "'", "{", "}", ".",
                                "_", "1e308", "1e-400", "-0.0", "9223372036854775808", "\r\n", "\xEF\xBB\xBF",

@@ -1,0 +1,374 @@
+#include "app-window.h"
+#include "app/key_controller.hpp"
+#include "mpvx/config.hpp"
+#include "mpvx/keymap.hpp"
+
+#include <private/slint_testing_internal.h>
+
+#include <catch2/benchmark/catch_benchmark.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <atomic>
+#include <cstdlib>
+#include <new>
+#include <string>
+#include <vector>
+
+// Counting allocator for "Zero allocations in resolve" (spec §9.5, §11.2). Counts only while
+// g_count_allocs is set.
+namespace {
+std::atomic<bool> g_count_allocs{false};
+std::atomic<std::size_t> g_allocs{0};
+} // namespace
+
+void* operator new(std::size_t n) {
+    if (g_count_allocs.load(std::memory_order_relaxed)) g_allocs.fetch_add(1, std::memory_order_relaxed);
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t n) { return ::operator new(n); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+
+namespace {
+
+using mpvx::Action;
+using mpvx::Ctx;
+using mpvx::KeyChord;
+using mpvx::Mods;
+
+constexpr mpvx::ContextMask kPlayer = mpvx::active_contexts(true, false, false);
+constexpr mpvx::ContextMask kPicker = mpvx::active_contexts(false, false, false);
+constexpr mpvx::ContextMask kPickerMini = mpvx::active_contexts(false, true, false);
+constexpr mpvx::ContextMask kSettings = mpvx::active_contexts(false, false, true);
+
+KeyChord chord(std::string_view s) {
+    const auto c = mpvx::parse_chord(s);
+    REQUIRE(c.has_value());
+    return *c;
+}
+
+std::string utf8(char32_t cp) {
+    std::string out;
+    if (cp < 0x80) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+    return out;
+}
+
+std::string_view sv(std::u8string_view k) { return {reinterpret_cast<const char*>(k.data()), k.size()}; }
+
+void ensure_slint_testing_backend() {
+    static const bool initialized = []() {
+        slint::cbindgen_private::slint_testing_init_backend();
+        return true;
+    }();
+    (void)initialized;
+}
+
+} // namespace
+
+TEST_CASE("Defaults match legacy key-scope", "[keymap]") {
+    mpvx::KeyDispatcher d;
+    d.rebuild(mpvx::Keymap::defaults());
+    auto in = [&](std::string_view c, mpvx::ContextMask m) { return d.resolve(chord(c), m, false); };
+
+    // Player view (former key-scope player branch)
+    CHECK(in("Space", kPlayer) == Action::PlayPause);
+    CHECK(in("K", kPlayer) == Action::PlayPause);
+    CHECK(in("Left", kPlayer) == Action::SeekBackward);
+    CHECK(in("Right", kPlayer) == Action::SeekForward);
+    CHECK(in("Up", kPlayer) == Action::VolumeUp);
+    CHECK(in("Down", kPlayer) == Action::VolumeDown);
+    CHECK(in("M", kPlayer) == Action::ToggleMute);
+    CHECK(in("F", kPlayer) == Action::ToggleFullscreen);
+    CHECK(in("F11", kPlayer) == Action::ToggleFullscreen);
+    CHECK(in("L", kPlayer) == Action::CycleAbLoop);
+    CHECK(in("C", kPlayer) == Action::CycleSubtitles);
+    CHECK(in("Esc", kPlayer) == Action::Back);
+    CHECK_FALSE(in("Ctrl+B", kPlayer));
+    CHECK_FALSE(in("/", kPlayer));
+    CHECK_FALSE(in("Backspace", kPlayer));
+
+    // Picker view (former key-scope picker branch)
+    CHECK(in("Ctrl+B", kPicker) == Action::ToggleSidebar);
+    CHECK(in("/", kPicker) == Action::FocusSearch);
+    CHECK(in("Ctrl+F", kPicker) == Action::FocusSearch);
+    CHECK(in("Backspace", kPicker) == Action::NavigateUp);
+    CHECK(in("Esc", kPicker) == Action::Back);
+    CHECK_FALSE(in("Space", kPicker));  // no mini player: Space does nothing in the picker
+    CHECK_FALSE(in("Ctrl+W", kPicker));
+    CHECK_FALSE(in("K", kPicker));
+    CHECK_FALSE(in("F", kPicker));
+
+    // Mini player in the picker
+    CHECK(in("Space", kPickerMini) == Action::MiniPlayPause);
+    CHECK(in("Ctrl+W", kPickerMini) == Action::PauseAndMinimize);
+    CHECK(in("Ctrl+B", kPickerMini) == Action::ToggleSidebar);
+
+    // New default (not in the legacy chain)
+    CHECK(in("Ctrl+,", kPlayer) == Action::OpenSettings);
+    CHECK(in("Ctrl+,", kPicker) == Action::OpenSettings);
+    // While Settings is open, only Global actions resolve.
+    CHECK(in("Ctrl+,", kSettings) == Action::OpenSettings);
+    CHECK_FALSE(in("Space", kSettings));
+    CHECK_FALSE(in("Ctrl+B", kSettings));
+}
+
+TEST_CASE("Action table is generated from the annotations", "[keymap][reflect]") {
+    STATIC_REQUIRE(mpvx::kActionCount == 34);
+    const auto& m = mpvx::action_meta(Action::CycleAudioTrack);
+    REQUIRE(std::string_view(m.key) == "cycle_audio_track");
+    REQUIRE(std::string_view(m.label) == "Cycle audio track");
+    REQUIRE(m.group == mpvx::Group::Tracks);
+    REQUIRE(std::string_view(m.group_label) == "Tracks");
+    REQUIRE(m.defaults.empty());
+    REQUIRE(mpvx::action_meta(Action::FocusSearch).defaults.size() == 2);
+    REQUIRE(mpvx::action_from_key("toggle_sidebar") == Action::ToggleSidebar);
+    REQUIRE_FALSE(mpvx::action_from_key("ToggleSidebar").has_value());
+    STATIC_REQUIRE(mpvx::keymap_conflict_free(mpvx::Keymap::defaults()));
+}
+
+TEST_CASE("Chord parse/format round-trip", "[keymap]") {
+    std::vector<std::string_view> named;
+    {
+        using namespace slint::platform::key_codes;
+        for (std::u8string_view k : {Backspace, Tab, Return, Escape, Delete, Space, UpArrow, DownArrow, LeftArrow,
+                                     RightArrow, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16,
+                                     F17, F18, F19, F20, F21, F22, F23, F24, Insert, Home, End, PageUp, PageDown}) {
+            named.push_back(sv(k));
+        }
+    }
+    for (std::string_view text : named) {
+        for (int bits = 0; bits < 16; ++bits) {
+            INFO(std::format("key U+{:04X} mods {}", static_cast<unsigned>(mpvx::detail::single_code_point(text)), bits));
+            const auto c = mpvx::normalize_key(text, bits & 1, bits & 2, bits & 4, bits & 8);
+            REQUIRE(c.has_value());
+            const std::string s = mpvx::format_chord(*c);
+            REQUIRE(mpvx::parse_chord(s) == *c);
+        }
+    }
+    for (char32_t ch = 0x21; ch < 0x7f; ++ch) {
+        for (int bits = 0; bits < 16; ++bits) {
+            const std::string text = utf8(ch);
+            INFO(std::format("'{}' mods {}", text, bits));
+            const auto c = mpvx::normalize_key(text, bits & 1, bits & 2, bits & 4, bits & 8);
+            REQUIRE(c.has_value());
+            const std::string s = mpvx::format_chord(*c);
+            REQUIRE(mpvx::parse_chord(s) == *c);
+        }
+    }
+    REQUIRE(mpvx::format_chord(chord("shift+ctrl+n")) == "Ctrl+Shift+N");
+    REQUIRE(mpvx::format_chord(chord("Ctrl++")) == "Ctrl++");
+    REQUIRE(mpvx::format_chord(chord("←")) == "Left");
+    REQUIRE(mpvx::format_chord(chord("Escape")) == "Esc");
+    REQUIRE(mpvx::chord_a11y(chord("Ctrl+B")) == "Control plus B");
+    const auto caps = mpvx::format_chord_caps(chord("Ctrl+Left"));
+    REQUIRE(caps.size() == 2);
+    REQUIRE(caps[1].label == "←");
+    REQUIRE(caps[1].a11y == "Left arrow");
+    REQUIRE(mpvx::format_chord_caps(chord("Space"))[0].wide);
+
+    REQUIRE(mpvx::parse_chord("Crtl+B").error() == mpvx::ChordError::UnknownModifier);
+    REQUIRE(mpvx::parse_chord("Ctrl+").error() == mpvx::ChordError::MissingKey);
+    REQUIRE(mpvx::parse_chord("Ctrl+Ctrl+B").error() == mpvx::ChordError::DuplicateModifier);
+    REQUIRE(mpvx::parse_chord("Shift+/").error() == mpvx::ChordError::ShiftWithCharacter);
+    REQUIRE(mpvx::parse_chord("Hyper").error() == mpvx::ChordError::UnknownKey);
+    REQUIRE(mpvx::parse_chord("Ctrl").error() == mpvx::ChordError::ModifierOnly);
+    REQUIRE(mpvx::parse_chord("F25").error() == mpvx::ChordError::UnknownKey);
+    REQUIRE(mpvx::parse_chord("").error() == mpvx::ChordError::Empty);
+}
+
+TEST_CASE("Normalization", "[keymap]") {
+    // CapsLock: "K" without Shift is plain k.
+    REQUIRE(mpvx::normalize_key("K", false, false, false, false) == KeyChord{U'k', Mods::None});
+    REQUIRE(mpvx::normalize_key("K", false, false, true, false) == KeyChord{U'k', Mods::Shift});
+    // Shift is dropped for characters: the character already encodes it.
+    REQUIRE(mpvx::normalize_key("?", false, false, true, false) == KeyChord{U'?', Mods::None});
+    REQUIRE(mpvx::normalize_key("л", false, false, true, false) == KeyChord{U'л', Mods::None});
+    // meta -> Super
+    REQUIRE(mpvx::normalize_key("b", false, false, false, true) == KeyChord{U'b', Mods::Super});
+    // Backtab is Shift+Tab; named keys keep Shift.
+    REQUIRE(mpvx::normalize_key(sv(slint::platform::key_codes::Backtab), false, false, false, false) ==
+            KeyChord{mpvx::keys::Tab, Mods::Shift});
+    REQUIRE(mpvx::normalize_key(sv(slint::platform::key_codes::Escape), false, false, true, false) ==
+            KeyChord{mpvx::keys::Escape, Mods::Shift});
+    // Modifier-only events and empty text produce no chord.
+    REQUIRE_FALSE(mpvx::normalize_key(sv(slint::platform::key_codes::Control), true, false, false, false));
+    REQUIRE_FALSE(mpvx::normalize_key(sv(slint::platform::key_codes::Shift), false, false, true, false));
+    REQUIRE_FALSE(mpvx::normalize_key("", false, false, false, false));
+    REQUIRE_FALSE(mpvx::normalize_key("ab", false, false, false, false));
+    // Ctrl+letter delivered as a control character.
+    REQUIRE(mpvx::normalize_key("\x02", true, false, false, false) == KeyChord{U'b', Mods::Ctrl});
+}
+
+TEST_CASE("Context overlap matrix", "[keymap]") {
+    REQUIRE_FALSE(mpvx::contexts_overlap(Ctx::Player, Ctx::Mini));
+    REQUIRE_FALSE(mpvx::contexts_overlap(Ctx::Player, Ctx::Picker));
+    REQUIRE(mpvx::contexts_overlap(Ctx::Picker, Ctx::Mini));
+    for (Ctx c : {Ctx::Global, Ctx::Player, Ctx::Picker, Ctx::Mini, Ctx::Settings}) {
+        REQUIRE(mpvx::contexts_overlap(Ctx::Global, c));
+        REQUIRE(mpvx::contexts_overlap(c, c));
+    }
+
+    mpvx::Keymap k = mpvx::Keymap::defaults();
+    // Space in Player and in Mini Player: allowed.
+    REQUIRE_FALSE(k.conflict(chord("Space"), Ctx::Mini, Action::MiniPlayPause).has_value());
+    // Ctrl+B in Picker vs Mini: conflicts.
+    REQUIRE(k.conflict(chord("Ctrl+B"), Ctx::Mini, Action::PauseAndMinimize) == Action::ToggleSidebar);
+    // Global conflicts with everything.
+    REQUIRE(k.conflict(chord("Space"), Ctx::Global, Action::OpenFile) == Action::PlayPause);
+    k[Action::PauseAndMinimize] = {chord("Ctrl+B")};
+    REQUIRE_FALSE(mpvx::keymap_conflict_free(k));
+}
+
+TEST_CASE("Repeat policy", "[keymap]") {
+    mpvx::KeyDispatcher d;
+    d.rebuild(mpvx::Keymap::defaults());
+    REQUIRE(d.resolve(chord("Left"), kPlayer, true) == Action::SeekBackward);
+    REQUIRE(d.resolve(chord("Up"), kPlayer, true) == Action::VolumeUp);
+    REQUIRE_FALSE(d.resolve(chord("F"), kPlayer, true).has_value());
+    REQUIRE(d.resolve(chord("F"), kPlayer, false) == Action::ToggleFullscreen);
+}
+
+TEST_CASE("Text-field rule", "[keymap][ui]") {
+    ensure_slint_testing_backend();
+    auto ui = MainWindow::create();
+    int settings = 0;
+    int focus = 0;
+    auto keys = mpvx::app::KeyController::install(ui, mpvx::Keymap::defaults(),
+                                                  {.default_speed = {}, .open_settings = [&] { ++settings; }, .back_in_settings = {}});
+    ui->on_picker_navigate_up([&] { ++focus; });
+    KeyContext ctx{AppViewMode::Picker, MiniState::Hidden, false, true, false};
+    REQUIRE_FALSE(keys->handle({"/", false, false, false, false, false}, ctx));
+    REQUIRE_FALSE(keys->handle({slint::SharedString(sv(slint::platform::key_codes::Backspace)), false, false, false, false, false}, ctx));
+    REQUIRE(focus == 0);
+    REQUIRE(keys->handle({",", true, false, false, false, false}, ctx));
+    REQUIRE(settings == 1);
+    ctx.text_focused = false;
+    REQUIRE(keys->handle({slint::SharedString(sv(slint::platform::key_codes::Backspace)), false, false, false, false, false}, ctx));
+    REQUIRE(focus == 1);
+}
+
+TEST_CASE("Player keys execute the same callbacks as before", "[keymap][ui]") {
+    ensure_slint_testing_backend();
+    auto ui = MainWindow::create();
+    auto keys = mpvx::app::KeyController::install(ui, mpvx::Keymap::defaults());
+    ui->set_view_mode(AppViewMode::Player);
+    ui->set_seek_step(10.0f);
+    ui->set_volume(98.0f);
+    std::vector<float> seeks;
+    std::vector<float> volumes;
+    int to_picker = 0;
+    int fullscreen = 0;
+    ui->on_relative_seek_requested([&](float d) { seeks.push_back(d); });
+    ui->on_volume_changed([&](float v) { volumes.push_back(v); });
+    ui->on_return_to_picker_clicked([&] { ++to_picker; });
+    ui->on_fullscreen_toggled([&] { ++fullscreen; });
+    auto press = [&](std::u8string_view k) {
+        ui->window().dispatch_key_press_event(slint::SharedString(sv(k)));
+        ui->window().dispatch_key_release_event(slint::SharedString(sv(k)));
+    };
+    using namespace slint::platform::key_codes;
+    press(LeftArrow);
+    press(RightArrow);
+    REQUIRE(seeks == std::vector<float>{-10.0f, 10.0f});
+    press(UpArrow);
+    REQUIRE(volumes == std::vector<float>{100.0f});  // keys clamp at 100 as before
+
+    ui->set_active_popover(ActivePopover::AppMenu);
+    press(Escape);
+    REQUIRE(ui->get_active_popover() == ActivePopover::None);
+    REQUIRE(to_picker == 0);
+    ui->set_is_fullscreen(true);
+    press(Escape);
+    REQUIRE(fullscreen == 1);
+    ui->set_is_fullscreen(false);
+    press(Escape);
+    REQUIRE(to_picker == 1);
+}
+
+TEST_CASE("File semantics", "[keymap][config]") {
+    const auto defaults = mpvx::Keymap::defaults();
+    SECTION("absent key keeps the default; [] unbinds; 3 chords keep the first 2") {
+        const auto r = mpvx::parse_config(
+            "[keybinds]\ntoggle_mute = []\nnext = [\"Shift+N\", \"Ctrl+Right\", \"Alt+N\"]\n");
+        REQUIRE(r.config.keybinds[Action::PlayPause] == defaults[Action::PlayPause]);
+        REQUIRE(r.config.keybinds[Action::ToggleMute].empty());
+        REQUIRE(r.config.keybinds[Action::Next] == mpvx::Bindings{chord("Shift+N"), chord("Ctrl+Right")});
+        REQUIRE(mpvx::count_errors_or_warnings(r.problems) == 1);
+        const std::string s = mpvx::serialize_config(r.config, r.passthrough);
+        REQUIRE(s.find("[keybinds]\nnext = [\"Shift+N\", \"Ctrl+Right\"]\ntoggle_mute = []\n") != std::string::npos);
+        const auto r2 = mpvx::parse_config(s);
+        REQUIRE(r2.problems.empty());
+        REQUIRE(r2.config.keybinds == r.config.keybinds);
+    }
+    SECTION("one chord on two actions in overlapping contexts: the later entry wins") {
+        const auto r = mpvx::parse_config("[keybinds]\nstop = [\"S\"]\nnext = [\"S\", \"N\"]\n");
+        REQUIRE(r.config.keybinds[Action::Stop].empty());
+        REQUIRE(r.config.keybinds[Action::Next] == mpvx::Bindings{chord("S"), chord("N")});
+        REQUIRE(mpvx::count_errors_or_warnings(r.problems) == 1);
+    }
+    SECTION("an action left at its defaults loses a chord the file gives away") {
+        const auto r = mpvx::parse_config("[keybinds]\nplay_pause = [\"M\"]\n");
+        REQUIRE(r.config.keybinds[Action::ToggleMute].empty());
+        REQUIRE_FALSE(mpvx::has_errors_or_warnings(r.problems));
+        const std::string s = mpvx::serialize_config(r.config, r.passthrough);
+        const auto r2 = mpvx::parse_config(s);
+        REQUIRE(r2.problems.empty());
+        REQUIRE(r2.config == r.config);
+    }
+    SECTION("unknown actions are passed through; malformed chords are reported") {
+        const auto r = mpvx::parse_config("[keybinds]\nfuture_action = [\"X\"]\nstop = [\"Crtl+S\", \"S\"]\nnext = 5\n");
+        REQUIRE(r.passthrough.size() == 1);
+        REQUIRE(r.config.keybinds[Action::Stop] == mpvx::Bindings{chord("S")});
+        REQUIRE(r.config.keybinds[Action::Next] == defaults[Action::Next]);
+        std::size_t errs = 0;
+        for (const auto& p : r.problems) errs += p.severity == mpvx::Severity::Error;
+        REQUIRE(errs == 2);
+        const std::string s = mpvx::serialize_config(r.config, r.passthrough);
+        REQUIRE(s.find("future_action = [\"X\"]") != std::string::npos);
+    }
+}
+
+TEST_CASE("Zero allocations in resolve", "[keymap]") {
+    mpvx::KeyDispatcher d;
+    d.rebuild(mpvx::Keymap::defaults());
+    const KeyChord chords[] = {chord("Space"), chord("Ctrl+B"), chord("Left"), chord("Q"), chord("Ctrl+,")};
+    std::size_t hits = 0;
+    g_allocs.store(0);
+    g_count_allocs.store(true);
+    for (int i = 0; i < 100000; ++i) {
+        const KeyChord c = chords[i % 5];
+        hits += d.resolve(c, (i & 1) ? kPlayer : kPickerMini, false).has_value();
+    }
+    g_count_allocs.store(false);
+    REQUIRE(g_allocs.load() == 0);
+    REQUIRE(hits > 0);
+}
+
+TEST_CASE("Keymap benchmarks", "[!benchmark][keymap]") {
+    mpvx::KeyDispatcher d;
+    d.rebuild(mpvx::Keymap::defaults());
+    const KeyChord space = chord("Space");
+    const KeyChord miss = chord("Ctrl+Alt+Q");
+    BENCHMARK("KeyDispatcher::resolve hit (picker + mini)") { return d.resolve(space, kPickerMini, false); };
+    BENCHMARK("KeyDispatcher::resolve miss (picker + mini)") { return d.resolve(miss, kPickerMini, false); };
+    BENCHMARK("normalize_key + resolve") {
+        return d.resolve(*mpvx::normalize_key("k", false, false, false, false), kPlayer, false);
+    };
+}

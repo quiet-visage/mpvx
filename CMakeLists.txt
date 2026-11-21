@@ -67,6 +67,7 @@ add_library(mpvx_core
     src/fs_util.cpp
     src/toml_subset.cpp
     src/config.cpp
+    src/keymap.cpp
 )
 
 target_include_directories(mpvx_core
@@ -95,6 +96,7 @@ target_compile_options(mpvx_core PUBLIC -freflection)
 # these sources are compiled into both the app and the test executable (tests/CMakeLists.txt).
 set(MPVX_APP_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/config_bridge.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/key_controller.cpp
 )
 
 add_executable(mpvx

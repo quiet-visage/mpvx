@@ -7,6 +7,7 @@ add_executable(mpvx_tests
     test_mini_player_ui.cpp
     test_reflect.cpp
     test_config.cpp
+    test_keymap.cpp
     ${MPVX_APP_SOURCES}
 )
 target_include_directories(mpvx_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -72,3 +73,10 @@ add_test(NAME compile_fail_enum_cast_mismatch
             -I${CMAKE_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/enum_cast_mismatch.cpp)
 set_tests_properties(compile_fail_enum_cast_mismatch PROPERTIES
     PASS_REGULAR_EXPRESSION "enumerator names differ")
+
+# Compile-fail check: a typo in a default keybind fails the build (spec §8.1, §8.3).
+add_test(NAME compile_fail_bind_typo
+    COMMAND ${CMAKE_CXX_COMPILER} -std=c++26 -freflection -fsyntax-only
+            -I${CMAKE_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/bind_typo.cpp)
+set_tests_properties(compile_fail_bind_typo PROPERTIES
+    PASS_REGULAR_EXPRESSION "unknown modifier")

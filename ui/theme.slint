@@ -43,6 +43,7 @@ export enum MiniState {
     Pill,
 }
 
+
 export enum MiniCorner {
     BottomRight,
     BottomLeft,
@@ -101,6 +102,24 @@ export struct ShelfSection {
 export struct VideoGridRow {
     row-index: int,
     items: [VideoEntry],
+}
+
+// Key event as seen by the C++ dispatcher (docs/configuration-ui-spec.md §5.2, §8.7).
+export struct KeyInput {
+    text: string,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    meta: bool,
+    repeat: bool,
+}
+
+export struct KeyContext {
+    view: AppViewMode,
+    mini: MiniState,
+    popover-open: bool,
+    text-focused: bool,
+    settings-open: bool,
 }
 
 export global Theme {
