@@ -133,12 +133,6 @@ export component MainWindow inherits Window {
         : root.mini-state == MiniState.Tile ? root.mini-h + 2 * Theme.mini-margin
         : root.mini-state == MiniState.Pill ? Theme.mini-pill-height + 2 * Theme.mini-margin
         : 0px;
-    // Top corners reserve a band above the whole picker instead: nothing there scrolls, so
-    // the tile or pill would otherwise cover the breadcrumbs, sidebar nav and first row.
-    out property <length> picker-top-clearance: root.mini-at-bottom ? 0px
-        : root.mini-state == MiniState.Tile ? Theme.mini-top-margin + root.mini-h + Theme.mini-margin
-        : root.mini-state == MiniState.Pill ? Theme.mini-top-margin + Theme.mini-pill-height + Theme.mini-margin
-        : 0px;
     out property <length> mini-tile-x: video-view.shown-tile-x;
     out property <length> mini-tile-y: video-view.shown-tile-y;
     out property <length> mini-pill-x: mini-pill.x;
@@ -406,7 +400,6 @@ export component MainWindow inherits Window {
             height: 100%;
             opacity: root.morphing ? 1.0 : root.picker-opacity;
             bottom-inset: root.picker-bottom-inset;
-            top-clearance: root.picker-top-clearance;
             sidebar-open: root.sidebar-open;
             active-nav-kind: root.active-nav-kind;
             folders: root.picker-folders;
