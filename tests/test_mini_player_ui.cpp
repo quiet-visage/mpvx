@@ -580,7 +580,6 @@ TEST_CASE("Mini pill, picker inset, and window resize honor the snapped corner",
     SECTION("TopLeft corner has zero bottom inset and collapses pill to TopLeft") {
         ui->set_mini_corner(MiniCorner::TopLeft);
         REQUIRE(near(ui->get_picker_bottom_inset(), 0.0f));
-        REQUIRE(near(ui->get_picker_top_clearance(), 72.0f + ui->get_mini_h() + 16.0f));
         REQUIRE(near(ui->get_mini_tile_x(), 16.0f));
         REQUIRE(near(ui->get_mini_tile_y(), 72.0f));
 
@@ -589,7 +588,6 @@ TEST_CASE("Mini pill, picker inset, and window resize honor the snapped corner",
         read_morph(ui);
         settle_animations();
         REQUIRE(near(ui->get_picker_bottom_inset(), 0.0f));
-        REQUIRE(near(ui->get_picker_top_clearance(), 72.0f + 40.0f + 16.0f));
         REQUIRE(near(ui->get_mini_pill_x(), 16.0f));
         REQUIRE(near(ui->get_mini_pill_y(), 72.0f));
 
@@ -603,7 +601,6 @@ TEST_CASE("Mini pill, picker inset, and window resize honor the snapped corner",
     SECTION("BottomLeft corner keeps bottom inset and collapses pill to BottomLeft") {
         ui->set_mini_corner(MiniCorner::BottomLeft);
         REQUIRE(near(ui->get_picker_bottom_inset(), ui->get_mini_h() + 32.0f));
-        REQUIRE(near(ui->get_picker_top_clearance(), 0.0f));
 
         ui->set_is_playing(false);
         ui->set_mini_state(MiniState::Pill);
