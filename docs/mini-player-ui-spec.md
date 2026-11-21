@@ -130,7 +130,7 @@ Portrait video (`video-aspect < 1`): width is computed from a height cap instead
 
 ### 3.4 Picker Layout Adjustments
 - While the tile is showing, the picker main pane adds `padding-bottom: mini-h + 32px` so the last grid row and shelves can be scrolled clear of the tile. While the pill is showing, the inset is `40px + 32px`. The padding changes once at the start of each transition, never per frame.
-- The sidebar is not padded; the tile sits over the main pane only. (v2 top corners instead push the whole picker, sidebar included, below the tile: `top-clearance`, §12.1.)
+- The sidebar is not padded; the tile sits over the main pane only. At v2 top corners the tile and pill float over the picker without shifting its layout (§12.1).
 - The top bar shows the picker layout (search, sort). Its existing **Return to Player** button stays and expands the tile.
 
 ### 3.5 Minimized State (Pill)
@@ -683,17 +683,17 @@ Because `TopBar` (`height: 64px`, `top-bar-content-height: 56px`) sits at layer 
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
-| Corner | Tile `(x, y)` | Pill `(x, y)` | Picker `bottom-inset` | Picker `top-clearance` |
-| :--- | :--- | :--- | :--- | :--- |
-| `TopLeft` | `(16px, 72px)` | `(16px, 72px)` | `0px` | `mini-h + 88px` (Tile) / `128px` (Pill) |
-| `TopRight` | `(W - mini-w - 16px, 72px)` | `(W - pill-w - 16px, 72px)` | `0px` | `mini-h + 88px` (Tile) / `128px` (Pill) |
-| `BottomLeft` | `(16px, H - mini-h - 16px)` | `(16px, H - 40px - 16px)` | `mini-h + 32px` (Tile) / `72px` (Pill) | `0px` |
-| `BottomRight` | `(W - mini-w - 16px, H - mini-h - 16px)` | `(W - pill-w - 16px, H - 40px - 16px)` | `mini-h + 32px` (Tile) / `72px` (Pill) | `0px` |
+| Corner | Tile `(x, y)` | Pill `(x, y)` | Picker `bottom-inset` |
+| :--- | :--- | :--- | :--- |
+| `TopLeft` | `(16px, 72px)` | `(16px, 72px)` | `0px` |
+| `TopRight` | `(W - mini-w - 16px, 72px)` | `(W - pill-w - 16px, 72px)` | `0px` |
+| `BottomLeft` | `(16px, H - mini-h - 16px)` | `(16px, H - 40px - 16px)` | `mini-h + 32px` (Tile) / `72px` (Pill) |
+| `BottomRight` | `(W - mini-w - 16px, H - mini-h - 16px)` | `(W - pill-w - 16px, H - 40px - 16px)` | `mini-h + 32px` (Tile) / `72px` (Pill) |
 
 - **Top margin:** `Theme.mini-top-margin` (`72px` = `top-bar-content-height + mini-margin`), matching the `16px` margin on left, right, and bottom.
 - **Drag clamping bounds:** while dragging, `(drag-x, drag-y)` is clamped to `[8px, max(8px, W - mini-w - 8px)]` horizontally (`Theme.mini-drag-edge-pad`) and `[64px, max(64px, H - mini-h - 8px)]` vertically (`Theme.mini-top-drag-edge-pad`). The `8px` edge pad gives a slight tactile over-drag cushion past the `16px` resting margin without entering `TopBar` (`64px`) or clipping outside `window-shell`.
 - **Picker `bottom-inset`:** applies only when `mini-corner` is at the bottom (`BottomLeft` or `BottomRight`), avoiding an unnecessary blank band at the bottom of the picker when the mini player is docked at the top.
-- **Picker `top-clearance`:** at a top corner, the whole picker (sidebar, breadcrumb bar and grid) starts below the tile or pill: `VideoPicker`'s top padding becomes `max(60px, top-clearance)`, where `top-clearance = 72px + (mini-h | 40px) + 16px` (`MainWindow.picker-top-clearance`). A scrollable inset like `bottom-inset` is not enough here, because the breadcrumb bar, the sidebar nav and the first row at scroll offset 0 cannot be scrolled out from under the tile. Like the bottom inset, it is not animated: it switches when `mini-corner` or `mini-state` changes (at drop, not during the drag), costing the picker about `mini-h + 28px` of height while docked at the top.
+- **No top layout shift:** docking at a top corner never moves or resizes the picker. The tile or pill floats over the breadcrumb bar, sidebar and first row; the picker keeps its default top padding regardless of `mini-corner` or `mini-state`.
 
 ### 12.2 Visual Design: Tile Chrome, Drag Lift & Corner Drop-Zone Guides
 
