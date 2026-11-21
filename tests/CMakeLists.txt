@@ -5,6 +5,7 @@ add_executable(mpvx_tests
     test_library.cpp
     test_picker_ui.cpp
     test_mini_player_ui.cpp
+    test_reflect.cpp
 )
 
 target_link_libraries(mpvx_tests
@@ -57,3 +58,10 @@ if(EXISTS "${Catch2_SOURCE_DIR}/extras/Catch.cmake")
 else()
     add_test(NAME mpvx_unit_tests COMMAND mpvx_tests)
 endif()
+
+# Compile-fail check: enum_cast between enums with different enumerator names must not build.
+add_test(NAME compile_fail_enum_cast_mismatch
+    COMMAND ${CMAKE_CXX_COMPILER} -std=c++26 -freflection -fsyntax-only
+            -I${CMAKE_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/enum_cast_mismatch.cpp)
+set_tests_properties(compile_fail_enum_cast_mismatch PROPERTIES
+    PASS_REGULAR_EXPRESSION "enumerator names differ")

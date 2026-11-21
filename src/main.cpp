@@ -2,6 +2,7 @@
 #include "mpvx/core.hpp"
 #include "mpvx/library.hpp"
 #include "mpvx/player.hpp"
+#include "mpvx/reflect.hpp"
 #include "mpvx/renderer.hpp"
 
 #include <algorithm>
@@ -20,70 +21,6 @@
 #include <vector>
 
 namespace {
-
-LoopMode to_slint_loop_mode(mpvx::LoopMode mode) noexcept {
-    switch (mode) {
-        case mpvx::LoopMode::Off:
-            return LoopMode::Off;
-        case mpvx::LoopMode::File:
-            return LoopMode::File;
-        case mpvx::LoopMode::Playlist:
-            return LoopMode::Playlist;
-    }
-    return LoopMode::Off;
-}
-
-AbLoopState to_slint_ab_state(mpvx::AbLoopState state) noexcept {
-    switch (state) {
-        case mpvx::AbLoopState::Off:
-            return AbLoopState::Off;
-        case mpvx::AbLoopState::SetA:
-            return AbLoopState::SetA;
-        case mpvx::AbLoopState::Active:
-            return AbLoopState::Active;
-    }
-    return AbLoopState::Off;
-}
-
-PickerNavKind to_slint_nav_kind(mpvx::LibraryNavKind kind) noexcept {
-    switch (kind) {
-        case mpvx::LibraryNavKind::Home:
-            return PickerNavKind::Home;
-        case mpvx::LibraryNavKind::ContinueWatching:
-            return PickerNavKind::ContinueWatching;
-        case mpvx::LibraryNavKind::Recent:
-            return PickerNavKind::Recent;
-        case mpvx::LibraryNavKind::Folder:
-            return PickerNavKind::Folder;
-    }
-    return PickerNavKind::Home;
-}
-
-mpvx::LibraryNavKind from_slint_nav_kind(PickerNavKind kind) noexcept {
-    switch (kind) {
-        case PickerNavKind::Home:
-            return mpvx::LibraryNavKind::Home;
-        case PickerNavKind::ContinueWatching:
-            return mpvx::LibraryNavKind::ContinueWatching;
-        case PickerNavKind::Recent:
-            return mpvx::LibraryNavKind::Recent;
-        case PickerNavKind::Folder:
-            return mpvx::LibraryNavKind::Folder;
-    }
-    return mpvx::LibraryNavKind::Home;
-}
-
-mpvx::LibrarySortMode from_slint_sort_mode(PickerSortMode mode) noexcept {
-    switch (mode) {
-        case PickerSortMode::Name:
-            return mpvx::LibrarySortMode::Name;
-        case PickerSortMode::Recent:
-            return mpvx::LibrarySortMode::Recent;
-        case PickerSortMode::Progress:
-            return mpvx::LibrarySortMode::Progress;
-    }
-    return mpvx::LibrarySortMode::Name;
-}
 
 // GUI-thread-only controller managing persistent nested VectorModels and O(1) cell updates
 class PickerUiController {
@@ -108,7 +45,7 @@ public:
         last_snapshot_ = snap;
         key_to_cells_.clear();
 
-        ui_->set_active_nav_kind(to_slint_nav_kind(snap->nav_kind));
+        ui_->set_active_nav_kind(mpvx::enum_cast<PickerNavKind>(snap->nav_kind));
         ui_->set_current_folder_path(slint::SharedString(snap->arena.view(snap->current_folder_path)));
         ui_->set_picker_scanning(!snap->shelves_complete);
 
@@ -644,7 +581,7 @@ int main(int argc, char* argv[]) {
         slint::invoke_from_event_loop([ui_weak, state, a_norm, b_norm]() {
             if (auto ui_opt = ui_weak.lock()) {
                 auto ui = *ui_opt;
-                ui->set_ab_loop_state(to_slint_ab_state(state));
+                ui->set_ab_loop_state(mpvx::enum_cast<AbLoopState>(state));
                 ui->set_ab_loop_a_norm(a_norm);
                 ui->set_ab_loop_b_norm(b_norm);
             }
@@ -839,7 +776,7 @@ int main(int argc, char* argv[]) {
     callbacks.on_loop_mode_changed = [ui_weak](mpvx::LoopMode mode) {
         slint::invoke_from_event_loop([ui_weak, mode]() {
             if (auto ui_opt = ui_weak.lock()) {
-                (*ui_opt)->set_loop_mode(to_slint_loop_mode(mode));
+                (*ui_opt)->set_loop_mode(mpvx::enum_cast<LoopMode>(mode));
             }
         });
     };
@@ -1042,7 +979,7 @@ int main(int argc, char* argv[]) {
 
     // --- Video Picker Callbacks ---
     main_window->on_picker_nav_selected([library](PickerNavKind kind, slint::SharedString path) {
-        library->navigate(from_slint_nav_kind(kind), std::string(path));
+        library->navigate(mpvx::enum_cast<mpvx::LibraryNavKind>(kind), std::string(path));
     });
 
     main_window->on_picker_folder_toggled([library](slint::SharedString path) {
@@ -1115,7 +1052,7 @@ int main(int argc, char* argv[]) {
     });
 
     main_window->on_picker_sort_changed([library](PickerSortMode mode) {
-        library->set_sort_mode(from_slint_sort_mode(mode));
+        library->set_sort_mode(mpvx::enum_cast<mpvx::LibrarySortMode>(mode));
     });
 
     main_window->on_picker_open_external_folder([library]() {

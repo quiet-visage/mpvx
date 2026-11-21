@@ -25,6 +25,19 @@ option(MPVX_ENABLE_WARNINGS "Enable strict compiler warnings" ON)
 # Project dependencies managed via CPM and Find modules
 include(cmake/Dependencies.cmake)
 
+# C++26 static reflection (P2996/P3394/P1306) is required (docs/configuration-ui-spec.md §9.1).
+include(CheckCXXSourceCompiles)
+set(CMAKE_REQUIRED_FLAGS "-std=c++26 -freflection")
+check_cxx_source_compiles([=[
+#include <meta>
+enum class E { A [[=1]] };
+int main() { static_assert(std::meta::enumerators_of(^^E).size() == 1); }
+]=] MPVX_HAS_REFLECTION)
+unset(CMAKE_REQUIRED_FLAGS)
+if(NOT MPVX_HAS_REFLECTION)
+    message(FATAL_ERROR "mpvx requires C++26 static reflection (P2996/P3394): GCC 16+ with -freflection")
+endif()
+
 # Warning flags definition (applied to our own code)
 add_library(mpvx_warnings INTERFACE)
 if(MPVX_ENABLE_WARNINGS)
@@ -69,6 +82,7 @@ target_link_libraries(mpvx_core
 )
 
 target_compile_features(mpvx_core PUBLIC cxx_std_26)
+target_compile_options(mpvx_core PUBLIC -freflection)
 
 # ==============================================================================
 # mpvx Application Executable
