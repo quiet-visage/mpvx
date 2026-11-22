@@ -1,0 +1,252 @@
+// Resumable uploads and the transfer queue (docs/google-drive-spec.md §7.5–7.11, §12.1).
+#include "cloud/drive_api.hpp"
+#include "cloud/json.hpp"
+#include "cloud/oauth.hpp"
+#include "cloud/transfer_queue.hpp"
+#include "support/cloud_test_util.hpp"
+#include "support/fake_google.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstdlib>
+#include <fstream>
+
+using namespace mpvx;
+using namespace mpvx::cloud;
+
+namespace {
+
+std::shared_ptr<DriveApi> api_for(test::FakeGoogle& g) {
+    auto ep = g.endpoints();
+    auto tp = std::make_shared<TokenProvider>([ep]() -> cloud::Result<std::pair<std::string, int64_t>> {
+        auto t = oauth::refresh(ep, "cid", "secret", "rt-1");
+        if (!t) return std::unexpected(t.error());
+        return std::pair{t->access_token, t->expires_in};
+    }, TokenProvider::Clock{}, 0.0);
+    return std::make_shared<DriveApi>(ep, tp, 0.0);
+}
+
+std::string fake_ytdlp() { return std::string(MPVX_SOURCE_DIR) + "/tests/support/fake-yt-dlp"; }
+
+std::vector<std::string> content_ranges(const test::FakeGoogle& g) {
+    std::vector<std::string> out;
+    for (const auto& r : g.requests()) {
+        if (r.method == "PUT" && r.headers.contains("content-range")) out.push_back(r.headers.at("content-range"));
+    }
+    return out;
+}
+
+struct QueueHarness {
+    test::FakeGoogle& g;
+    std::filesystem::path dir;
+    std::shared_ptr<DriveApi> api;
+    std::unique_ptr<TransferQueue> q;
+    std::vector<TransferView> finished;
+    std::mutex mu;
+    explicit QueueHarness(test::FakeGoogle& fg, std::filesystem::path d, bool workers = true, std::size_t chunk = 256 * 1024)
+        : g(fg), dir(std::move(d)), api(api_for(fg)) {
+        TransferQueue::Deps deps;
+        deps.state_dir = dir / "state";
+        deps.staging_dir = dir / "staging";
+        deps.api_for = [this](const std::string&) { return api; };
+        deps.account = [](const std::string& id) {
+            Account a;
+            a.id = id;
+            a.email = "me@example.com";
+            a.state = AccountState::Connected;
+            a.can_write = true;
+            return std::optional<Account>(a);
+        };
+        deps.prefs = [] {
+            CloudPrefs p;
+            p.max_active_transfers = 1;
+            return p;
+        };
+        deps.ensure_mpvx_folder = [](const std::string&) { return cloud::Result<std::string>(std::string("MPVXF")); };
+        deps.ytdlp = [] { return YtdlpConfig{fake_ytdlp(), ""}; };
+        deps.have_ffmpeg = [] { return true; };
+        deps.on_finished = [this](const TransferView& v) {
+            std::lock_guard lock(mu);
+            finished.push_back(v);
+        };
+        deps.backoff_scale = 0.0;
+        deps.chunk_size = chunk;
+        deps.start_workers = workers;
+        q = std::make_unique<TransferQueue>(std::move(deps));
+        q->start();
+    }
+    std::optional<TransferView> view(const std::string& id) {
+        for (const auto& v : q->views()) {
+            if (v.id == id) return v;
+        }
+        return std::nullopt;
+    }
+};
+
+} // namespace
+
+TEST_CASE("Resumable upload: chunk alignment, server-confirmed offsets, status query", "[cloud][upload]") {
+    test::FakeGoogle g;
+    auto api = api_for(g);
+    wire::UploadMeta meta;
+    meta.name = "v.mkv";
+    meta.mimeType = "video/x-matroska";
+    const std::string data(256 * 1024 * 3 + 1000, 'x');
+    auto session = api->start_resumable(meta, "video/x-matroska", data.size());
+    REQUIRE(session);
+    REQUIRE(session->find("/upload/session/") != std::string::npos);
+
+    // Drive keeps only 100 KiB of the first chunk: continue from its Range, not from what was sent.
+    g.accept_partial_chunk(100 * 1024);
+    const std::size_t chunk = 256 * 1024;
+    uint64_t off = 0;
+    std::optional<UploadProgress> last;
+    while (true) {
+        const std::size_t len = std::min<std::size_t>(chunk, data.size() - off);
+        auto p = api->put_chunk(*session, off, std::string_view(data).substr(off, len), data.size());
+        REQUIRE(p);
+        if (p->done) {
+            last = *p;
+            break;
+        }
+        off = p->confirmed;
+    }
+    REQUIRE(last->file->id.starts_with("file"));
+    REQUIRE(g.file(last->file->id)->content == data);
+    const auto ranges = content_ranges(g);
+    REQUIRE(ranges.front() == std::format("bytes 0-{}/{}", chunk - 1, data.size()));
+    REQUIRE(ranges[1] == std::format("bytes {}-{}/{}", 100 * 1024, 100 * 1024 + chunk - 1, data.size()));
+    for (std::size_t i = 0; i + 1 < ranges.size(); ++i) {
+        // Every chunk except the last is a multiple of 256 KiB.
+        const auto dash = ranges[i].find('-');
+        const auto slash = ranges[i].find('/');
+        const uint64_t a = std::stoull(ranges[i].substr(6, dash - 6));
+        const uint64_t b = std::stoull(ranges[i].substr(dash + 1, slash - dash - 1));
+        REQUIRE((b - a + 1) % (256 * 1024) == 0);
+    }
+
+    // Unknown total until the last chunk; status query; expiry.
+    auto s2 = api->start_resumable(meta, "video/x-matroska", std::nullopt);
+    REQUIRE(api->put_chunk(*s2, 0, std::string(chunk, 'a'), std::nullopt)->confirmed == chunk);
+    REQUIRE(content_ranges(g).back() == std::format("bytes 0-{}/*", chunk - 1));
+    REQUIRE(api->query_upload(*s2, std::nullopt)->confirmed == chunk);
+    REQUIRE(content_ranges(g).back() == "bytes */*");
+    auto done = api->put_chunk(*s2, chunk, "tail", chunk + 4);
+    REQUIRE(done->done);
+    auto s3 = api->start_resumable(meta, "video/x-matroska", 10);
+    g.expire_upload_sessions();
+    auto expired = api->query_upload(*s3, 10);
+    REQUIRE(expired.error().reason == "sessionExpired");
+}
+
+TEST_CASE("Transfer queue: direct save streams the source into Drive", "[cloud][transfer]") {
+    test::CloudTempDir tmp("tq_direct");
+    test::FakeGoogle g;
+    const std::string media(700 * 1024, 'm');
+    g.add_source("v.mp4", media);
+    const auto info_path = tmp.path / "info.json";
+    std::ofstream(info_path) << std::format(
+        R"({{"id":"v1","title":"Direct \"one\"","ext":"mp4","url":"{}/src/v.mp4","protocol":"http","format_id":"18","webpage_url":"https://example.com/w","extractor_key":"Generic"}})",
+        g.base());
+    ::setenv("FAKE_YTDLP_JSON", info_path.c_str(), 1);
+    QueueHarness h(g, tmp.path);
+    wire::TransferRecord rec;
+    rec.account = "acct";
+    rec.page_url = "https://example.com/w";
+    const std::string id = h.q->add(rec);
+    REQUIRE(test::wait_until([&] { auto v = h.view(id); return v && v->state == TransferState::Done; }, std::chrono::seconds(20)));
+    const auto v = *h.view(id);
+    REQUIRE(v.title == "Direct \"one\"");
+    REQUIRE(v.kind == TransferKind::Direct);
+    auto f = g.file(v.drive_file_id);
+    REQUIRE(f);
+    REQUIRE(f->content == media);
+    REQUIRE(f->name == "Direct \"one\".mp4");
+    REQUIRE(f->parents == std::vector<std::string>{"MPVXF"});
+    REQUIRE(f->app_properties.at("mpvx_src") == "Generic:v1");
+    REQUIRE(h.finished.size() == 1);
+    // Session URI persisted, media URL never.
+    std::ifstream in(tmp.path / "state" / "transfers.json");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    REQUIRE(ss.str().find("/src/v.mp4") == std::string::npos);
+    REQUIRE(ss.str().find("\"state\":\"done\"") != std::string::npos);
+}
+
+TEST_CASE("Transfer queue: staged save runs yt-dlp, uploads media and subtitles", "[cloud][transfer]") {
+    test::CloudTempDir tmp("tq_staged");
+    test::FakeGoogle g;
+    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
+    ::setenv("FAKE_YTDLP_CONTENT", "merged-video-bytes", 1);
+    QueueHarness h(g, tmp.path);
+    wire::TransferRecord rec;
+    rec.account = "acct";
+    rec.page_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    rec.folder_id = "TARGET";
+    rec.folder_name = "Videos";
+    const std::string id = h.q->add(rec);
+    REQUIRE(test::wait_until([&] { auto v = h.view(id); return v && v->state == TransferState::Done; }, std::chrono::seconds(20)));
+    const auto v = *h.view(id);
+    REQUIRE(v.kind == TransferKind::Staged);
+    REQUIRE(g.file(v.drive_file_id)->content == "merged-video-bytes");
+    REQUIRE(g.file(v.drive_file_id)->name == "Merged \"video\".mkv");
+    bool subtitle = false;
+    for (const auto& r : g.requests()) {
+        subtitle = subtitle || (r.query.find("uploadType=multipart") != std::string::npos &&
+                                r.body.find("Merged \\\"video\\\".en.srt") != std::string::npos);
+    }
+    REQUIRE(subtitle);
+    REQUIRE_FALSE(std::filesystem::exists(tmp.path / "staging" / id));  // cleaned after Done
+    ::unsetenv("FAKE_YTDLP_CONTENT");
+}
+
+TEST_CASE("Transfer queue: Drive link copies server-side", "[cloud][transfer]") {
+    test::CloudTempDir tmp("tq_copy");
+    test::FakeGoogle g;
+    g.add_file({.id = "SRC1", .name = "Shared.mkv", .mime = "video/x-matroska", .parents = {"X"}, .content = "abc"});
+    QueueHarness h(g, tmp.path);
+    wire::TransferRecord rec;
+    rec.account = "acct";
+    rec.kind = "copy";
+    rec.page_url = "SRC1";
+    rec.title = "Shared.mkv";
+    rec.folder_id = "DEST";
+    const std::string id = h.q->add(rec);
+    REQUIRE(test::wait_until([&] { auto v = h.view(id); return v && v->state == TransferState::Done; }));
+    REQUIRE(g.file(h.view(id)->drive_file_id)->parents == std::vector<std::string>{"DEST"});
+    REQUIRE(g.count("PUT", "/upload") == 0);  // no bytes through mpvx
+}
+
+TEST_CASE("Transfer queue: failures, crash recovery, read-only second instance, pruning", "[cloud][transfer]") {
+    test::CloudTempDir tmp("tq_recover");
+    test::FakeGoogle g;
+    {
+        ::setenv("FAKE_YTDLP_MODE", "fail", 1);
+        QueueHarness h(g, tmp.path);
+        wire::TransferRecord rec;
+        rec.account = "acct";
+        rec.page_url = "https://bad.example/x";
+        const std::string id = h.q->add(rec);
+        REQUIRE(test::wait_until([&] { auto v = h.view(id); return v && v->state == TransferState::Failed; }));
+        REQUIRE(h.view(id)->error_message.find("Updating yt-dlp often fixes this.") != std::string::npos);
+        ::unsetenv("FAKE_YTDLP_MODE");
+        h.q->remove(id);
+        REQUIRE_FALSE(h.view(id));
+    }
+    // A record left "uploading" by a crash comes back queued (resume at start) or paused.
+    const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    std::ofstream(tmp.path / "state" / "transfers.json") << std::format(
+        R"({{"version":1,"transfers":[{{"id":"aa","account":"acct","page_url":"u","state":"uploading","session_uri":"s","updated_at":{}}},)"
+        R"({{"id":"bb","account":"acct","page_url":"u","state":"done","updated_at":{}}},)"
+        R"({{"id":"cc","account":"acct","page_url":"u","state":"done","updated_at":{}}}]}})",
+        now, now, now - 8 * 24 * 3600);
+    QueueHarness first(g, tmp.path, /*workers=*/false);
+    REQUIRE(first.view("aa")->state == TransferState::Queued);
+    REQUIRE(first.q->record("aa")->session_uri == "s");
+    REQUIRE(first.view("bb"));
+    REQUIRE_FALSE(first.view("cc"));  // Done for more than 7 days: pruned
+    REQUIRE_FALSE(first.q->read_only());
+    QueueHarness second(g, tmp.path, /*workers=*/false);
+    REQUIRE(second.q->read_only());  // flock held by the first instance
+    REQUIRE(second.q->add(wire::TransferRecord{}).empty());
+}

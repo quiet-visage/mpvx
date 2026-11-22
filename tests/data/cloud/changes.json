@@ -1,0 +1,5 @@
+{"kind":"drive#changeList","newStartPageToken":"1002","changes":[
+ {"kind":"drive#change","changeType":"file","fileId":"1AbCvideo","removed":false,"file":{"id":"1AbCvideo","name":"Renamed.mkv","mimeType":"video/x-matroska","parents":["3Folder"],"trashed":false}},
+ {"kind":"drive#change","changeType":"file","fileId":"9Gone","removed":true},
+ {"kind":"drive#change","changeType":"file","fileId":"8Trash","removed":false,"file":{"id":"8Trash","name":"x.mp4","mimeType":"video/mp4","trashed":true}}
+]}

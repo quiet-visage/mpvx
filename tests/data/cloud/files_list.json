@@ -1,0 +1,5 @@
+{"kind":"drive#fileList","incompleteSearch":false,"nextPageToken":"page-2","files":[
+ {"kind":"drive#file","id":"1AbCvideo","name":"Show.S01E01.1080p.mkv","mimeType":"application/octet-stream","size":"734003200","md5Checksum":"d41d8cd98f00b204e9800998ecf8427e","modifiedTime":"2026-05-01T12:34:56.789Z","parents":["0AFolder"],"thumbnailLink":"https://lh3.googleusercontent.com/abc=s220","capabilities":{"canEdit":false},"videoMediaMetadata":{"width":1920,"height":1080,"durationMillis":"1440000"}},
+ {"kind":"drive#file","id":"2Shortcut","name":"Link to movie","mimeType":"application/vnd.google-apps.shortcut","parents":["0AFolder"],"shortcutDetails":{"targetId":"1AbCvideo","targetMimeType":"video/x-matroska"}},
+ {"kind":"drive#file","id":"3Folder","name":"Season 1","mimeType":"application/vnd.google-apps.folder","parents":["0AFolder","0BOther"]}
+]}

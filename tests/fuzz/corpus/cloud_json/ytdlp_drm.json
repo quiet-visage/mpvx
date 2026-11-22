@@ -1,0 +1,1 @@
+{"id":"drm1","title":"DRM","ext":"mp4","extractor_key":"X","requested_formats":[{"format_id":"v","protocol":"http_dash_segments","has_drm":true},{"format_id":"a","protocol":"http_dash_segments"}]}

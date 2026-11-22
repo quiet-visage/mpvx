@@ -1,0 +1,1 @@
+{"id":"live1","title":"Live","ext":"mp4","url":"https://e.example/live.m3u8","protocol":"m3u8","is_live":true,"live_status":"is_live","extractor_key":"Twitch"}

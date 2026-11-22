@@ -15,6 +15,31 @@ add_executable(mpvx_tests
     test_glass_ui.cpp
     ${MPVX_APP_SOURCES}
 )
+if(MPVX_ENABLE_CLOUD)
+    target_include_directories(mpvx_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_sources(mpvx_tests PRIVATE
+        support/fake_google.cpp
+        test_cloud_json.cpp
+        test_cloud_links.cpp
+        test_cloud_oauth.cpp
+        test_cloud_token.cpp
+        test_cloud_secret.cpp
+        test_cloud_accounts.cpp
+        test_cloud_stream.cpp
+        test_cloud_index.cpp
+        test_cloud_ytdlp.cpp
+        test_cloud_transfer.cpp
+        test_cloud_ui.cpp
+    )
+    target_link_libraries(mpvx_tests PRIVATE mpvx_cloud CURL::libcurl mpvx_glaze)
+    if(TARGET PkgConfig::SYSTEMD)
+        target_link_libraries(mpvx_tests PRIVATE PkgConfig::SYSTEMD)
+        target_compile_definitions(mpvx_tests PRIVATE MPVX_HAVE_SDBUS=1)
+    endif()
+    target_compile_definitions(mpvx_tests PRIVATE MPVX_HAS_CLOUD=1
+        MPVX_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
+        MPVX_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+endif()
 target_include_directories(mpvx_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
 target_link_libraries(mpvx_tests

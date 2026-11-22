@@ -56,6 +56,48 @@ if(Python3_FOUND)
     set_tests_properties(fuzz_toml_differential PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}")
 endif()
 
+# Google Drive parsers (docs/google-drive-spec.md §12.4): one target per wire DTO, plus links,
+# gdrive:// URIs, yt-dlp progress lines and the OAuth loopback request.
+if(MPVX_ENABLE_CLOUD)
+    function(mpvx_cloud_fuzz name)
+        mpvx_fuzz_executable(${name} ${ARGN} fuzz_driver_main.cpp)
+        target_link_libraries(${name} PRIVATE mpvx_cloud mpvx_glaze)
+    endfunction()
+    function(mpvx_cloud_fuzz_test name corpus iterations)
+        add_test(NAME ${name}_smoke
+            COMMAND ${name}
+                --corpus ${MPVX_FUZZ_CORPUS}/${corpus}
+                --regressions ${MPVX_FUZZ_REGRESSIONS}/${corpus}
+                --iterations ${iterations} --seed 1 --max-len 4096)
+        set_tests_properties(${name}_smoke PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}" TIMEOUT 300)
+    endfunction()
+    set(MPVX_CLOUD_DTOS
+        "file_list=mpvx::cloud::wire::FileList"
+        "about=mpvx::cloud::wire::About"
+        "change_list=mpvx::cloud::wire::ChangeList"
+        "token=mpvx::cloud::wire::TokenResponse"
+        "client_secret=mpvx::cloud::wire::ClientSecretFile"
+        "api_error=mpvx::cloud::wire::ApiError"
+        "ytdlp_info=mpvx::cloud::wire::ytdlp::InfoDict"
+        "ytdlp_playlist=mpvx::cloud::wire::ytdlp::Playlist")
+    foreach(entry IN LISTS MPVX_CLOUD_DTOS)
+        string(REPLACE "=" ";" parts "${entry}")
+        list(GET parts 0 dto)
+        list(GET parts 1 type)
+        mpvx_cloud_fuzz(mpvx_fuzz_cloud_json_${dto} fuzz_cloud_json.cpp)
+        target_compile_definitions(mpvx_fuzz_cloud_json_${dto} PRIVATE "MPVX_FUZZ_DTO=${type}")
+        mpvx_cloud_fuzz_test(mpvx_fuzz_cloud_json_${dto} cloud_json 5000)
+    endforeach()
+    mpvx_cloud_fuzz(mpvx_fuzz_drive_link fuzz_drive_link.cpp)
+    mpvx_cloud_fuzz_test(mpvx_fuzz_drive_link drive_link 100000)
+    mpvx_cloud_fuzz(mpvx_fuzz_cloud_uri fuzz_cloud_uri.cpp)
+    mpvx_cloud_fuzz_test(mpvx_fuzz_cloud_uri cloud_uri 100000)
+    mpvx_cloud_fuzz(mpvx_fuzz_ytdlp_progress fuzz_ytdlp_progress.cpp)
+    mpvx_cloud_fuzz_test(mpvx_fuzz_ytdlp_progress ytdlp_progress 100000)
+    mpvx_cloud_fuzz(mpvx_fuzz_oauth_callback fuzz_oauth_callback.cpp)
+    mpvx_cloud_fuzz_test(mpvx_fuzz_oauth_callback oauth_callback 100000)
+endif()
+
 # AFL++ variants: libAFLDriver.a provides main() and calls LLVMFuzzerTestOneInput.
 if(CMAKE_CXX_COMPILER MATCHES "afl-")
     find_library(MPVX_AFL_DRIVER NAMES AFLDriver

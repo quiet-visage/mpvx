@@ -1,0 +1,1 @@
+{"kind":"drive#about","user":{"kind":"drive#user","displayName":"Test User","photoLink":"https://lh3.googleusercontent.com/a/photo","me":true,"permissionId":"01234567890123456789","emailAddress":"me@example.com"},"storageQuota":{"limit":"16106127360","usage":"4401340416","usageInDrive":"1"}}

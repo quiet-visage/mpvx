@@ -1,0 +1,209 @@
+// Clients, accounts, sign-in and the account state machine (docs/google-drive-spec.md §4, §12.1).
+#include "cloud/accounts.hpp"
+#include "cloud/secret_store.hpp"
+#include "support/cloud_test_util.hpp"
+#include "support/fake_google.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <future>
+
+using namespace mpvx;
+using namespace mpvx::cloud;
+
+namespace {
+
+template <typename T>
+cloud::Result<T> await(const std::function<void(Callback<T>)>& start, std::chrono::seconds timeout = std::chrono::seconds(15)) {
+    auto p = std::make_shared<std::promise<cloud::Result<T>>>();
+    auto f = p->get_future();
+    start([p](cloud::Result<T> r) { p->set_value(std::move(r)); });
+    if (f.wait_for(timeout) != std::future_status::ready) return fail(ErrorCode::Timeout, "test timeout");
+    return f.get();
+}
+
+CloudOptions options(test::FakeGoogle& g, const std::filesystem::path& dir) {
+    CloudOptions o;
+    o.state_dir = dir / "state";
+    o.cache_dir = dir / "cache";
+    o.endpoints = g.endpoints();
+    o.force_file_secrets = true;
+    o.open_browser = test::fake_browser(g);
+    o.backoff_scale = 0.0;
+    o.signin_timeout_s = 10;
+    return o;
+}
+
+} // namespace
+
+TEST_CASE("client_secret.json import validation", "[cloud][accounts]") {
+    auto ok = parse_client_secret_json(test::read_fixture("client_secret_installed.json"));
+    REQUIRE(ok);
+    REQUIRE(ok->client_id.ends_with(".apps.googleusercontent.com"));
+    REQUIRE(ok->client_secret == "GOCSPX-exampleSecret");
+    REQUIRE(ok->project_id == "my-mpvx");
+    auto web = parse_client_secret_json(test::read_fixture("client_secret_web.json"));
+    REQUIRE(web.error().message == "This is a Web application client. Create a Desktop app client instead.");
+    REQUIRE_FALSE(parse_client_secret_json("{not json"));
+    REQUIRE_FALSE(parse_client_secret_json(R"({"installed":{"client_id":"abc","client_secret":"x"}})"));
+    REQUIRE_FALSE(parse_client_secret_json(R"({"installed":{"client_id":"a.apps.googleusercontent.com","client_secret":""}})"));
+    REQUIRE(validate_manual_client(" 12-x.apps.googleusercontent.com ", " s ")->client_secret == "s");
+    REQUIRE_FALSE(validate_manual_client("x.apps.googleusercontent.com/../", "s"));
+}
+
+TEST_CASE("Registry persists without secrets", "[cloud][accounts]") {
+    Registry r;
+    r.clients.push_back({"c1", "1-x.apps.googleusercontent.com", "proj"});
+    Account a;
+    a.id = "01234";
+    a.client = "c1";
+    a.email = "me@example.com";
+    a.can_read = a.can_write = true;
+    a.app_folders = {"F1"};
+    a.state = AccountState::Connected;
+    r.accounts.push_back(a);
+    r.default_target = SaveTarget{"01234", "F1", "mpvx"};
+    const std::string s = serialize_registry(r);
+    REQUIRE(s.find("secret") == std::string::npos);
+    REQUIRE(s.find("token") == std::string::npos);
+    Registry back = parse_registry(s);
+    REQUIRE(back.clients.size() == 1);
+    REQUIRE(back.accounts.size() == 1);
+    REQUIRE(back.accounts[0].state == AccountState::NeedsSignIn);  // runtime only
+    REQUIRE(back.accounts[0].app_folders == std::vector<std::string>{"F1"});
+    REQUIRE(back.default_target->folder_id == "F1");
+    // Accounts naming unknown clients or bad IDs are dropped.
+    REQUIRE(parse_registry(R"({"version":1,"clients":[],"accounts":[{"id":"x","client":"c9","email":"e"}]})").accounts.empty());
+}
+
+TEST_CASE("Sign-in, restart and removal against fake Google", "[cloud][accounts][service]") {
+    test::CloudTempDir tmp("signin");
+    test::FakeGoogle g;
+    g.set_user("01234567890123456789", "me@example.com");
+    {
+        auto svc = CloudService::create(options(g, tmp.path));
+        auto slug = await<std::string>([&](Callback<std::string> cb) {
+            svc->import_client(test::read_fixture("client_secret_installed.json"), cb);
+        });
+        REQUIRE(slug);
+        REQUIRE(*slug == "c1");
+        // Same client_id again updates the secret instead of adding a client.
+        REQUIRE(await<std::string>([&](Callback<std::string> cb) {
+            svc->import_client(test::read_fixture("client_secret_installed.json"), cb);
+        }) == "c1");
+        REQUIRE(svc->clients().size() == 1);
+
+        auto acct = await<Account>([&](Callback<Account> cb) { svc->sign_in("c1", std::nullopt, ScopeSet::ReadAndAppFiles, cb); });
+        REQUIRE(acct);
+        REQUIRE(acct->email == "me@example.com");
+        REQUIRE(acct->can_read);
+        REQUIRE(acct->can_write);
+        REQUIRE(svc->account(acct->id)->state == AccountState::Connected);
+        REQUIRE(svc->keyring_fallback());
+        REQUIRE(svc->default_target()->account == acct->id);
+        // The token request carried PKCE and the client secret; the callback state matched.
+        bool saw_exchange = false;
+        for (const auto& r : g.requests()) {
+            if (r.path == "/token" && r.body.find("grant_type=authorization_code") != std::string::npos) {
+                saw_exchange = r.body.find("code_verifier=") != std::string::npos &&
+                               r.body.find("client_secret=GOCSPX-exampleSecret") != std::string::npos;
+            }
+        }
+        REQUIRE(saw_exchange);
+        // Signing in the same account again is a reconnect, not a duplicate.
+        REQUIRE(await<Account>([&](Callback<Account> cb) { svc->sign_in("c1", acct->id, ScopeSet::ReadAndAppFiles, cb); }));
+        REQUIRE(svc->accounts().size() == 1);
+        svc->shutdown();
+    }
+    // Secrets live only in the 0600 file, never in cloud-accounts.json.
+    {
+        std::ifstream in(tmp.path / "state" / "cloud-accounts.json");
+        std::stringstream ss;
+        ss << in.rdbuf();
+        REQUIRE(ss.str().find("rt-1") == std::string::npos);
+        REQUIRE(ss.str().find("GOCSPX") == std::string::npos);
+        FileSecretStore fs(tmp.path / "state" / "cloud-secrets.json");
+        REQUIRE(fs.get(kSecretRefresh, "01234567890123456789") == "rt-1");
+    }
+    // Restart: Connected again without a browser (refresh-token grant).
+    const int before = g.refreshes();
+    {
+        auto o = options(g, tmp.path);
+        o.open_browser = [](const std::string&) { FAIL("no browser expected"); };
+        auto svc = CloudService::create(o);
+        REQUIRE(test::wait_until([&] {
+            auto a = svc->account("01234567890123456789");
+            return a && a->state == AccountState::Connected;
+        }));
+        REQUIRE(g.refreshes() == before + 1);
+        REQUIRE(svc->account("01234567890123456789")->quota_limit > 0);
+        svc->shutdown();
+    }
+    // invalid_client: every account on the client needs to sign in, with the client message.
+    {
+        g.fail_token("invalid_client");
+        auto svc = CloudService::create(options(g, tmp.path));
+        REQUIRE(test::wait_until([&] {
+            auto a = svc->account("01234567890123456789");
+            return a && a->state == AccountState::NeedsSignIn;
+        }));
+        REQUIRE(svc->account("01234567890123456789")->status_message == "Your OAuth client was deleted or its secret changed.");
+        svc->shutdown();
+    }
+    // invalid_grant isolates the account; removal revokes and forgets it.
+    {
+        g.fail_token("invalid_grant");
+        auto svc = CloudService::create(options(g, tmp.path));
+        REQUIRE(test::wait_until([&] {
+            auto a = svc->account("01234567890123456789");
+            return a && a->state == AccountState::NeedsSignIn;
+        }));
+        REQUIRE(await<void>([&](Callback<void> cb) { svc->remove_account("01234567890123456789", cb); }));
+        REQUIRE(svc->accounts().empty());
+        REQUIRE(g.count("POST", "/revoke") >= 1);
+        FileSecretStore fs(tmp.path / "state" / "cloud-secrets.json");
+        REQUIRE(fs.get(kSecretRefresh, "01234567890123456789").error().code == ErrorCode::NotFound);
+        // A client with no accounts can be removed; its secret goes too.
+        REQUIRE(await<void>([&](Callback<void> cb) { svc->remove_client("c1", cb); }));
+        REQUIRE(svc->clients().empty());
+        svc->shutdown();
+    }
+}
+
+TEST_CASE("Sign-in edge cases: partial scopes, no scopes, Workspace block", "[cloud][accounts][service]") {
+    test::CloudTempDir tmp("signin_edges");
+    test::FakeGoogle g;
+    auto svc = CloudService::create(options(g, tmp.path));
+    REQUIRE(await<std::string>([&](Callback<std::string> cb) { svc->import_client(test::read_fixture("client_secret_installed.json"), cb); }));
+
+    g.set_granted_scope("https://www.googleapis.com/auth/drive.file");
+    auto a = await<Account>([&](Callback<Account> cb) { svc->sign_in("c1", std::nullopt, ScopeSet::ReadAndAppFiles, cb); });
+    REQUIRE(a);
+    REQUIRE_FALSE(a->can_read);
+    REQUIRE(a->can_write);
+
+    g.set_granted_scope("openid");
+    auto none = await<Account>([&](Callback<Account> cb) { svc->sign_in("c1", std::nullopt, ScopeSet::ReadAndAppFiles, cb); });
+    REQUIRE(none.error().message == "mpvx needs at least read access to your Drive.");
+    svc->shutdown();
+
+    auto o = options(g, tmp.path);
+    o.open_browser = test::fake_browser(g, "admin_policy_enforced");
+    auto svc2 = CloudService::create(o);
+    auto blocked = await<Account>([&](Callback<Account> cb) { svc2->sign_in("c1", std::nullopt, ScopeSet::ReadAndAppFiles, cb); });
+    REQUIRE_FALSE(blocked);
+    REQUIRE(blocked.error().message.find("Your organization blocks apps") != std::string::npos);
+
+    // Cancel stops the wait.
+    auto o3 = options(g, tmp.path);
+    o3.open_browser = [](const std::string&) {};
+    auto svc3 = CloudService::create(o3);
+    auto p = std::make_shared<std::promise<cloud::Result<Account>>>();
+    svc3->sign_in("c1", std::nullopt, ScopeSet::ReadAndAppFiles, [p](cloud::Result<Account> r) { p->set_value(std::move(r)); });
+    REQUIRE(test::wait_until([&] { return svc3->signing_in(); }));
+    svc3->cancel_sign_in();
+    auto f = p->get_future();
+    REQUIRE(f.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    REQUIRE(f.get().error().code == ErrorCode::Cancelled);
+    REQUIRE_FALSE(svc3->signing_in());
+}

@@ -1,0 +1,122 @@
+// yt-dlp planning, command lines, progress and processes (docs/google-drive-spec.md §7.2–7.6, §12.1).
+#include "cloud/ytdlp.hpp"
+#include "support/cloud_test_util.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstdlib>
+#include <thread>
+
+using namespace mpvx;
+using namespace mpvx::cloud;
+
+namespace {
+std::string fake_ytdlp() { return std::string(MPVX_SOURCE_DIR) + "/tests/support/fake-yt-dlp"; }
+}
+
+TEST_CASE("plan_transfer chooses Direct or Staged and refuses live and DRM", "[cloud][ytdlp]") {
+    auto single = plan_transfer(*parse_info_json(test::read_fixture("ytdlp_single_https.json")));
+    REQUIRE(single);
+    REQUIRE(single->kind == TransferKind::Direct);
+    REQUIRE(single->media_url == "https://cdn.example.com/v.mp4");
+    REQUIRE(single->size == 1048576u);
+    REQUIRE(single->http_headers.at("Referer") == "https://example.com/");
+    REQUIRE(single->source_key == "Generic:abc123");
+
+    auto merged = plan_transfer(*parse_info_json(test::read_fixture("ytdlp_merged.json")));
+    REQUIRE(merged->kind == TransferKind::Staged);
+    REQUIRE(merged->format_ids == std::vector<std::string>{"137", "140"});
+    REQUIRE(merged->size == 12000000u);
+    REQUIRE(merged->media_url.empty());  // media URLs expire: never kept
+
+    REQUIRE(plan_transfer(*parse_info_json(test::read_fixture("ytdlp_hls.json")))->kind == TransferKind::Staged);
+    auto live = plan_transfer(*parse_info_json(test::read_fixture("ytdlp_live.json")));
+    REQUIRE(live.error().code == ErrorCode::Refused);
+    REQUIRE(live.error().message == "Live streams can't be saved.");
+    REQUIRE(plan_transfer(*parse_info_json(test::read_fixture("ytdlp_drm.json"))).error().message == "This video is DRM-protected.");
+}
+
+TEST_CASE("Progress lines parse totally", "[cloud][ytdlp]") {
+    auto p = parse_progress_line("mpvx\tdownloading\t1024\t4096\tNA\t512.5\t6\n");
+    REQUIRE(p);
+    REQUIRE(p->status == "downloading");
+    REQUIRE(p->downloaded == 1024);
+    REQUIRE(p->total == 4096);
+    REQUIRE(p->speed == 512.5);
+    REQUIRE(p->eta == 6);
+    auto est = parse_progress_line("mpvx\tdownloading\t10\tNA\t2000.0\tNA\tNA");
+    REQUIRE(est->total == 2000);  // falls back to total_bytes_estimate
+    REQUIRE(est->eta == -1);
+    for (const char* bad : {"", "mpvx", "mpvx\tdownloading", "x\tdownloading\t1\t2\t3\t4\t5", "mpvx\t\t1\t2\t3\t4\t5",
+                            "mpvx\tdownloading\t1\t2\t3\t4\t5\textra", "[download]  10.0% of 1MiB", "mpvx\td\t-5\t2\t3\t4\t5"}) {
+        INFO(bad);
+        if (std::string_view(bad) == "mpvx\td\t-5\t2\t3\t4\t5") {
+            REQUIRE(parse_progress_line(bad)->downloaded == 0);  // negative numbers are ignored, not trusted
+        } else {
+            REQUIRE_FALSE(parse_progress_line(bad));
+        }
+    }
+}
+
+TEST_CASE("Command lines always put -- before the URL", "[cloud][ytdlp]") {
+    YtdlpConfig c{"yt-dlp", "firefox"};
+    for (const auto& argv : {resolve_argv(c, "-evil", "bv*+ba/b", false), resolve_argv(c, "-evil", "", true),
+                             download_argv(c, "-evil", {"137", "140"}, false, "/tmp/s/id", true, {"eng"})}) {
+        REQUIRE(argv.size() >= 3);
+        REQUIRE(argv[argv.size() - 2] == "--");
+        REQUIRE(argv.back() == "-evil");
+        REQUIRE(std::ranges::find(argv, std::string("--cookies-from-browser")) != argv.end());
+    }
+    auto d = download_argv({}, "https://x", {"137", "140"}, true, "/s/id", false, {});
+    REQUIRE(std::ranges::find(d, std::string("137+140")) != d.end());
+    REQUIRE(std::ranges::find(d, std::string("mp4")) != d.end());
+    REQUIRE(std::ranges::find(d, std::string("-c")) != d.end());
+    REQUIRE(std::ranges::find(d, std::string("/s/id/result.txt")) != d.end());
+    REQUIRE(effective_format("", true) == "bv*+ba/b");
+    REQUIRE(effective_format("best", true) == "best");
+    REQUIRE(effective_format("bv*+ba/b", false) == "b");
+}
+
+TEST_CASE("Drive names are sanitized", "[cloud][ytdlp]") {
+    REQUIRE(sanitize_drive_name("a\x01/b\nc", "mkv") == "a/bc.mkv");  // '/' is fine on Drive
+    REQUIRE(sanitize_drive_name("", "mp4") == "video.mp4");
+    std::string long_title;
+    for (int i = 0; i < 100; ++i) long_title += "日本";  // 3-byte code points
+    const std::string n = sanitize_drive_name(long_title, "mkv");
+    REQUIRE(n.size() <= 200);
+    REQUIRE(n.ends_with(".mkv"));
+    const std::string stem = n.substr(0, n.size() - 4);
+    REQUIRE(stem.size() % 3 == 0);  // cut on a code-point boundary
+    REQUIRE(mime_for_ext("mkv") == "video/x-matroska");
+    REQUIRE(mime_for_ext("weird") == "application/octet-stream");
+}
+
+TEST_CASE("Processes: exit codes, stderr tail, PYTHON* stripped, cancel", "[cloud][ytdlp]") {
+    REQUIRE(probe_ytdlp_version(fake_ytdlp()) == "2026.10.21");
+    REQUIRE(probe_ytdlp_version("/nonexistent/yt-dlp").empty());
+    ::setenv("PYTHONPATH", "/leak", 1);
+    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_single_https.json").c_str(), 1);
+    auto r = run_process(resolve_argv({fake_ytdlp(), ""}, "https://x", "", false), true, {}, nullptr);
+    ::unsetenv("PYTHONPATH");
+    REQUIRE(r);
+    REQUIRE(r->exit_code == 0);  // the child never saw PYTHONPATH
+    REQUIRE(parse_info_json(r->stdout_data));
+
+    ::setenv("FAKE_YTDLP_MODE", "fail", 1);
+    auto f = run_process(resolve_argv({fake_ytdlp(), ""}, "https://x", "", false), true, {}, nullptr);
+    ::unsetenv("FAKE_YTDLP_MODE");
+    REQUIRE(f->exit_code == 1);
+    REQUIRE(f->tail.back().starts_with("ERROR:"));
+
+    std::atomic<bool> cancel{false};
+    std::thread t([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        cancel.store(true);
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    auto c = run_process({"/bin/sh", "-c", "sleep 30 & sleep 30"}, false, {}, &cancel);
+    t.join();
+    REQUIRE(c.error().code == ErrorCode::Cancelled);
+    REQUIRE(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(4));  // SIGTERM to the whole group
+    REQUIRE_FALSE(find_executable("sh").empty());
+}

@@ -1,0 +1,2 @@
+[library]
+roots = ["/home/u/Videos", "/mnt/media/", "gdrive://0123456789/folder/1AbC-d_E", "gdrive://0123456789/shared-with-me", "relative", "/home/u/Videos/sub"]

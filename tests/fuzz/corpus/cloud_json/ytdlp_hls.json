@@ -1,0 +1,1 @@
+{"id":"hls1","title":"HLS","ext":"mp4","url":"https://e.example/m.m3u8","protocol":"m3u8_native","format_id":"hls-720","webpage_url":"https://e.example/v","extractor_key":"Vimeo","fragments":[{"url":"https://e.example/1.ts"}]}
