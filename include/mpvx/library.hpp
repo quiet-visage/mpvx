@@ -1,6 +1,8 @@
 #pragma once
 
 #include "mpvx/core.hpp"
+#include "mpvx/file_dialog.hpp"
+#include "mpvx/media_meta.hpp"
 
 #include <slint.h>
 #include <sys/types.h>
@@ -103,6 +105,13 @@ struct ScannedVideoItem {
     int64_t mtime_ns{0};
     uint64_t file_size{0};
     int64_t last_watched_at{0};
+    // Glass library metadata (docs/glass-visual-language-ui-spec.md §6.1, §10.3, §10.4).
+    StringSlice episode_line;   // hero: "S02E05 · Home", or empty
+    StringSlice episode_code;   // card subline: "S02E05", or empty
+    StringSlice raw_name;       // original filename: tooltip / accessible description
+    StringSlice res_label;      // "4K", "1080p", ... (probe, else filename hint)
+    StringSlice codec_label;    // "HEVC", "H.264", ... (probe, else filename hint)
+    uint32_t ambient_rgba{0};   // packed, see media_meta.hpp
 };
 
 struct ScannedFolderNode {
@@ -146,6 +155,14 @@ struct ThumbnailUpdate {
     std::string duration_text;
     bool has_pixels{false};
     slint::SharedPixelBuffer<slint::Rgba8Pixel> pixels;
+    // Filled from the media index when known (badges and ambient arrive with the thumbnail).
+    uint32_t width{0};
+    uint32_t height{0};
+    VideoCodec codec{VideoCodec::Unknown};
+    uint32_t ambient_rgba{0};
+    // 32×18 spatial ambient bleed (glass spec §6), computed on the worker only.
+    bool has_bleed{false};
+    slint::SharedPixelBuffer<slint::Rgba8Pixel> bleed;
 };
 
 struct alignas(8) MediaIndexHeader {
@@ -264,6 +281,7 @@ struct VideoTrackProbeResult {
     int selected_vid{-1};
     uint32_t primary_width{0};
     uint32_t primary_height{0};
+    VideoCodec primary_codec{VideoCodec::Unknown};
 };
 
 struct ContainerProbeResult {
@@ -272,6 +290,7 @@ struct ContainerProbeResult {
     double duration_sec{0.0};
     uint32_t width{0};
     uint32_t height{0};
+    VideoCodec codec{VideoCodec::Unknown};
     std::string cover_format;
     std::vector<uint8_t> cover_data;
 };
@@ -284,7 +303,20 @@ struct ContainerProbeResult {
     uint32_t dst_h = kThumbnailHeight);
 [[nodiscard]] std::optional<slint::SharedPixelBuffer<slint::Rgba8Pixel>> decode_and_resize_cover_image(
     std::span<const uint8_t> encoded_bytes,
-    std::string_view format_hint = {});
+    std::string_view format_hint = {},
+    uint32_t dst_w = kThumbnailWidth,
+    uint32_t dst_h = kThumbnailHeight);
+
+// Hero still (docs/glass-visual-language-ui-spec.md §9.2): 2.39:1, left and bottom edges
+// feathered into alpha (the stage is full-bleed top and right), <id>.mpxh.
+inline constexpr uint32_t kHeroStillWidth = 1280;
+inline constexpr uint32_t kHeroStillHeight = 536;
+inline constexpr uint32_t kHeroStillFormat = 7;  // 5, 6: earlier stage treatments, ignored
+// Crops `src` to 2.39:1 at hero size and feathers its left and bottom edges.
+[[nodiscard]] slint::SharedPixelBuffer<slint::Rgba8Pixel> make_hero_still(
+    const slint::SharedPixelBuffer<slint::Rgba8Pixel>& src,
+    uint32_t dst_w = kHeroStillWidth,
+    uint32_t dst_h = kHeroStillHeight);
 
 [[nodiscard]] std::vector<MediaIndexRecord>
 read_media_index_file(const std::filesystem::path& path);
@@ -335,6 +367,8 @@ struct LibraryServiceCallbacks {
     std::function<void(std::shared_ptr<const LibraryViewSnapshot>)> on_snapshot;
     std::function<void(std::vector<ThumbnailUpdate>)> on_thumbnail_updates;
     std::function<void()> on_schedule_ui_flush;
+    // Hero still ready (worker thread). Carries the cache key it was requested for.
+    std::function<void(uint64_t cache_key, slint::SharedPixelBuffer<slint::Rgba8Pixel>)> on_hero_still;
 };
 
 class LibraryService {
@@ -362,6 +396,10 @@ public:
     void request_refresh();
 
     void request_thumbnail(std::string_view cache_key_hex, std::string_view path);
+    // Hero still for the Up Next candidate (§9.2). Single slot: a newer request replaces a
+    // pending one. Keyed by cache_key, not the navigation epoch, so a quick round trip through
+    // another folder does not cancel it (§14 E4).
+    void request_hero_still(uint64_t cache_key, std::string id_hex, std::string path);
 
     void record_playback_progress(
         std::string_view path,
@@ -371,15 +409,28 @@ public:
     void mark_watched(std::string_view path, bool watched);
     [[nodiscard]] std::optional<WatchHistoryEntry> get_watch_entry(std::string_view path) const;
 
-    void open_external_folder_dialog(std::function<void(std::string)> on_selected);
+    void open_external_folder_dialog(std::function<void(DialogResult)> on_finished);
     void open_media_file_dialog(
-        std::string title,
-        std::function<void(std::optional<std::string>)> on_finished);
+        DialogRequest request,
+        std::function<void(DialogResult)> on_finished);
     void reveal_in_file_manager(std::string_view path);
 
     // Persistence on T3 (config.toml, state.toml): atomic, fsync'd, symlink-preserving.
     // A later write to the same path replaces a pending one. Flushed by shutdown().
     void write_file(std::filesystem::path path, std::string data);
+    // Opens `path` with xdg-open, first creating it from `default_content` if it does not exist.
+    // Runs on T3 in order with write_file(), so it never races a pending write to the same path.
+    void open_file_creating(std::filesystem::path path, std::string default_content);
+
+    // Settings › Library (docs/configuration-ui-spec.md §6.5)
+    void set_root(std::filesystem::path root);  // bumps the epoch and rescans on T3
+    void set_thumbnails_enabled(bool enabled);
+    void clear_watch_history();
+    void clear_thumbnail_cache();
+    // Size of the thumbnail cache, computed on T3; `on_done` runs on T3.
+    void request_thumbnail_cache_size(std::function<void(uint64_t)> on_done);
+    // Opens a file with the desktop's default application (xdg-open).
+    void open_path(std::string_view path);
 
     // Called on T0 inside slint::invoke_from_event_loop to drain coalesced outbox
     void flush_pending_updates_on_gui_thread();
@@ -428,8 +479,14 @@ private:
     struct PendingWrite {
         std::filesystem::path path;
         std::string data;
+        bool if_missing{false};  // write only when the file does not exist yet
+        bool open_after{false};  // xdg-open the file once the write step is done
     };
+    void run_pending_write(const PendingWrite& w);
     std::vector<PendingWrite> pending_writes_;
+    bool pending_clear_thumbnails_{false};
+    std::function<void(uint64_t)> pending_cache_size_;
+    std::atomic<bool> thumbnails_enabled_{true};
 
     // Watch history & media index (owned by T3; short lock only for snapshot reads)
     mutable std::mutex state_mutex_;
@@ -437,11 +494,16 @@ private:
     std::unordered_map<uint64_t, MediaIndexRecord> media_index_;
     bool history_dirty_{false};
     bool index_dirty_{false};
+    // Lazy ambient fills batch their index flush (glass spec §14 E2). Guarded by state_mutex_.
+    std::chrono::steady_clock::time_point last_lazy_index_flush_{};
+    // Adds width/height/codec/ambient from the media index; computes ambient if missing.
+    void attach_media_meta(ThumbnailUpdate& u, bool may_compute);
     int64_t last_history_flush_ms_{0};
 
     // Thumbnail queue & L1 pixel LRU cache (protected by queue_mutex_, never held across I/O)
     mutable std::mutex queue_mutex_;
     std::condition_variable_any queue_cv_;
+    std::optional<ThumbnailJob> hero_job_;  // guarded by queue_mutex_
     ThumbnailScheduler scheduler_;
     std::list<uint64_t> lru_order_;
     std::unordered_map<uint64_t, std::pair<slint::SharedPixelBuffer<slint::Rgba8Pixel>, std::list<uint64_t>::iterator>> l1_pixels_;

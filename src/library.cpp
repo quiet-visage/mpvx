@@ -146,6 +146,17 @@ constexpr uint64_t kCrc64Poly = 0xC96C5795D7870F42ULL;
     return out;
 }
 
+[[nodiscard]] uint64_t directory_size_bytes(const std::filesystem::path& dir) {
+    uint64_t total = 0;
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        std::error_code fec;
+        if (it->is_regular_file(fec)) total += it->file_size(fec);
+    }
+    return total;
+}
+
 [[nodiscard]] std::string escape_tsv_field(std::string_view sv) {
     std::string out;
     out.reserve(sv.size());
@@ -362,7 +373,8 @@ void parse_mkv_tracks(
     std::span<const uint8_t> tracks_data,
     uint32_t& out_width,
     uint32_t& out_height,
-    int& out_video_tracks) noexcept
+    int& out_video_tracks,
+    VideoCodec& out_codec) noexcept
 {
     size_t pos = 0;
     int iters = 0;
@@ -377,6 +389,7 @@ void parse_mkv_tracks(
         uint64_t track_type = 0;
         uint32_t vw = 0;
         uint32_t vh = 0;
+        VideoCodec codec = VideoCodec::Unknown;
         size_t epos = 0;
         int eiters = 0;
         while (epos < entry.size() && ++eiters < 128) {
@@ -387,6 +400,8 @@ void parse_mkv_tracks(
             }
             if (eid == 0x83U) {
                 track_type = read_be_uint(epay);
+            } else if (eid == 0x86U) { // CodecID, e.g. "V_MPEGH/ISO/HEVC"
+                codec = codec_from_mkv_codec_id(std::string_view(reinterpret_cast<const char*>(epay.data()), epay.size()));
             } else if (eid == 0xE0U) { // Video
                 size_t vpos = 0;
                 int viters = 0;
@@ -410,6 +425,7 @@ void parse_mkv_tracks(
                 out_width = vw;
                 out_height = vh;
             }
+            if (out_codec == VideoCodec::Unknown) out_codec = codec;
         }
     }
 }
@@ -591,7 +607,7 @@ void parse_mkv_attachments(
             parse_mkv_info(payload, res.duration_sec);
             got_info = true;
         } else if (cid == 0x1654AE6BU && !got_tracks) {
-            parse_mkv_tracks(payload, res.width, res.height, mkv_video_tracks);
+            parse_mkv_tracks(payload, res.width, res.height, mkv_video_tracks, res.codec);
             got_tracks = true;
         } else if (cid == 0x1941A469U && !got_attachments) {
             parse_mkv_attachments(payload, res);
@@ -840,6 +856,7 @@ void parse_mp4_meta_box(
             uint32_t tkhd_w = 0;
             uint32_t tkhd_h = 0;
             bool is_vide = false;
+            VideoCodec track_codec = VideoCodec::Unknown;
             while (tpos + 8 <= cend && ++titers < 64) {
                 Mp4BoxHeader tb{};
                 if (!read_mp4_box_header(ifs, tpos, cend, tb)) break;
@@ -871,7 +888,34 @@ void parse_mp4_meta_box(
                                     is_vide = true;
                                 }
                             }
-                            break;
+                        } else if (mb.type == fourcc('m', 'i', 'n', 'f')) {
+                            // minf/stbl/stsd: the first sample entry's fourcc names the codec.
+                            const uint64_t mf_end = mdpos + mb.box_size;
+                            uint64_t mfpos = mdpos + mb.header_size;
+                            int mfiters = 0;
+                            while (mfpos + 8 <= mf_end && ++mfiters < 16) {
+                                Mp4BoxHeader fb{};
+                                if (!read_mp4_box_header(ifs, mfpos, mf_end, fb)) break;
+                                if (fb.type == fourcc('s', 't', 'b', 'l')) {
+                                    const uint64_t sb_end = mfpos + fb.box_size;
+                                    uint64_t sbpos = mfpos + fb.header_size;
+                                    int sbiters = 0;
+                                    while (sbpos + 8 <= sb_end && ++sbiters < 16) {
+                                        Mp4BoxHeader sb{};
+                                        if (!read_mp4_box_header(ifs, sbpos, sb_end, sb)) break;
+                                        if (sb.type == fourcc('s', 't', 's', 'd')) {
+                                            std::vector<uint8_t> sd;
+                                            if (read_file_slice(ifs, sbpos + sb.header_size, 16, sd) && sd.size() >= 16) {
+                                                track_codec = codec_from_fourcc(read_be32(sd.data() + 12));
+                                            }
+                                            break;
+                                        }
+                                        sbpos += sb.box_size;
+                                    }
+                                    break;
+                                }
+                                mfpos += fb.box_size;
+                            }
                         }
                         mdpos += mb.box_size;
                     }
@@ -884,6 +928,7 @@ void parse_mp4_meta_box(
                     res.width = tkhd_w;
                     res.height = tkhd_h;
                 }
+                if (res.codec == VideoCodec::Unknown) res.codec = track_codec;
             }
         } else if (child.type == fourcc('u', 'd', 't', 'a') && !res.has_embedded_cover) {
             uint64_t upos = cstart;
@@ -914,7 +959,9 @@ void parse_mp4_meta_box(
 }
 
 [[nodiscard]] std::optional<slint::SharedPixelBuffer<slint::Rgba8Pixel>> try_load_sidecar_cover(
-    const std::filesystem::path& video_path)
+    const std::filesystem::path& video_path,
+    uint32_t dst_w = kThumbnailWidth,
+    uint32_t dst_h = kThumbnailHeight)
 {
     static constexpr std::array<std::string_view, 4> kExts = {".webp", ".jpg", ".jpeg", ".png"};
     const std::filesystem::path parent = video_path.parent_path();
@@ -936,7 +983,7 @@ void parse_mp4_meta_box(
 
         std::string_view fmt = ext.substr(1);
         if (fmt == "jpeg") fmt = "jpg";
-        if (auto pix = decode_and_resize_cover_image(bytes, fmt)) {
+        if (auto pix = decode_and_resize_cover_image(bytes, fmt, dst_w, dst_h)) {
             return pix;
         }
     }
@@ -1153,14 +1200,18 @@ struct ThreadLocalThumbExtractor {
         return false;
     }
 
+    // Output size of render_current_frame(): thumbnails by default, 1280×720 for hero stills.
+    uint32_t render_w = kThumbnailWidth;
+    uint32_t render_h = kThumbnailHeight;
+
     bool render_current_frame(slint::SharedPixelBuffer<slint::Rgba8Pixel>& out_pixels) {
         if (rctx) {
             (void)mpv_render_context_update(rctx);
         }
-        slint::SharedPixelBuffer<slint::Rgba8Pixel> buffer(kThumbnailWidth, kThumbnailHeight);
-        int size[2] = {static_cast<int>(kThumbnailWidth), static_cast<int>(kThumbnailHeight)};
+        slint::SharedPixelBuffer<slint::Rgba8Pixel> buffer(render_w, render_h);
+        int size[2] = {static_cast<int>(render_w), static_cast<int>(render_h)};
         char format[] = "rgb0";
-        size_t stride = static_cast<size_t>(kThumbnailWidth) * 4;
+        size_t stride = static_cast<size_t>(render_w) * 4;
         int block_for_target_time = 0;
         mpv_render_param rparams[] = {
             {MPV_RENDER_PARAM_SW_SIZE, size},
@@ -1174,7 +1225,7 @@ struct ThreadLocalThumbExtractor {
             return false;
         }
         auto* px = buffer.begin();
-        const size_t total = static_cast<size_t>(kThumbnailWidth) * static_cast<size_t>(kThumbnailHeight);
+        const size_t total = static_cast<size_t>(render_w) * static_cast<size_t>(render_h);
         for (size_t i = 0; i < total; ++i) {
             px[i].a = 255;
         }
@@ -1207,7 +1258,8 @@ struct ThreadLocalThumbExtractor {
         double& out_duration_sec,
         uint32_t& out_width,
         uint32_t& out_height,
-        slint::SharedPixelBuffer<slint::Rgba8Pixel>& out_pixels)
+        slint::SharedPixelBuffer<slint::Rgba8Pixel>& out_pixels,
+        VideoCodec* out_codec = nullptr)
     {
         if (!ensure_init()) return false;
 
@@ -1248,6 +1300,8 @@ struct ThreadLocalThumbExtractor {
             track_probe = inspect_track_list_for_thumbnail(track_list_node);
             mpv_free_node_contents(&track_list_node);
         }
+        // Containers without a header probe (.avi, .ts, .flv): mpv is the only codec source.
+        if (out_codec) *out_codec = track_probe.primary_codec;
 
         if (track_probe.primary_width > 0 && track_probe.primary_height > 0) {
             out_width = track_probe.primary_width;
@@ -1444,53 +1498,6 @@ struct ThreadLocalThumbExtractor {
         arg_stdout, nullptr
     };
     return run_ffmpeg_raw_rgba(argv_frame0, stop, nav_epoch, job_epoch, out_pixels);
-}
-
-[[nodiscard]] std::optional<std::string> run_native_dialog_blocking(
-    const char* title,
-    bool directory_mode)
-{
-    const char* display = std::getenv("DISPLAY");
-    const char* wayland = std::getenv("WAYLAND_DISPLAY");
-    if ((!display || display[0] == '\0') && (!wayland || wayland[0] == '\0')) {
-        return std::nullopt;
-    }
-
-    std::string cmd = directory_mode
-        ? std::format(
-              "if command -v zenity >/dev/null 2>&1; then "
-              "zenity --file-selection --directory --title=\"{}\" 2>/dev/null; "
-              "elif command -v kdialog >/dev/null 2>&1; then "
-              "kdialog --getexistingdirectory . --title \"{}\" 2>/dev/null; "
-              "else exit 127; fi",
-              title, title)
-        : std::format(
-              "if command -v zenity >/dev/null 2>&1; then "
-              "zenity --file-selection --title=\"{}\" 2>/dev/null; "
-              "elif command -v kdialog >/dev/null 2>&1; then "
-              "kdialog --getopenfilename . --title \"{}\" 2>/dev/null; "
-              "else exit 127; fi",
-              title, title);
-
-    FILE* pipe = popen(cmd.c_str(), "r");
-    if (!pipe) {
-        return std::nullopt;
-    }
-
-    char buffer[4096];
-    std::string output;
-    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-        output += buffer;
-    }
-    const int status = pclose(pipe);
-    while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) {
-        output.pop_back();
-    }
-
-    if (status == 0 && !output.empty()) {
-        return output;
-    }
-    return std::nullopt;
 }
 
 } // namespace
@@ -1819,6 +1826,7 @@ VideoTrackProbeResult inspect_track_list_for_thumbnail(const mpv_node& root) noe
         bool is_selected = false;
         uint32_t w = 0;
         uint32_t h = 0;
+        VideoCodec track_codec = VideoCodec::Unknown;
 
         for (int k = 0; k < map->num; ++k) {
             if (!map->keys || !map->keys[k]) continue;
@@ -1835,6 +1843,8 @@ VideoTrackProbeResult inspect_track_list_for_thumbnail(const mpv_node& root) noe
                 is_image = (val.u.flag != 0);
             } else if (key == "selected" && val.format == MPV_FORMAT_FLAG) {
                 is_selected = (val.u.flag != 0);
+            } else if (key == "codec" && val.format == MPV_FORMAT_STRING && val.u.string) {
+                track_codec = codec_from_name(val.u.string);
             } else if (key == "demux-w" && val.format == MPV_FORMAT_INT64 && val.u.int64 > 0) {
                 w = static_cast<uint32_t>(val.u.int64);
             } else if (key == "demux-h" && val.format == MPV_FORMAT_INT64 && val.u.int64 > 0) {
@@ -1859,6 +1869,7 @@ VideoTrackProbeResult inspect_track_list_for_thumbnail(const mpv_node& root) noe
                 res.primary_video_vid = id;
                 res.primary_width = w;
                 res.primary_height = h;
+                res.primary_codec = track_codec;
             }
         }
     }
@@ -2016,7 +2027,9 @@ slint::SharedPixelBuffer<slint::Rgba8Pixel> resize_cover_rgba8(
 
 std::optional<slint::SharedPixelBuffer<slint::Rgba8Pixel>> decode_and_resize_cover_image(
     std::span<const uint8_t> encoded_bytes,
-    std::string_view format_hint)
+    std::string_view format_hint,
+    uint32_t dst_w,
+    uint32_t dst_h)
 {
     if (encoded_bytes.empty() || encoded_bytes.size() > kMaxCoverPayloadBytes) {
         return std::nullopt;
@@ -2031,7 +2044,7 @@ std::optional<slint::SharedPixelBuffer<slint::Rgba8Pixel>> decode_and_resize_cov
     if (!rgba.has_value() || rgba->width() == 0 || rgba->height() == 0) {
         return std::nullopt;
     }
-    return resize_cover_rgba8(*rgba, kThumbnailWidth, kThumbnailHeight);
+    return resize_cover_rgba8(*rgba, dst_w, dst_h);
 }
 
 std::vector<MediaIndexRecord> read_media_index_file(const std::filesystem::path& path) {
@@ -2268,6 +2281,7 @@ void LibraryService::shutdown() {
 
     {
         std::lock_guard lock(dialog_mutex_);
+        dialog_thread_.request_stop(); // closes a picker that is still on screen
         if (dialog_thread_.joinable()) {
             dialog_thread_.join();
         }
@@ -2281,7 +2295,7 @@ void LibraryService::shutdown() {
         writes.swap(pending_writes_);
     }
     for (const PendingWrite& w : writes) {
-        (void)write_file_atomic(w.path, w.data);
+        run_pending_write(w);
     }
 
     // Final synchronous persistence flush on teardown
@@ -2320,7 +2334,10 @@ void LibraryService::write_file(std::filesystem::path path, std::string data) {
     }
     {
         std::lock_guard lock(cmd_mutex_);
-        auto it = std::ranges::find(pending_writes_, path, &PendingWrite::path);
+        // Only plain writes coalesce; a create-and-open entry keeps its place in the order.
+        auto it = std::ranges::find_if(pending_writes_, [&](const PendingWrite& w) {
+            return w.path == path && !w.if_missing && !w.open_after;
+        });
         if (it != pending_writes_.end()) {
             it->data = std::move(data);
         } else {
@@ -2330,8 +2347,150 @@ void LibraryService::write_file(std::filesystem::path path, std::string data) {
     cmd_cv_.notify_one();
 }
 
+void LibraryService::open_file_creating(std::filesystem::path path, std::string default_content) {
+    PendingWrite w{std::move(path), std::move(default_content), /*if_missing=*/true, /*open_after=*/true};
+    if (!initialized_.load(std::memory_order_acquire)) {
+        run_pending_write(w);
+        return;
+    }
+    {
+        std::lock_guard lock(cmd_mutex_);
+        pending_writes_.push_back(std::move(w));
+    }
+    cmd_cv_.notify_one();
+}
+
+void LibraryService::run_pending_write(const PendingWrite& w) {
+    std::error_code ec;
+    const bool skip = w.if_missing && std::filesystem::exists(w.path, ec);
+    if (!skip && !write_file_atomic(w.path, w.data)) {
+        std::println(stderr, "[mpvx] Could not write {}", w.path.string());
+    }
+    if (w.open_after) open_path(w.path.string());
+}
+
+void LibraryService::attach_media_meta(ThumbnailUpdate& u, bool may_compute) {
+    // Spatial bleed (§6): tiny and pure, computed before any lock, worker thread only.
+    if (may_compute && u.has_pixels && u.pixels.width() > 0 && u.pixels.height() > 0) {
+        slint::SharedPixelBuffer<slint::Rgba8Pixel> bleed(kBleedWidth, kBleedHeight);
+        compute_bleed(reinterpret_cast<const uint8_t*>(u.pixels.begin()), u.pixels.width(), u.pixels.height(),
+                      u.pixels.width(), reinterpret_cast<uint8_t*>(bleed.begin()));
+        u.bleed = std::move(bleed);
+        u.has_bleed = true;
+    }
+    bool request_flush = false;
+    {
+        std::lock_guard lock(state_mutex_);
+        auto it = media_index_.find(u.cache_key);
+        if (it == media_index_.end() && may_compute && u.has_pixels) {
+            it = media_index_.emplace(u.cache_key, MediaIndexRecord{.cache_key = u.cache_key}).first;
+        }
+        if (it == media_index_.end()) return;
+        MediaIndexRecord& rec = it->second;
+        // Lazy ambient for thumbnails cached before ambient existed (glass spec §6.1, §14 E1).
+        if (may_compute && u.has_pixels && ambient_state(rec.reserved) == kAmbientNotComputed &&
+            u.pixels.width() > 0 && u.pixels.height() > 0) {
+            rec.reserved = compute_ambient_rgba(reinterpret_cast<const uint8_t*>(u.pixels.begin()),
+                                                u.pixels.width(), u.pixels.height(), u.pixels.width());
+            index_dirty_ = true;
+            // Batch lazy fills: at most one index flush every 2 s (§14 E2).
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_lazy_index_flush_ >= std::chrono::seconds(2)) {
+                last_lazy_index_flush_ = now;
+                request_flush = true;
+            }
+        }
+        u.width = rec.width;
+        u.height = rec.height;
+        u.codec = codec_from_index_flags(rec.flags);
+        u.ambient_rgba = rec.reserved;
+    }
+    if (request_flush) {
+        {
+            std::lock_guard lock(cmd_mutex_);
+            pending_index_flush_ = true;
+        }
+        cmd_cv_.notify_one();
+    }
+}
+
 std::filesystem::path LibraryService::videos_root() const {
+    std::lock_guard lock(cmd_mutex_);
     return videos_root_;
+}
+
+void LibraryService::set_root(std::filesystem::path root) {
+    nav_epoch_.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard lock(cmd_mutex_);
+        videos_root_ = std::move(root);
+        nav_kind_ = LibraryNavKind::Home;
+        current_folder_ = videos_root_.string();
+        expanded_folders_.clear();
+        pending_rescan_ = true;
+    }
+    cmd_cv_.notify_one();
+}
+
+void LibraryService::set_thumbnails_enabled(bool enabled) {
+    thumbnails_enabled_.store(enabled, std::memory_order_release);
+    if (enabled) request_refresh();
+}
+
+void LibraryService::clear_watch_history() {
+    {
+        std::lock_guard lock(state_mutex_);
+        watch_history_.clear();
+        history_dirty_ = true;
+    }
+    {
+        std::lock_guard lock(cmd_mutex_);
+        pending_history_flush_ = true;
+        pending_rescan_ = true;
+    }
+    nav_epoch_.fetch_add(1, std::memory_order_acq_rel);
+    cmd_cv_.notify_one();
+}
+
+void LibraryService::clear_thumbnail_cache() {
+    {
+        std::lock_guard lock(queue_mutex_);
+        l1_pixels_.clear();
+        lru_order_.clear();
+        scheduler_.reset_for_epoch();
+    }
+    {
+        std::lock_guard lock(cmd_mutex_);
+        pending_clear_thumbnails_ = true;
+        pending_rescan_ = true;
+    }
+    nav_epoch_.fetch_add(1, std::memory_order_acq_rel);
+    cmd_cv_.notify_one();
+}
+
+void LibraryService::request_thumbnail_cache_size(std::function<void(uint64_t)> on_done) {
+    if (!initialized_.load(std::memory_order_acquire)) {
+        if (on_done) on_done(directory_size_bytes(thumb_dir_));
+        return;
+    }
+    {
+        std::lock_guard lock(cmd_mutex_);
+        pending_cache_size_ = std::move(on_done);
+    }
+    cmd_cv_.notify_one();
+}
+
+void LibraryService::open_path(std::string_view path) {
+    reap_spawned_children();
+    if (path.empty()) return;
+    std::string target(path);
+    char prog[] = "xdg-open";
+    char* argv[] = {prog, target.data(), nullptr};
+    pid_t pid = -1;
+    if (posix_spawnp(&pid, "xdg-open", nullptr, nullptr, argv, environ) == 0 && pid > 0) {
+        std::lock_guard lock(dialog_mutex_);
+        spawned_pids_.push_back(pid);
+    }
 }
 
 void LibraryService::navigate(LibraryNavKind kind, std::string folder_path) {
@@ -2416,6 +2575,7 @@ void LibraryService::request_refresh() {
 }
 
 void LibraryService::request_thumbnail(std::string_view cache_key_hex, std::string_view path) {
+    if (!thumbnails_enabled_.load(std::memory_order_acquire)) return;
     auto key_opt = parse_cache_key_hex(cache_key_hex);
     if (!key_opt.has_value() || path.empty()) {
         return;
@@ -2444,8 +2604,7 @@ void LibraryService::request_thumbnail(std::string_view cache_key_hex, std::stri
     if (hit_pixels.has_value()) {
         bool should_schedule = false;
         {
-            std::lock_guard ob_lock(outbox_mutex_);
-            pending_ui_updates_.push_back(ThumbnailUpdate{
+            ThumbnailUpdate u{
                 epoch,
                 key,
                 std::string(cache_key_hex),
@@ -2454,7 +2613,10 @@ void LibraryService::request_thumbnail(std::string_view cache_key_hex, std::stri
                 {},
                 true,
                 std::move(*hit_pixels),
-            });
+            };
+            attach_media_meta(u, /*may_compute=*/false);  // before outbox_mutex_
+            std::lock_guard ob_lock(outbox_mutex_);
+            pending_ui_updates_.push_back(std::move(u));
             should_schedule = take_ui_flush_slot_locked();
         }
         notify_ui_flush(should_schedule);
@@ -2532,7 +2694,7 @@ std::optional<WatchHistoryEntry> LibraryService::get_watch_entry(std::string_vie
     return std::nullopt;
 }
 
-void LibraryService::open_external_folder_dialog(std::function<void(std::string)> on_selected) {
+void LibraryService::open_external_folder_dialog(std::function<void(DialogResult)> on_finished) {
     if (dialog_open_.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
@@ -2540,18 +2702,19 @@ void LibraryService::open_external_folder_dialog(std::function<void(std::string)
     if (dialog_thread_.joinable()) {
         dialog_thread_.join();
     }
-    dialog_thread_ = std::jthread([this, cb = std::move(on_selected)](std::stop_token) {
-        auto chosen = run_native_dialog_blocking("Open Video Folder", true);
+    dialog_thread_ = std::jthread([this, cb = std::move(on_finished)](std::stop_token stop) {
+        auto result = run_file_dialog_blocking(
+            DialogRequest{.title = "Open Video Folder", .directory = true, .start_dir = {}, .filters = {}}, std::move(stop));
         dialog_open_.store(false, std::memory_order_release);
-        if (chosen.has_value() && cb) {
-            cb(std::move(*chosen));
+        if (cb) {
+            cb(std::move(result));
         }
     });
 }
 
 void LibraryService::open_media_file_dialog(
-    std::string title,
-    std::function<void(std::optional<std::string>)> on_finished)
+    DialogRequest request,
+    std::function<void(DialogResult)> on_finished)
 {
     if (dialog_open_.exchange(true, std::memory_order_acq_rel)) {
         return;
@@ -2560,11 +2723,12 @@ void LibraryService::open_media_file_dialog(
     if (dialog_thread_.joinable()) {
         dialog_thread_.join();
     }
-    dialog_thread_ = std::jthread([this, title = std::move(title), cb = std::move(on_finished)](std::stop_token) {
-        auto chosen = run_native_dialog_blocking(title.c_str(), false);
+    request.directory = false;
+    dialog_thread_ = std::jthread([this, request = std::move(request), cb = std::move(on_finished)](std::stop_token stop) {
+        auto result = run_file_dialog_blocking(request, std::move(stop));
         dialog_open_.store(false, std::memory_order_release);
         if (cb) {
-            cb(std::move(chosen));
+            cb(std::move(result));
         }
     });
 }
@@ -2646,24 +2810,42 @@ void LibraryService::scanner_loop(std::stop_token stop) {
         bool do_hist_flush = false;
         bool do_idx_flush = false;
         std::vector<PendingWrite> writes;
+        bool do_clear_thumbs = false;
+        std::function<void(uint64_t)> cache_size_cb;
         {
             std::unique_lock lock(cmd_mutex_);
             cmd_cv_.wait(lock, stop, [this]() {
                 return pending_rescan_ || pending_history_flush_ || pending_index_flush_ ||
-                       !pending_writes_.empty();
+                       !pending_writes_.empty() || pending_clear_thumbnails_ || pending_cache_size_;
             });
             if (stop.stop_requested()) break;
             writes.swap(pending_writes_);
+            do_clear_thumbs = std::exchange(pending_clear_thumbnails_, false);
+            cache_size_cb = std::exchange(pending_cache_size_, nullptr);
             do_scan = std::exchange(pending_rescan_, false);
             do_hist_flush = std::exchange(pending_history_flush_, false);
             do_idx_flush = std::exchange(pending_index_flush_, false);
         }
 
         for (const PendingWrite& w : writes) {
-            if (!write_file_atomic(w.path, w.data)) {
-                std::println(stderr, "[mpvx] Could not write {}", w.path.string());
-            }
+            run_pending_write(w);
         }
+
+        if (do_clear_thumbs) {
+            std::error_code ec;
+            std::filesystem::remove_all(thumb_dir_, ec);
+            std::filesystem::create_directories(thumb_dir_, ec);
+            std::vector<MediaIndexRecord> records;
+            {
+                std::lock_guard lock(state_mutex_);
+                for (auto& [k, rec] : media_index_) rec.flags &= ~1u;
+                records.reserve(media_index_.size());
+                for (const auto& [k, rec] : media_index_) records.push_back(rec);
+                index_dirty_ = false;
+            }
+            (void)write_media_index_file_atomic(index_file_, records);
+        }
+        if (cache_size_cb) cache_size_cb(directory_size_bytes(thumb_dir_));
 
         if (do_hist_flush) {
             std::string serialized;
@@ -2714,8 +2896,10 @@ void LibraryService::run_scan(uint64_t epoch) {
     std::string cur_folder;
     std::string search;
     std::unordered_set<std::string> expanded;
+    std::filesystem::path videos_root;
     {
         std::lock_guard lock(cmd_mutex_);
+        videos_root = videos_root_;
         nav_kind = nav_kind_;
         sort_mode = sort_mode_;
         cur_folder = current_folder_;
@@ -2743,7 +2927,10 @@ void LibraryService::run_scan(uint64_t epoch) {
         }
 
         const std::string full_path = entry.path().string();
-        if (!search.empty() && !icase_contains(fname, search) && !icase_contains(full_path, search)) {
+        const ParsedTitle parsed = parse_media_title(fname);
+        const std::string ep_line = episode_line(parsed);
+        if (!search.empty() && !icase_contains(fname, search) && !icase_contains(full_path, search) &&
+            !icase_contains(parsed.show, search) && !icase_contains(ep_line, search)) {
             return std::nullopt;
         }
 
@@ -2758,18 +2945,33 @@ void LibraryService::run_scan(uint64_t epoch) {
             watch = wit->second;
         }
         double dur_sec = watch.duration_sec;
-        if (auto iit = idx_copy.find(ckey); iit != idx_copy.end() && iit->second.duration_sec > 0.0) {
-            dur_sec = iit->second.duration_sec;
-            if (watch.duration_sec <= 0.0) {
-                watch.duration_sec = dur_sec;
+        std::string_view res_label = parsed.resolution_hint;
+        VideoCodec codec = parsed.codec_hint;
+        uint32_t ambient = 0;
+        if (auto iit = idx_copy.find(ckey); iit != idx_copy.end()) {
+            const MediaIndexRecord& rec = iit->second;
+            if (rec.duration_sec > 0.0) {
+                dur_sec = rec.duration_sec;
+                if (watch.duration_sec <= 0.0) {
+                    watch.duration_sec = dur_sec;
+                }
             }
+            if (auto r = resolution_label(rec.width, rec.height); !r.empty()) res_label = r;
+            if (auto c = codec_from_index_flags(rec.flags); c != VideoCodec::Unknown) codec = c;
+            ambient = rec.reserved;
         }
 
         ScannedVideoItem item;
         item.cache_key = ckey;
         item.id_hex = arena.intern(format_cache_key_hex(ckey));
         item.path = arena.intern(full_path);
-        item.title = normalize_video_title_to(fname, arena);
+        item.title = arena.intern(parsed.show);
+        item.episode_line = arena.intern(ep_line);
+        item.episode_code = arena.intern(parsed.episode_label);
+        item.raw_name = arena.intern(fname);
+        item.res_label = arena.intern(res_label);
+        item.codec_label = arena.intern(codec_label(codec));
+        item.ambient_rgba = ambient;
         item.subtitle = format_video_subtitle_to(watch, uppercase_extension(fname), fsize, arena);
         item.duration_text = arena.intern(dur_sec > 0.0 ? format_timestamp(dur_sec) : std::string("--:--"));
         item.duration_sec = dur_sec;
@@ -2800,12 +3002,12 @@ void LibraryService::run_scan(uint64_t epoch) {
     stage1->nav_kind = nav_kind;
     stage1->sort_mode = sort_mode;
     stage1->arena.buffer.reserve(64 * 1024);
-    stage1->root_path = stage1->arena.intern(videos_root_.string());
+    stage1->root_path = stage1->arena.intern(videos_root.string());
     stage1->current_folder_path = stage1->arena.intern(cur_folder);
 
     // Breadcrumbs
     {
-        std::filesystem::path root_p = videos_root_;
+        std::filesystem::path root_p = videos_root;
         std::filesystem::path cur_p(cur_folder);
         stage1->breadcrumbs.push_back(stage1->arena.intern(
             root_p.filename().empty() ? root_p.string() : root_p.filename().string()));
@@ -2837,7 +3039,7 @@ void LibraryService::run_scan(uint64_t epoch) {
         std::error_code ec;
         std::vector<std::filesystem::path> depth1_dirs;
         for (const auto& d1 : std::filesystem::directory_iterator(
-                 videos_root_, std::filesystem::directory_options::skip_permission_denied, ec)) {
+                 videos_root, std::filesystem::directory_options::skip_permission_denied, ec)) {
             if (epoch != nav_epoch_.load(std::memory_order_relaxed)) return;
             std::error_code dec;
             if (d1.is_symlink(dec) || !d1.is_directory(dec)) continue;
@@ -2924,11 +3126,11 @@ void LibraryService::run_scan(uint64_t epoch) {
             });
         }
     } else {
-        // ContinueWatching or Recent: recursive scan of videos_root_ (bounded)
+        // ContinueWatching or Recent: recursive scan of videos_root (bounded)
         std::error_code ec;
         size_t visited = 0;
         for (const auto& entry : std::filesystem::recursive_directory_iterator(
-                 videos_root_, std::filesystem::directory_options::skip_permission_denied, ec)) {
+                 videos_root, std::filesystem::directory_options::skip_permission_denied, ec)) {
             if (epoch != nav_epoch_.load(std::memory_order_relaxed)) return;
             if (++visited > 5000) break;
             if (auto item = make_video_item(entry, stage1->arena)) {
@@ -3094,16 +3296,111 @@ void LibraryService::run_scan(uint64_t epoch) {
     queue_cv_.notify_all();
 }
 
+namespace {
+
+// <id>.mpxh: the MPXT layout with format 5 at hero size (§9.2).
+std::optional<slint::SharedPixelBuffer<slint::Rgba8Pixel>> read_hero_still(const std::filesystem::path& path) {
+    std::ifstream ifs(path, std::ios::binary);
+    MpxtHeader hdr{};
+    if (!ifs.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))) return std::nullopt;
+    if (hdr.magic != 0x5458504DU || hdr.width != kHeroStillWidth || hdr.height != kHeroStillHeight ||
+        hdr.format != kHeroStillFormat) {
+        return std::nullopt;
+    }
+    slint::SharedPixelBuffer<slint::Rgba8Pixel> buffer(hdr.width, hdr.height);
+    const std::streamsize bytes = static_cast<std::streamsize>(hdr.width) * hdr.height * 4;
+    if (!ifs.read(reinterpret_cast<char*>(buffer.begin()), bytes)) return std::nullopt;
+    return buffer;
+}
+
+bool write_hero_still(const std::filesystem::path& path, const slint::SharedPixelBuffer<slint::Rgba8Pixel>& buffer) {
+    if (buffer.width() != kHeroStillWidth || buffer.height() != kHeroStillHeight) return false;
+    MpxtHeader hdr{};
+    hdr.width = kHeroStillWidth;
+    hdr.height = kHeroStillHeight;
+    hdr.format = kHeroStillFormat;
+    std::string data(sizeof(hdr) + static_cast<size_t>(kHeroStillWidth) * kHeroStillHeight * 4, '\0');
+    std::memcpy(data.data(), &hdr, sizeof(hdr));
+    std::memcpy(data.data() + sizeof(hdr), buffer.begin(), data.size() - sizeof(hdr));
+    return write_file_atomic(path, data, /*durable=*/false);  // a cache: rebuilt if lost
+}
+
+} // namespace
+
+slint::SharedPixelBuffer<slint::Rgba8Pixel> make_hero_still(
+    const slint::SharedPixelBuffer<slint::Rgba8Pixel>& src, uint32_t dst_w, uint32_t dst_h)
+{
+    // Full-bleed stage (§9): top and right meet the window edges; left (toward the sidebar) and
+    // bottom (toward the shelves) dissolve into the bleed and canvas.
+    slint::SharedPixelBuffer<slint::Rgba8Pixel> out = resize_cover_rgba8(src, dst_w, dst_h);
+    if (out.width() == 0) return out;
+    apply_edge_feather(reinterpret_cast<uint8_t*>(out.begin()), out.width(), out.height(), out.width(),
+                       0.30f, 0.0f, 0.0f, 0.38f);
+    return out;
+}
+
+void LibraryService::request_hero_still(uint64_t cache_key, std::string id_hex, std::string path) {
+    // Hero stills are thumbnails too: "Generate thumbnails" off means no decode and no cache write.
+    if (!thumbnails_enabled_.load(std::memory_order_acquire)) return;
+    {
+        std::lock_guard lock(queue_mutex_);
+        hero_job_ = ThumbnailJob{0, cache_key, std::move(id_hex), std::move(path)};
+    }
+    queue_cv_.notify_all();
+}
+
 void LibraryService::thumb_worker_loop(std::stop_token stop) {
     ThreadLocalThumbExtractor extractor;
 
+    // Hero still (§9.2): cached .mpxh, else embedded cover, sidecar, or a 1280×720 mpv frame at
+    // 10%, cropped to 2.39:1. Not tied to nav_epoch_ (§14 E4).
+    auto run_hero = [&](const ThumbnailJob& hj) {
+        // A job queued before thumbnails were turned off.
+        if (!thumbnails_enabled_.load(std::memory_order_acquire)) return;
+        const std::filesystem::path mpxh = thumb_dir_ / std::format("{}.mpxh", hj.id_hex);
+        std::optional<slint::SharedPixelBuffer<slint::Rgba8Pixel>> still = read_hero_still(mpxh);
+        if (!still) {
+            std::optional<slint::SharedPixelBuffer<slint::Rgba8Pixel>> frame;
+            const ContainerProbeResult probe = probe_container_for_thumbnail(hj.path);
+            if (probe.has_embedded_cover && !probe.cover_data.empty()) {
+                frame = decode_and_resize_cover_image(probe.cover_data, probe.cover_format, kHeroStillWidth, kHeroStillHeight);
+            }
+            if (!frame) frame = try_load_sidecar_cover(hj.path, kHeroStillWidth, kHeroStillHeight);
+            if (!frame && !stop.stop_requested()) {
+                static const std::atomic<uint64_t> kNoEpoch{0};
+                double dur = 0.0;
+                uint32_t w = 0;
+                uint32_t h = 0;
+                slint::SharedPixelBuffer<slint::Rgba8Pixel> buf;
+                extractor.render_w = 1280;
+                extractor.render_h = 720;
+                const bool ok = extractor.extract(hj.path, probe.parsed && !probe.has_embedded_cover, probe.duration_sec,
+                                                  stop, kNoEpoch, 0, dur, w, h, buf);
+                extractor.render_w = kThumbnailWidth;
+                extractor.render_h = kThumbnailHeight;
+                if (ok) frame = std::move(buf);
+            }
+            if (frame) {
+                still = make_hero_still(*frame);
+                (void)write_hero_still(mpxh, *still);
+            }
+        }
+        if (still && callbacks_.on_hero_still) callbacks_.on_hero_still(hj.cache_key, std::move(*still));
+    };
+
     while (!stop.stop_requested()) {
         std::optional<ThumbnailJob> job;
+        std::optional<ThumbnailJob> hero;
         {
             std::unique_lock lock(queue_mutex_);
-            queue_cv_.wait(lock, stop, [this]() { return !scheduler_.empty(); });
+            queue_cv_.wait(lock, stop, [this]() { return !scheduler_.empty() || hero_job_.has_value(); });
             if (stop.stop_requested()) break;
-            job = scheduler_.pop_next(nav_epoch_.load(std::memory_order_acquire));
+            hero = std::exchange(hero_job_, std::nullopt);
+            if (!hero) job = scheduler_.pop_next(nav_epoch_.load(std::memory_order_acquire));
+        }
+        if (hero.has_value()) {
+            run_hero(*hero);
+            continue;
         }
         if (!job.has_value()) continue;
 
@@ -3144,6 +3441,7 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
             uint32_t vw = 0;
             uint32_t vh = 0;
             double gen_dur = 0.0;
+            VideoCodec gen_codec = VideoCodec::Unknown;
             bool ok = false;
 
             const ContainerProbeResult probe = probe_container_for_thumbnail(job->path);
@@ -3183,7 +3481,8 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
                     gen_dur,
                     vw,
                     vh,
-                    gen_buf);
+                    gen_buf,
+                    &gen_codec);
                 if (gen_dur > 0.0) {
                     dur_sec = gen_dur;
                 }
@@ -3205,6 +3504,8 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
                     if (dur_sec > 0.0) rec.duration_sec = dur_sec;
                     if (vw > 0) rec.width = vw;
                     if (vh > 0) rec.height = vh;
+                    const VideoCodec codec = probe.codec != VideoCodec::Unknown ? probe.codec : gen_codec;
+                    if (codec != VideoCodec::Unknown) rec.flags = with_codec_flags(rec.flags, codec);
                     rec.flags |= 1U;
                     index_dirty_ = true;
                 }
@@ -3241,8 +3542,7 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
         {
             bool should_schedule = false;
             {
-                std::lock_guard lock(outbox_mutex_);
-                pending_ui_updates_.push_back(ThumbnailUpdate{
+                ThumbnailUpdate u{
                     job->epoch,
                     job->cache_key,
                     std::move(job->id_hex),
@@ -3251,7 +3551,11 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
                     dur_sec > 0.0 ? format_timestamp(dur_sec) : std::string{},
                     true,
                     std::move(*pixels),
-                });
+                };
+                // Before outbox_mutex_: attach takes state_mutex_ (and cmd_mutex_ to flush).
+                attach_media_meta(u, /*may_compute=*/true);
+                std::lock_guard lock(outbox_mutex_);
+                pending_ui_updates_.push_back(std::move(u));
                 should_schedule = take_ui_flush_slot_locked();
             }
             notify_ui_flush(should_schedule);
