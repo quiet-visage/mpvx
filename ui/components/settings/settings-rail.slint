@@ -9,6 +9,7 @@ export global SettingsIcons {
         if (c == SettingsCategory.Audio) { return @image-url("../../assets/icons/volume-2.svg"); }
         if (c == SettingsCategory.Subtitles) { return @image-url("../../assets/icons/captions.svg"); }
         if (c == SettingsCategory.Library) { return @image-url("../../assets/icons/folder.svg"); }
+        if (c == SettingsCategory.Cloud) { return @image-url("../../assets/icons/cloud.svg"); }
         if (c == SettingsCategory.MiniPlayer) { return @image-url("../../assets/icons/picture-in-picture-2.svg"); }
         if (c == SettingsCategory.Keybinds) { return @image-url("../../assets/icons/keyboard.svg"); }
         if (c == SettingsCategory.About) { return @image-url("../../assets/icons/info.svg"); }
@@ -82,9 +83,10 @@ export component SettingsRail inherits Rectangle {
         : root.active == SettingsCategory.Audio ? 3
         : root.active == SettingsCategory.Subtitles ? 4
         : root.active == SettingsCategory.Library ? 5
-        : root.active == SettingsCategory.MiniPlayer ? 6
-        : root.active == SettingsCategory.Keybinds ? 7
-        : root.active == SettingsCategory.About ? 8 : -1;
+        : root.active == SettingsCategory.Cloud ? 6
+        : root.active == SettingsCategory.MiniPlayer ? 7
+        : root.active == SettingsCategory.Keybinds ? 8
+        : root.active == SettingsCategory.About ? 9 : -1;
 
     property <[{category: SettingsCategory, label: string}]> items: [
         { category: SettingsCategory.General, label: "General" },
@@ -93,6 +95,7 @@ export component SettingsRail inherits Rectangle {
         { category: SettingsCategory.Audio, label: "Audio" },
         { category: SettingsCategory.Subtitles, label: "Subtitles" },
         { category: SettingsCategory.Library, label: "Library" },
+        { category: SettingsCategory.Cloud, label: "Cloud" },
         { category: SettingsCategory.MiniPlayer, label: "Mini Player" },
         { category: SettingsCategory.Keybinds, label: "Keybinds" },
         { category: SettingsCategory.About, label: "About" },

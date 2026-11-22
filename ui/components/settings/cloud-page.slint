@@ -1,0 +1,500 @@
+import { Theme } from "../../theme.slint";
+import { CloudUi, CloudAccountRow, CloudClientRow } from "../../cloud.slint";
+import { GlassSurface, GlassLevel } from "../glass-surface.slint";
+import { SecondaryButton, ConfirmButton } from "buttons.slint";
+import { Banner } from "banner.slint";
+import { MenuSheet } from "../menu-sheet.slint";
+import { IconButton } from "../icon-button.slint";
+import { CloudTextField, PrimaryButton, Avatar } from "../cloud-widgets.slint";
+
+// Settings › Cloud custom sections (docs/google-drive-spec.md §4.1, §8.2): setup card, accounts,
+// OAuth clients and the keyring fallback warning. The generic [cloud] rows follow on the page.
+
+component SectionTitle inherits Text {
+    font-size: 11px;
+    font-weight: 700;
+    color: Theme.text-muted;
+}
+
+component Card inherits Rectangle {
+    height: inner.preferred-height + 2 * Theme.card-pad + 12px;
+    GlassSurface {
+        width: 100%;
+        height: 100%;
+        level: GlassLevel.Card;
+        radius: Theme.card-radius-outer;
+    }
+    inner := VerticalLayout {
+        x: Theme.card-pad + 6px;
+        y: Theme.card-pad + 6px;
+        width: parent.width - 2 * Theme.card-pad - 12px;
+        height: self.preferred-height;
+        spacing: 6px;
+        @children
+    }
+}
+
+// Advanced: enter the client ID and secret instead of keeping the JSON around.
+component ManualClient inherits VerticalLayout {
+    spacing: 6px;
+    padding-top: 4px;
+    property <string> cid;
+    property <string> secret;
+    Text {
+        text: CloudUi.manual-open ? "▾ Enter client ID manually" : "▸ Enter client ID manually";
+        font-size: 12px;
+        color: Theme.text-secondary;
+        accessible-role: button;
+        accessible-label: "Enter client ID manually";
+        accessible-action-default => { CloudUi.manual-open = !CloudUi.manual-open; }
+        TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { CloudUi.manual-open = !CloudUi.manual-open; }
+        }
+    }
+    if CloudUi.manual-open : HorizontalLayout {
+        spacing: 8px;
+        CloudTextField {
+            horizontal-stretch: 2;
+            placeholder: "…apps.googleusercontent.com";
+            label: "Client ID";
+            text <=> root.cid;
+        }
+        CloudTextField {
+            horizontal-stretch: 1;
+            placeholder: "Client secret";
+            label: "Client secret";
+            text <=> root.secret;
+        }
+        SecondaryButton {
+            text: "Add";
+            enabled: root.cid != "" && root.secret != "";
+            clicked => {
+                CloudUi.add-client-manual(root.cid, root.secret);
+                root.secret = "";
+            }
+        }
+    }
+}
+
+// §4.1: numbered steps, each with an Open button for the Google Cloud console page.
+component SetupCard inherits Card {
+    property <[{n: int, title: string, body: string}]> steps: [
+        { n: 1, title: "Create a Google Cloud project.", body: "Any name works. It's yours and only you use it." },
+        { n: 2, title: "Enable the Google Drive API", body: "for that project." },
+        { n: 3, title: "Set up the consent screen.", body: "Choose External and add your own Google account(s) under Test users." },
+        { n: 4, title: "Publish the app", body: "(Audience › Publish app). Otherwise Google signs mpvx out every 7 days. An \"unverified app\" notice when signing in is expected for a personal app." },
+        { n: 5, title: "Create an OAuth client", body: "of type Desktop app." },
+    ];
+    Text {
+        text: "Connect Google Drive";
+        font-size: 14px;
+        font-weight: 600;
+        color: Theme.text-primary;
+    }
+    Text {
+        text: "mpvx uses your own Google Cloud OAuth client, so your videos only travel between your computer and Google.";
+        font-size: 12px;
+        color: Theme.text-secondary;
+        wrap: word-wrap;
+    }
+    for step in root.steps : HorizontalLayout {
+        spacing: 10px;
+        padding-top: 4px;
+        Text {
+            width: 18px;
+            text: step.n + ".";
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.text-muted;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: step.title + " " + step.body;
+            font-size: 12px;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+        }
+        SecondaryButton {
+            text: "Open";
+            clicked => { CloudUi.open-console-step(step.n); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        padding-top: 6px;
+        Text {
+            width: 18px;
+            text: "6.";
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.text-muted;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: "Download the JSON and import it here.";
+            font-size: 12px;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+        }
+        PrimaryButton {
+            text: "Import client_secret.json…";
+            clicked => { CloudUi.import-client(); }
+        }
+    }
+    ManualClient { }
+}
+
+component AccountRowView inherits Rectangle {
+    in property <CloudAccountRow> account;
+    height: 56px;
+    border-radius: 8px;
+    background: hover.has-hover ? Theme.settings-row-hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.account.email;
+    accessible-description: root.account.state-label;
+    hover := TouchArea { }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 4px;
+        spacing: 10px;
+        Avatar {
+            y: (parent.height - self.height) / 2;
+            source: root.account.avatar;
+            has-source: root.account.has-avatar;
+            initial: root.account.email != "" ? "@" : "?";
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.account.name != "" ? root.account.name : root.account.email;
+                    font-size: 13px;
+                    font-weight: 500;
+                    color: Theme.text-primary;
+                    overflow: elide;
+                }
+                Rectangle {
+                    width: chip.preferred-width + 12px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: root.account.state-kind == 2 ? Theme.danger-bg : Theme.field-bg-hover;
+                    chip := Text {
+                        text: root.account.state-label + (root.account.is-default ? " · default" : "");
+                        font-size: 10px;
+                        font-weight: 600;
+                        color: root.account.state-kind == 2 ? Theme.danger : Theme.text-secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Text {
+                text: root.account.detail != "" ? root.account.email + " · " + root.account.detail
+                    : root.account.storage != "" ? root.account.email + " · " + root.account.storage
+                    : root.account.email;
+                font-size: 11px;
+                color: root.account.state-kind == 2 ? Theme.danger : Theme.text-muted;
+                overflow: elide;
+            }
+            if root.account.storage-frac > 0 : Rectangle {
+                height: 3px;
+                width: 160px;
+                border-radius: 1.5px;
+                background: Theme.seek-track;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * min(1.0, root.account.storage-frac);
+                    border-radius: 1.5px;
+                    background: root.account.storage-frac > 0.95 ? Theme.danger : Theme.accent;
+                }
+            }
+        }
+        if root.account.state-kind == 2 : SecondaryButton {
+            y: (parent.height - self.height) / 2;
+            text: "Reconnect";
+            clicked => { CloudUi.account-action(root.account.id, "reconnect"); }
+        }
+        more := IconButton {
+            y: (parent.height - self.height) / 2;
+            width: 28px;
+            height: 28px;
+            icon: @image-url("../../assets/icons/more-horizontal.svg");
+            tooltip: "More actions for " + root.account.email;
+            clicked => { menu.show(); }
+        }
+    }
+    menu := PopupWindow {
+        close-policy: no-auto-close;
+        x: -root.absolute-position.x;
+        y: -root.absolute-position.y;
+        width: Theme.window-width;
+        height: Theme.window-height;
+        sheet := MenuSheet {
+            trigger-x: root.absolute-position.x + root.width - 36px;
+            trigger-y: root.absolute-position.y + 14px;
+            trigger-width: 28px;
+            trigger-height: 28px;
+            card-width: 220px;
+            card-height: items.preferred-height;
+            dismissed => { menu.close(); }
+            items := VerticalLayout {
+                padding: 6px;
+                for item in [
+                    { verb: "reconnect", label: "Reconnect", show: true },
+                    { verb: "full", label: "Allow saving anywhere", show: !root.account.full-scope },
+                    { verb: "default", label: "Set as default save target", show: root.account.can-write && !root.account.is-default },
+                    { verb: "remove", label: "Remove…", show: true },
+                ] : Rectangle {
+                    height: item.show ? 30px : 0px;
+                    visible: item.show;
+                    border-radius: 6px;
+                    background: t.has-hover ? Theme.popover-item-hover : transparent;
+                    accessible-role: button;
+                    accessible-label: item.label;
+                    accessible-action-default => {
+                        CloudUi.account-action(root.account.id, item.verb);
+                        sheet.dismiss();
+                    }
+                    Text {
+                        x: 10px;
+                        text: item.label;
+                        font-size: 12px;
+                        color: item.verb == "remove" ? Theme.danger : Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    t := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            CloudUi.account-action(root.account.id, item.verb);
+                            sheet.dismiss();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component ClientRowView inherits Rectangle {
+    in property <CloudClientRow> client;
+    height: 44px;
+    border-radius: 8px;
+    background: hover.has-hover ? Theme.settings-row-hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.client.label;
+    hover := TouchArea { }
+    property <bool> renaming: false;
+    property <string> new-label: root.client.label;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: 10px;
+        if !root.renaming : VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.client.label;
+                font-size: 13px;
+                font-weight: 500;
+                color: Theme.text-primary;
+                overflow: elide;
+            }
+            Text {
+                text: root.client.client-id + " · " + (root.client.accounts == 1 ? "1 account" : root.client.accounts + " accounts");
+                font-size: 11px;
+                color: Theme.text-muted;
+                overflow: elide;
+            }
+        }
+        if root.renaming : CloudTextField {
+            horizontal-stretch: 1;
+            y: (parent.height - self.height) / 2;
+            label: "Client label";
+            text <=> root.new-label;
+            accepted(t) => {
+                CloudUi.client-action(root.client.id, "rename", t);
+                root.renaming = false;
+            }
+        }
+        SecondaryButton {
+            y: (parent.height - self.height) / 2;
+            text: root.renaming ? "Save" : "Rename";
+            clicked => {
+                if (root.renaming) {
+                    CloudUi.client-action(root.client.id, "rename", root.new-label);
+                }
+                root.renaming = !root.renaming;
+            }
+        }
+        SecondaryButton {
+            y: (parent.height - self.height) / 2;
+            text: "Replace secret…";
+            clicked => { CloudUi.client-action(root.client.id, "replace", ""); }
+        }
+        if root.client.accounts == 0 : ConfirmButton {
+            y: (parent.height - self.height) / 2;
+            text: "Remove";
+            confirm-text: "Remove";
+            confirmed => { CloudUi.client-action(root.client.id, "remove", ""); }
+        }
+    }
+}
+
+export component CloudPage inherits VerticalLayout {
+    spacing: 14px;
+
+    if !CloudUi.available : Banner {
+        text: "Google Drive support isn't included in this build.";
+    }
+
+    if CloudUi.available && CloudUi.clients.length == 0 : SetupCard { }
+
+    if CloudUi.available && CloudUi.clients.length > 0 : VerticalLayout {
+        spacing: 8px;
+        SectionTitle { text: "ACCOUNTS"; }
+        if CloudUi.confirm-remove-text != "" : Rectangle {
+            height: confirm-row.preferred-height;
+            border-radius: 8px;
+            background: Theme.danger-bg;
+            border-width: 1px;
+            border-color: Theme.danger-border;
+            accessible-role: AccessibleRole.groupbox;
+            accessible-label: CloudUi.confirm-remove-text;
+            confirm-row := HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: CloudUi.confirm-remove-text;
+                    font-size: 12px;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                SecondaryButton {
+                    text: "Cancel";
+                    clicked => { CloudUi.account-action(CloudUi.confirm-remove-id, "remove-cancel"); }
+                }
+                SecondaryButton {
+                    text: "Remove";
+                    danger: true;
+                    clicked => { CloudUi.account-action(CloudUi.confirm-remove-id, "remove-confirmed"); }
+                }
+            }
+        }
+        Card {
+            for a in CloudUi.accounts : AccountRowView { account: a; }
+            if CloudUi.accounts.length == 0 : Text {
+                text: "No accounts yet. Add your Google account to browse and save to Drive.";
+                font-size: 12px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                padding-top: 4px;
+                alignment: start;
+                if !CloudUi.signing-in : PrimaryButton {
+                    text: "Add account…";
+                    clicked => { CloudUi.add-account(); }
+                }
+                if CloudUi.signing-in : Text {
+                    text: "Waiting for your browser…";
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+                if CloudUi.signing-in : SecondaryButton {
+                    text: "Cancel";
+                    clicked => { CloudUi.cancel-sign-in(); }
+                }
+                // Client dropdown only when more than one OAuth client exists (§8.2).
+                if !CloudUi.signing-in && CloudUi.clients.length > 1 : Text {
+                    text: "with";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+                if !CloudUi.signing-in && CloudUi.clients.length > 1 : HorizontalLayout {
+                    spacing: 4px;
+                    for c[i] in CloudUi.clients : Rectangle {
+                        width: lbl.preferred-width + 16px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: i == CloudUi.signin-client ? Theme.popover-item-active : Theme.field-bg;
+                        accessible-role: button;
+                        accessible-label: c.label;
+                        accessible-action-default => { CloudUi.signin-client = i; }
+                        lbl := Text {
+                            text: c.label;
+                            font-size: 11px;
+                            color: Theme.text-secondary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { CloudUi.signin-client = i; }
+                        }
+                    }
+                }
+            }
+            if CloudUi.message != "" : Text {
+                text: CloudUi.message;
+                font-size: 12px;
+                color: CloudUi.message-error ? Theme.danger : Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+
+        SectionTitle { text: "OAUTH CLIENTS"; }
+        Card {
+            for c in CloudUi.clients : ClientRowView { client: c; }
+            HorizontalLayout {
+                alignment: start;
+                padding-top: 4px;
+                SecondaryButton {
+                    text: "Import client_secret.json…";
+                    clicked => { CloudUi.import-client(); }
+                }
+            }
+            ManualClient { }
+        }
+        if CloudUi.keyring-fallback : Banner {
+            text: "No system keyring found. Tokens are stored in a private file in your profile.";
+        }
+
+        SectionTitle { text: "SAVING"; }
+        Card {
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Default save target: " + (CloudUi.default-target != "" ? CloudUi.default-target : "not set");
+                    font-size: 12px;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                SecondaryButton {
+                    text: "Change…";
+                    enabled: CloudUi.can-save;
+                    clicked => { CloudUi.change-default-target(); }
+                }
+                SecondaryButton {
+                    text: "Refresh Drive now";
+                    clicked => { CloudUi.refresh-now(); }
+                }
+            }
+            Text {
+                text: CloudUi.ytdlp-version;
+                font-size: 11px;
+                color: Theme.text-muted;
+            }
+        }
+    }
+}

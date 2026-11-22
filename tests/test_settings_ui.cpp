@@ -18,6 +18,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
+#include <filesystem>
+#include <format>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -56,7 +60,8 @@ struct Harness {
     int play_pause = 0;
     std::vector<float> speeds;
 
-    explicit Harness(mpvx::LoadResult loaded = mpvx::parse_config("")) {
+    explicit Harness(mpvx::LoadResult loaded = mpvx::parse_config(""),
+                     const std::function<void(mpvx::app::SettingsRuntime&)>& customize = {}) {
         store = std::make_shared<mpvx::ConfigStore>(std::move(loaded), "/nonexistent-mpvx-test/config.toml");
         persistence = std::make_shared<mpvx::app::ConfigPersistence>(store, library);
         store->on_dirty = [p = persistence]() { p->schedule(); };
@@ -65,6 +70,7 @@ struct Harness {
         rt.set_video_handoff_paused = [this](bool p) { handoff.push_back(p); };
         rt.clear_watch_history = [this] { ++history_cleared; };
         rt.default_library_root = [] { return std::filesystem::path("/home/test/Videos"); };
+        if (customize) customize(rt);
         settings = mpvx::app::SettingsController::install(ui, store, persistence, std::move(rt));
         std::weak_ptr<mpvx::app::SettingsController> weak = settings;
         keys = mpvx::app::KeyController::install(
@@ -84,6 +90,14 @@ struct Harness {
         ui->on_play_pause_clicked([this] { ++play_pause; });
         ui->on_speed_changed([this](float s) { speeds.push_back(s); });
     }
+
+    // store->on_dirty holds persistence, which holds store: break the cycle so the store,
+    // persistence and library are freed (LeakSanitizer).
+    ~Harness() {
+        if (store) store->on_dirty = nullptr;
+    }
+    Harness(const Harness&) = delete;
+    Harness& operator=(const Harness&) = delete;
 
     std::vector<std::string> crumbs() const {
         std::vector<std::string> out;
@@ -237,7 +251,7 @@ TEST_CASE("Settings opens and closes without touching view state", "[ui][setting
         h.ui->invoke_settings_opened(SettingsCategory::Overview);
         REQUIRE(h.ui->get_settings_category() == SettingsCategory::Overview);
         REQUIRE(h.crumbs() == std::vector<std::string>{"Settings"});
-        REQUIRE(h.ui->get_settings_cards()->row_count() == 9);  // one card per section
+        REQUIRE(h.ui->get_settings_cards()->row_count() == 10);  // one card per section
     }
     SECTION("Ctrl+, opens Settings from the player and the picker") {
         Harness h;
@@ -273,7 +287,7 @@ TEST_CASE("Breadcrumbs reflect location", "[ui][settings]") {
     h.ui->invoke_settings_breadcrumb_clicked(0);
     REQUIRE(h.ui->get_settings_category() == SettingsCategory::Overview);
     REQUIRE(h.crumbs() == std::vector<std::string>{"Settings"});
-    REQUIRE(h.ui->get_settings_cards()->row_count() == 9);
+    REQUIRE(h.ui->get_settings_cards()->row_count() == 10);
 
     h.ui->invoke_settings_category_selected(SettingsCategory::Audio);
     REQUIRE(h.crumbs() == std::vector<std::string>{"Settings", "Audio"});
@@ -959,4 +973,60 @@ TEST_CASE("Menu popups pop out before the PopupWindow closes", "[ui][popover][se
         h.advance(200);
         REQUIRE(h.find("Another long intermediate section").empty());
     }
+}
+
+TEST_CASE("Library folders row: add, remove and nesting", "[ui][settings][roots]") {
+    const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto base = std::filesystem::temp_directory_path() / std::format("mpvx_roots_ui_{}", unique);
+    std::filesystem::create_directories(base / "Films" / "Noir");
+    std::filesystem::create_directories(base / "Shows");
+    std::string next_pick;
+    std::vector<std::vector<std::string>> applied;
+    Harness h(mpvx::parse_config(""), [&](mpvx::app::SettingsRuntime& rt) {
+        rt.pick_folder = [&](std::function<void(mpvx::DialogResult)> done) {
+            done({mpvx::DialogStatus::Selected, next_pick});
+        };
+        rt.set_library_roots = [&](const std::vector<std::string>& r) { applied.push_back(r); };
+    });
+    h.tall();
+    h.settings->open(mpvx::SettingsPage::Library);
+    const mpvx::FieldId id = field("library", "roots");
+    auto items = [&] {
+        std::vector<std::string> out;
+        auto r = h.row(id);
+        REQUIRE(r);
+        for (std::size_t i = 0; i < r->items->row_count(); ++i) out.emplace_back(r->items->row_data(i)->name);
+        return out;
+    };
+    REQUIRE(h.row(id)->kind == SettingKind::RootList);
+    // Empty: the implicit default is listed, marked as such.
+    REQUIRE(items() == std::vector<std::string>{"Videos"});
+    REQUIRE(std::string(h.row(id)->items->row_data(0)->detail).ends_with("(default)"));
+    REQUIRE(std::string(h.row(id)->secondary_text).empty());  // no Drive picker in this build
+
+    next_pick = (base / "Films").string();
+    REQUIRE(h.click_button("Add folder…"));
+    REQUIRE(h.store->config().library.roots == std::vector<std::string>{(base / "Films").string()});
+    REQUIRE(applied.size() == 1);
+    next_pick = (base / "Shows").string();
+    h.ui->invoke_setting_action(id);
+    REQUIRE(items() == std::vector<std::string>{"Films", "Shows"});
+
+    // A folder inside an existing root is refused with the parent's name.
+    next_pick = (base / "Films" / "Noir").string();
+    h.ui->invoke_setting_action(id);
+    REQUIRE(std::string(h.row(id)->error) == "Already included in Films");
+    REQUIRE(h.store->config().library.roots.size() == 2);
+
+    REQUIRE(h.click("Remove Films"));
+    REQUIRE(h.store->config().library.roots == std::vector<std::string>{(base / "Shows").string()});
+    REQUIRE(std::string(h.row(id)->error).empty());
+    h.ui->invoke_setting_item_action(id, "remove", 0);
+    REQUIRE(h.store->config().library.roots.empty());
+    REQUIRE(items() == std::vector<std::string>{"Videos"});
+    h.ui->invoke_setting_item_action(id, "remove", 0);  // the default row cannot be removed
+    REQUIRE(h.store->config().library.roots.empty());
+
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
 }

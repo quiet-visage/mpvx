@@ -1,0 +1,128 @@
+import { Theme } from "../theme.slint";
+import { GlassSurface, GlassLevel } from "glass-surface.slint";
+
+// Small building blocks shared by the Google Drive UI (docs/google-drive-spec.md §4.1, §6.7, §7).
+
+export component CloudTextField inherits Rectangle {
+    in property <string> placeholder;
+    in property <string> label;
+    in-out property <string> text;
+    in property <bool> error: false;
+    callback accepted(string);
+    out property <bool> focused: input.has-focus;
+    public function focus-input() { input.focus(); }
+
+    height: 30px;
+    border-radius: 6px;
+    background: Theme.field-bg;
+    border-width: 1px;
+    border-color: root.error ? Theme.danger : input.has-focus ? Theme.focus-ring : Theme.sidebar-border;
+
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text <=> root.text;
+        font-size: 12px;
+        color: Theme.text-primary;
+        vertical-alignment: center;
+        single-line: true;
+        accessible-label: root.label;
+        accepted => { root.accepted(self.text); }
+    }
+    if root.text == "" : Text {
+        x: 10px;
+        height: parent.height;
+        text: root.placeholder;
+        font-size: 12px;
+        color: Theme.text-muted;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+export component PrimaryButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: label.preferred-width + 28px;
+    height: 30px;
+    border-radius: 6px;
+    background: !root.enabled ? Theme.field-bg-disabled : touch.pressed ? Theme.field-bg-pressed : Theme.accent;
+    opacity: touch.has-hover && root.enabled ? 0.9 : 1.0;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+    label := Text {
+        text: root.text;
+        accessible-role: none;
+        font-size: 12px;
+        font-weight: 600;
+        color: root.enabled ? Theme.media-text-secondary : Theme.text-muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Round avatar with an initial when no picture is cached.
+export component Avatar inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-source: false;
+    in property <string> initial;
+    in property <length> size: 28px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    clip: true;
+    background: Theme.field-bg-hover;
+    if root.has-source : Image {
+        width: 100%;
+        height: 100%;
+        source: root.source;
+        image-fit: cover;
+    }
+    if !root.has-source : Text {
+        text: root.initial;
+        font-size: root.size * 0.45;
+        font-weight: 600;
+        color: Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Dimmed full-window scrim with a centered glass card; clicks outside call dismissed().
+export component ModalCard inherits Rectangle {
+    in property <length> card-width: 520px;
+    in property <length> card-height: 420px;
+    in property <string> title;
+    callback dismissed();
+
+    background: Theme.media-scrim;
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+    card := GlassSurface {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(root.card-width, parent.width - 32px);
+        height: min(root.card-height, parent.height - 32px);
+        level: GlassLevel.Raised;
+        radius: Theme.card-radius-outer;
+        accessible-role: AccessibleRole.groupbox;
+        accessible-label: root.title;
+        TouchArea {}  // clicks on the card stay on the card
+        @children
+    }
+}

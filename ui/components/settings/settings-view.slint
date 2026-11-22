@@ -18,6 +18,7 @@ import { Banner } from "banner.slint";
 import { SecondaryButton, ConfirmButton } from "buttons.slint";
 import { PageHeader } from "page-header.slint";
 import { KeybindsPage } from "keybinds-page.slint";
+import { CloudPage } from "cloud-page.slint";
 
 // Settings layer root (docs/configuration-ui-spec.md §3, §5): rail + breadcrumbs + page
 // switch, and the FocusScope that owns Settings' fixed keys (§3.9). Instantiated only while
@@ -38,6 +39,7 @@ component RowList inherits Rectangle {
     callback reset(int);
     callback action(int);
     callback reveal(int);
+    callback item-action(int, string, int);
 
     height: root.rows.length > 0 ? list.preferred-height + 2 * Theme.card-pad : 0px;
 
@@ -65,6 +67,7 @@ component RowList inherits Rectangle {
             reset => { root.reset(row.id); }
             action => { root.action(row.id); }
             reveal => { root.reveal(row.id); }
+            item-action(verb, i) => { root.item-action(row.id, verb, i); }
         }
     }
 }
@@ -115,6 +118,7 @@ export component SettingsView inherits Rectangle {
     callback setting-reset(int);
     callback setting-action(int);
     callback setting-reveal(int);
+    callback setting-item-action(int /* id */, string /* verb */, int /* index */);
     callback command(string);              // About page and banner buttons
     callback key-forward(KeyInput) -> bool; // keys Settings does not own go to the dispatcher
     callback capture-started(int /* action */, int /* slot */);
@@ -418,6 +422,7 @@ export component SettingsView inherits Rectangle {
                                     text-committed(id, t) => { root.setting-text-committed(id, t); }
                                     reset(id) => { root.setting-reset(id); }
                                     action(id) => { root.setting-action(id); }
+                                    item-action(id, verb, i) => { root.setting-item-action(id, verb, i); }
                                     reveal(id) => { root.setting-reveal(id); }
                                 }
                             }
@@ -450,9 +455,11 @@ export component SettingsView inherits Rectangle {
                                         : root.category == SettingsCategory.Audio ? "Audio track selection."
                                         : root.category == SettingsCategory.Subtitles ? "Subtitle track selection and display."
                                         : root.category == SettingsCategory.Library ? "Where videos come from, and what mpvx remembers about them."
+                                        : root.category == SettingsCategory.Cloud ? "Google Drive accounts, library folders and saving."
                                         : root.category == SettingsCategory.MiniPlayer ? "The floating player shown while you browse."
                                         : "";
                                 }
+                                if root.category == SettingsCategory.Cloud : CloudPage { }
                                 RowList {
                                     rows: root.rows;
                                     flash-id: root.flash-id;
@@ -463,6 +470,7 @@ export component SettingsView inherits Rectangle {
                                     text-committed(id, t) => { root.setting-text-committed(id, t); }
                                     reset(id) => { root.setting-reset(id); }
                                     action(id) => { root.setting-action(id); }
+                                    item-action(id, verb, i) => { root.setting-item-action(id, verb, i); }
                                 }
                             }
 

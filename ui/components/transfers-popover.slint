@@ -1,0 +1,211 @@
+import { Theme } from "../theme.slint";
+import { CloudUi, TransferRow } from "../cloud.slint";
+import { GlassSurface, GlassLevel } from "glass-surface.slint";
+import { SecondaryButton } from "settings/buttons.slint";
+
+// Transfers UI (docs/google-drive-spec.md §7.12): a header pill with an aggregate ring and count
+// (only while transfers exist) and a popover with one row per transfer.
+
+export component TransfersPill inherits Rectangle {
+    width: row.preferred-width + 16px;
+    height: 28px;
+    border-radius: 14px;
+    accessible-role: button;
+    accessible-label: CloudUi.transfers-active > 0 ? CloudUi.transfers-active + " transfers running" : "Transfers";
+    accessible-action-default => { CloudUi.transfers-open = !CloudUi.transfers-open; }
+    GlassSurface {
+        width: 100%;
+        height: 100%;
+        level: GlassLevel.Chrome;
+        radius: 14px;
+        raised: touch.has-hover || CloudUi.transfers-open;
+    }
+    row := HorizontalLayout {
+        x: 8px;
+        spacing: 6px;
+        // Progress ring: a track and an arc drawn as a Path.
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            Path {
+                width: 16px;
+                height: 16px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                stroke: Theme.seek-track;
+                stroke-width: 2px;
+                MoveTo { x: 8; y: 1; }
+                ArcTo { x: 8; y: 15; radius-x: 7; radius-y: 7; sweep: true; }
+                ArcTo { x: 8; y: 1; radius-x: 7; radius-y: 7; sweep: true; }
+            }
+            Path {
+                width: 16px;
+                height: 16px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                stroke: Theme.accent;
+                stroke-width: 2px;
+                property <float> a: min(0.999, max(0.001, CloudUi.transfers-progress)) * 2 * 3.14159265;
+                MoveTo { x: 8; y: 1; }
+                ArcTo {
+                    x: 8 + 7 * Math.sin(parent.a * 1rad);
+                    y: 8 - 7 * Math.cos(parent.a * 1rad);
+                    radius-x: 7;
+                    radius-y: 7;
+                    sweep: true;
+                    large-arc: parent.a > 3.14159265;
+                }
+            }
+        }
+        Text {
+            text: CloudUi.transfers-active > 0 ? CloudUi.transfers-active : CloudUi.transfers.length;
+            font-size: 11px;
+            font-weight: 600;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { CloudUi.transfers-open = !CloudUi.transfers-open; }
+    }
+}
+
+component TransferRowView inherits Rectangle {
+    in property <TransferRow> t;
+    property <bool> show-details: false;
+    height: layout.preferred-height;
+    accessible-role: list-item;
+    accessible-label: root.t.title;
+    accessible-description: root.t.status-line;
+
+    layout := VerticalLayout {
+        padding: 8px;
+        spacing: 4px;
+        Text {
+            text: root.t.title;
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.text-primary;
+            overflow: elide;
+        }
+        Text {
+            text: root.t.target;
+            font-size: 11px;
+            color: Theme.text-muted;
+            overflow: elide;
+        }
+        Text {
+            text: root.t.status-line;
+            font-size: 11px;
+            color: root.t.state == "failed" ? Theme.danger : Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        // Thin progress bar; staged transfers show Prepare then Upload (§7.12).
+        HorizontalLayout {
+            height: 3px;
+            spacing: 2px;
+            if root.t.staged : Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 1.5px;
+                background: Theme.seek-track;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * root.t.prepare-frac;
+                    border-radius: 1.5px;
+                    background: Theme.accent;
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 1.5px;
+                background: Theme.seek-track;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * root.t.upload-frac;
+                    border-radius: 1.5px;
+                    background: root.t.state == "failed" ? Theme.danger : Theme.accent;
+                }
+            }
+        }
+        if !CloudUi.transfers-read-only : HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            if root.t.active : SecondaryButton {
+                text: "Pause";
+                clicked => { CloudUi.transfer-action(root.t.id, "pause"); }
+            }
+            if root.t.state == "paused" : SecondaryButton {
+                text: "Resume";
+                clicked => { CloudUi.transfer-action(root.t.id, "resume"); }
+            }
+            if root.t.active || root.t.state == "paused" : SecondaryButton {
+                text: "Cancel";
+                clicked => { CloudUi.transfer-action(root.t.id, "cancel"); }
+            }
+            if root.t.state == "failed" : SecondaryButton {
+                text: "Retry";
+                clicked => { CloudUi.transfer-action(root.t.id, "retry"); }
+            }
+            if root.t.state == "failed" && root.t.diagnostic != "" : SecondaryButton {
+                text: root.show-details ? "Hide details" : "Details";
+                clicked => { root.show-details = !root.show-details; }
+            }
+            if root.t.state == "failed" || root.t.state == "done" || root.t.state == "cancelled" : SecondaryButton {
+                text: "Remove";
+                clicked => { CloudUi.transfer-action(root.t.id, "remove"); }
+            }
+            if root.t.state == "done" : SecondaryButton {
+                text: "Play";
+                clicked => { CloudUi.transfer-action(root.t.id, "play"); }
+            }
+            if root.t.state == "done" : SecondaryButton {
+                text: "Open in Drive";
+                clicked => { CloudUi.transfer-action(root.t.id, "open"); }
+            }
+        }
+        if root.show-details : TextInput {
+            text: root.t.diagnostic;
+            read-only: true;
+            font-size: 10px;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+            single-line: false;
+        }
+    }
+}
+
+export component TransfersPopover inherits Rectangle {
+    width: 360px;
+    height: min(480px, list-layout.preferred-height + 2 * 8px);
+    GlassSurface {
+        width: 100%;
+        height: 100%;
+        level: GlassLevel.Raised;
+        radius: Theme.card-radius-outer;
+    }
+    TouchArea {}
+    Flickable {
+        x: 8px;
+        y: 8px;
+        width: parent.width - 16px;
+        height: parent.height - 16px;
+        content-height: list-layout.preferred-height;
+        list-layout := VerticalLayout {
+            spacing: 2px;
+            if CloudUi.transfers-read-only : Text {
+                text: "Transfers are managed by another mpvx window.";
+                font-size: 11px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+            if CloudUi.transfers.length == 0 : Text {
+                text: "No transfers.";
+                font-size: 12px;
+                color: Theme.text-muted;
+            }
+            for t in CloudUi.transfers : TransferRowView { t: t; }
+        }
+    }
+}

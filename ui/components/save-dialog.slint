@@ -1,0 +1,173 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { CloudUi } from "../cloud.slint";
+import { SecondaryButton } from "settings/buttons.slint";
+import { CloudTextField, PrimaryButton, ModalCard } from "cloud-widgets.slint";
+
+// App menu › Save URL to Drive… (docs/google-drive-spec.md §7.1, §7.8, §7.9): URL, target
+// ("folder · email", Change…), playlist checklist, duplicate prompt.
+export component SaveDialog inherits ModalCard {
+    card-width: 560px;
+    card-height: CloudUi.save-playlist.length > 0 ? 520px : 300px;
+    title: "Save to Google Drive";
+    dismissed => { CloudUi.save-cancel(); }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                CloudUi.save-cancel();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Text {
+            text: root.title;
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.text-primary;
+        }
+        url-field := CloudTextField {
+            placeholder: "Video, playlist or Google Drive link";
+            label: "URL to save";
+            text <=> CloudUi.save-url;
+            accepted => { CloudUi.save-submit(); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: "Save to: " + CloudUi.save-target;
+                font-size: 12px;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            SecondaryButton {
+                text: "Change…";
+                clicked => { CloudUi.save-change-target(); }
+            }
+        }
+
+        if CloudUi.save-playlist.length > 0 : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 6px;
+            Text {
+                text: CloudUi.save-playlist-title + " · " + CloudUi.save-playlist.length + " videos";
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.text-primary;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 120px;
+                border-radius: 8px;
+                background: Theme.field-bg;
+                ListView {
+                    for entry[i] in CloudUi.save-playlist : Rectangle {
+                        height: 28px;
+                        accessible-role: checkbox;
+                        accessible-checked: entry.selected;
+                        accessible-label: entry.title;
+                        accessible-action-default => { CloudUi.save-toggle-entry(i); }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            spacing: 8px;
+                            Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                width: 14px;
+                                height: 14px;
+                                border-radius: 3px;
+                                border-width: 1px;
+                                border-color: Theme.sidebar-border;
+                                background: entry.selected ? Theme.accent : transparent;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: entry.title;
+                                font-size: 12px;
+                                color: Theme.text-secondary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { CloudUi.save-toggle-entry(i); }
+                        }
+                    }
+                }
+            }
+            Text {
+                text: (CloudUi.save-into-folder ? "☑ " : "☐ ") + "Save into a folder named \"" + CloudUi.save-playlist-title + "\"";
+                font-size: 12px;
+                color: Theme.text-secondary;
+                accessible-role: checkbox;
+                accessible-checked: CloudUi.save-into-folder;
+                accessible-action-default => { CloudUi.save-into-folder = !CloudUi.save-into-folder; }
+                TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { CloudUi.save-into-folder = !CloudUi.save-into-folder; }
+                }
+            }
+        }
+
+        if CloudUi.save-duplicate : VerticalLayout {
+            spacing: 6px;
+            Text {
+                text: CloudUi.save-duplicate-text;
+                font-size: 12px;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                SecondaryButton {
+                    text: "Open";
+                    clicked => { CloudUi.save-duplicate-choice("open"); }
+                }
+                SecondaryButton {
+                    text: "Save another copy";
+                    clicked => { CloudUi.save-duplicate-choice("another"); }
+                }
+                SecondaryButton {
+                    text: "Cancel";
+                    clicked => { CloudUi.save-duplicate-choice("cancel"); }
+                }
+            }
+        }
+
+        if CloudUi.save-note != "" : Text {
+            text: CloudUi.save-note;
+            font-size: 11px;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+        if CloudUi.save-status != "" : Text {
+            text: CloudUi.save-status;
+            font-size: 12px;
+            color: CloudUi.save-status-error ? Theme.danger : Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        Rectangle { vertical-stretch: CloudUi.save-playlist.length > 0 ? 0 : 1; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            SecondaryButton {
+                text: "Cancel";
+                clicked => { CloudUi.save-cancel(); }
+            }
+            PrimaryButton {
+                text: CloudUi.save-busy ? "Checking…" : "Save";
+                enabled: !CloudUi.save-busy && CloudUi.save-url != "" && !CloudUi.save-duplicate;
+                clicked => { CloudUi.save-submit(); }
+            }
+        }
+    }
+    init => { url-field.focus-input(); }
+}

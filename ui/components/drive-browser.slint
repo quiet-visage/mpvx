@@ -1,0 +1,252 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { CloudUi } from "../cloud.slint";
+import { SecondaryButton } from "settings/buttons.slint";
+import { CloudTextField, PrimaryButton, ModalCard } from "cloud-widgets.slint";
+
+// Drive folder browser (docs/google-drive-spec.md §6.7): Add Google Drive folder… and
+// Save to › Change…. Enter opens a folder, Backspace goes up, Esc cancels.
+export component DriveBrowser inherits ModalCard {
+    card-width: 640px;
+    card-height: 480px;
+    title: CloudUi.browser-save-mode ? "Choose a folder to save to" : "Add a Google Drive folder";
+    dismissed => { CloudUi.browser-cancel(); }
+
+    property <bool> creating: false;
+    property <string> new-name;
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (root.creating) {
+                return reject;
+            }
+            if (event.text == Key.Escape) {
+                CloudUi.browser-cancel();
+                return accept;
+            }
+            if (event.text == Key.Backspace) {
+                CloudUi.browser-up();
+                return accept;
+            }
+            if (event.text == Key.Return && CloudUi.browser-selected >= 0) {
+                CloudUi.browser-open-folder(CloudUi.browser-selected);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    init => { keys.focus(); }
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+
+        // Header: title + account picker (last entry adds an account).
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.title;
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+            }
+            for acct[i] in CloudUi.browser-accounts : Rectangle {
+                width: acct-lbl.preferred-width + 16px;
+                height: 26px;
+                border-radius: 13px;
+                background: i == CloudUi.browser-account-index ? Theme.popover-item-active : Theme.field-bg;
+                accessible-role: button;
+                accessible-label: acct;
+                accessible-action-default => { CloudUi.browser-select-account(i); }
+                acct-lbl := Text {
+                    text: acct;
+                    font-size: 11px;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { CloudUi.browser-select-account(i); }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            vertical-stretch: 1;
+
+            // Left list: My Drive, Shared drives, Shared with me.
+            VerticalLayout {
+                width: 160px;
+                spacing: 2px;
+                alignment: start;
+                for place[i] in CloudUi.browser-places : Rectangle {
+                    height: 30px;
+                    border-radius: 6px;
+                    background: i == CloudUi.browser-place-index ? Theme.popover-item-active
+                              : pt.has-hover ? Theme.popover-item-hover : transparent;
+                    accessible-role: button;
+                    accessible-label: place.name;
+                    accessible-action-default => { CloudUi.browser-select-place(i); }
+                    Text {
+                        x: 10px;
+                        width: parent.width - 16px;
+                        text: place.name;
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    pt := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { CloudUi.browser-select-place(i); }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                // Breadcrumbs
+                HorizontalLayout {
+                    spacing: 4px;
+                    height: 22px;
+                    alignment: start;
+                    for crumb[i] in CloudUi.browser-crumbs : Text {
+                        text: (i > 0 ? "› " : "") + crumb;
+                        font-size: 12px;
+                        color: i == CloudUi.browser-crumbs.length - 1 ? Theme.text-primary : Theme.text-muted;
+                        vertical-alignment: center;
+                        accessible-role: button;
+                        accessible-label: crumb;
+                        accessible-action-default => { CloudUi.browser-crumb(i); }
+                        TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { CloudUi.browser-crumb(i); }
+                        }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 8px;
+                    background: Theme.field-bg;
+                    if CloudUi.browser-loading : Text {
+                        text: "Loading…";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if !CloudUi.browser-loading && CloudUi.browser-error != "" : Text {
+                        width: parent.width - 24px;
+                        text: CloudUi.browser-error;
+                        font-size: 12px;
+                        color: Theme.danger;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if !CloudUi.browser-loading && CloudUi.browser-error == "" && CloudUi.browser-folders.length == 0 : Text {
+                        text: "No folders here.";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    ListView {
+                        visible: !CloudUi.browser-loading && CloudUi.browser-error == "";
+                        for folder[i] in CloudUi.browser-folders : Rectangle {
+                            height: 32px;
+                            background: i == CloudUi.browser-selected ? Theme.popover-item-active
+                                      : ft.has-hover ? Theme.popover-item-hover : transparent;
+                            accessible-role: list-item;
+                            accessible-label: folder.name;
+                            accessible-action-default => { CloudUi.browser-open-folder(i); }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                Image {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 14px;
+                                    height: 14px;
+                                    source: @image-url("../assets/icons/folder.svg");
+                                    colorize: Theme.icon-muted;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: folder.name;
+                                    font-size: 12px;
+                                    color: Theme.text-primary;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                if CloudUi.browser-save-mode && !folder.writable : Text {
+                                    text: "Needs full Drive access";
+                                    font-size: 10px;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            ft := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                double-clicked => { CloudUi.browser-open-folder(i); }
+                                clicked => { CloudUi.browser-open-folder(i); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.creating : HorizontalLayout {
+            spacing: 8px;
+            CloudTextField {
+                horizontal-stretch: 1;
+                placeholder: "Folder name";
+                label: "New folder name";
+                text <=> root.new-name;
+                accepted(t) => {
+                    CloudUi.browser-new-folder(t);
+                    root.creating = false;
+                    root.new-name = "";
+                }
+            }
+            SecondaryButton {
+                text: "Create";
+                enabled: root.new-name != "";
+                clicked => {
+                    CloudUi.browser-new-folder(root.new-name);
+                    root.creating = false;
+                    root.new-name = "";
+                }
+            }
+        }
+
+        // Footer
+        HorizontalLayout {
+            spacing: 8px;
+            if CloudUi.browser-save-mode : SecondaryButton {
+                text: "New folder";
+                clicked => { root.creating = !root.creating; }
+            }
+            if CloudUi.browser-save-mode && !CloudUi.browser-current-writable : SecondaryButton {
+                text: "Allow saving anywhere";
+                clicked => { CloudUi.browser-allow-full(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            SecondaryButton {
+                text: "Cancel";
+                clicked => { CloudUi.browser-cancel(); }
+            }
+            PrimaryButton {
+                text: "Select \"" + CloudUi.browser-current-name + "\"";
+                enabled: CloudUi.browser-current-name != "" && (!CloudUi.browser-save-mode || CloudUi.browser-current-writable);
+                clicked => { CloudUi.browser-confirm(); }
+            }
+        }
+    }
+}

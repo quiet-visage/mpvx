@@ -37,9 +37,21 @@ import { VideoPicker } from "components/picker/video-picker.slint";
 import { MiniPill } from "components/mini-pill.slint";
 import { MiniCornerGuides } from "components/mini-corner-guides.slint";
 import { GlassSurface, GlassLevel } from "components/glass-surface.slint";
+import { CloudUi, CloudAccountRow, CloudClientRow, BrowserFolderRow, BrowserPlaceRow, TransferRow, PlaylistEntryRow } from "cloud.slint";
+import { DriveBrowser } from "components/drive-browser.slint";
+import { SaveDialog } from "components/save-dialog.slint";
+import { TransfersPill, TransfersPopover } from "components/transfers-popover.slint";
+import { SecondaryButton } from "components/settings/buttons.slint";
 
 export {
     Theme,
+    CloudUi,
+    CloudAccountRow,
+    CloudClientRow,
+    BrowserFolderRow,
+    BrowserPlaceRow,
+    TransferRow,
+    PlaylistEntryRow,
     MiniState,
     MiniCorner,
     LoopMode,
@@ -344,6 +356,7 @@ export component MainWindow inherits Window {
     callback setting-reset(int);
     callback setting-action(int);
     callback setting-reveal(int);                    // search result -> its category
+    callback setting-item-action(int /* id */, string /* verb */, int /* index */);  // RootList remove / add-secondary
     callback settings-command(string);               // About: open-file, reload, reset-all-settings
     callback toast-action-clicked();
     callback settings-group-scrolled(string);        // scroll-spy group ("" at the top)
@@ -854,6 +867,7 @@ export component MainWindow inherits Window {
             setting-reset(id) => { root.setting-reset(id); }
             setting-action(id) => { root.setting-action(id); }
             setting-reveal(id) => { root.setting-reveal(id); }
+            setting-item-action(id, verb, i) => { root.setting-item-action(id, verb, i); }
             command(c) => { root.settings-command(c); }
             key-forward(input) => { return root.key-input(input, root.key-context(false)); }
             capture-started(a, s) => { root.keybind-capture-started(a, s); }
@@ -1066,6 +1080,64 @@ export component MainWindow inherits Window {
             }
         }
 
+        // --- Google Drive (docs/google-drive-spec.md §6.7, §7.12) ---
+        // Reconnect banner over the library when a Drive root's account needs to sign in again.
+        if CloudUi.reconnect-email != "" && root.view-mode == AppViewMode.Picker && !root.settings-open : GlassSurface {
+            x: (parent.width - self.width) / 2;
+            y: Theme.rail-bottom + 8px;
+            width: reconnect-row.preferred-width;
+            height: 40px;
+            radius: 20px;
+            level: GlassLevel.Raised;
+            accessible-role: AccessibleRole.groupbox;
+            accessible-label: CloudUi.reconnect-email + " needs to sign in again";
+            TouchArea {}
+            reconnect-row := HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 6px;
+                spacing: 10px;
+                Text {
+                    text: CloudUi.reconnect-email + " needs to sign in again";
+                    font-size: 12px;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+                SecondaryButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "Reconnect";
+                    clicked => { CloudUi.reconnect(CloudUi.reconnect-account); }
+                }
+            }
+        }
+
+        if CloudUi.transfers.length > 0 && !root.settings-open : TransfersPill {
+            x: parent.width - self.width - 196px;
+            y: 18px;
+            opacity: top-bar.opacity;
+        }
+        if CloudUi.transfers-open : Rectangle {
+            // Click-away layer
+            TouchArea {
+                clicked => { CloudUi.transfers-open = false; }
+            }
+        }
+        if CloudUi.transfers-open : TransfersPopover {
+            x: max(16px, parent.width - self.width - 160px);
+            y: Theme.rail-bottom + 6px;
+        }
+        if CloudUi.browser-open : DriveBrowser {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+        }
+        if CloudUi.save-open : SaveDialog {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+        }
+
         // Subtle 1px outer border ring in windowed mode
         Rectangle {
             x: 0px;
@@ -1088,7 +1160,7 @@ export component MainWindow inherits Window {
     key-scope := FocusScope {
         width: 0px;
         height: 0px;
-        enabled: root.active-popover != ActivePopover.OpenUrlModal;
+        enabled: root.active-popover != ActivePopover.OpenUrlModal && !CloudUi.save-open && !CloudUi.browser-open;
 
         key-pressed(event) => {
             root.reset-hud-timer();

@@ -3,6 +3,7 @@
 #include "app/key_controller.hpp"
 #include "app/renderer_policy.hpp"
 #include "app/settings_controller.hpp"
+#include "app/cloud_controller.hpp"
 #include "fs_util.hpp"
 #include "mpvx/config.hpp"
 #include "mpvx/core.hpp"
@@ -82,7 +83,16 @@ public:
                 f.has_children,
                 f.expanded,
                 f.selected,
+                f.icon == mpvx::SourceIcon::Cloud,
+                f.availability != mpvx::SourceAvailability::Ready,
+                {},
+                false,
+                slint::SharedString(snap->arena.view(f.tooltip)),
             });
+            if (const auto badge = snap->arena.view(f.badge); !badge.empty()) {
+                fnodes.back().badge = slint::Image::load_from_path(slint::SharedString(badge));
+                fnodes.back().has_badge = true;
+            }
         }
         folders_model_->set_vector(std::move(fnodes));
 
@@ -972,7 +982,24 @@ int main(int argc, char* argv[]) {
     picker_ui->set_library(library);
     picker_ui->set_active_media_path(active_media_path);
 
-    auto init_res = player->initialize(mpvx::app::player_options(cfg, initial_state));
+#if MPVX_HAS_CLOUD
+    // Google Drive (docs/google-drive-spec.md §3): created before any mpv handle, because the
+    // player and the thumbnail extractors register gdrive:// right after mpv_initialize.
+    mpvx::cloud::CloudOptions cloud_options;
+    cloud_options.state_dir = mpvx::resolve_xdg_state_dir();
+    cloud_options.cache_dir = mpvx::resolve_xdg_cache_dir();
+    auto cloud = mpvx::cloud::CloudService::create(std::move(cloud_options));
+    auto cloud_enabled = std::make_shared<std::atomic<bool>>(cfg.cloud.enabled);
+    library->set_source_factory([cloud, cloud_enabled](std::string_view uri) -> std::shared_ptr<mpvx::LibrarySource> {
+        return cloud_enabled->load() ? cloud->make_source(uri) : nullptr;  // roots kept, not scanned
+    });
+    library->set_mpv_handle_hook([cloud](mpv_handle* h) { cloud->register_gdrive(h, /*is_player=*/false); });
+#endif
+    auto player_opts = mpvx::app::player_options(cfg, initial_state);
+#if MPVX_HAS_CLOUD
+    player_opts.on_handle_created = [cloud](mpv_handle* h) { cloud->register_gdrive(h, /*is_player=*/true); };
+#endif
+    auto init_res = player->initialize(player_opts);
     if (!init_res.has_value()) {
         std::println(stderr, "[mpvx] Error: Could not initialize MPV core: {}", init_res.error().message);
         return 1;
@@ -1002,12 +1029,65 @@ int main(int argc, char* argv[]) {
     };
     // Before the first scan: a disabled thumbnails setting must hold from the first frame.
     if (!cfg.library.thumbnails) library->set_thumbnails_enabled(false);
-    library->initialize(std::move(lib_callbacks),
-                        cfg.library.root.empty() ? std::nullopt : std::optional(cfg.library.root));
+    library->initialize(std::move(lib_callbacks), cfg.library.roots);
     (void)player->set_loop_mode(mpvx::enum_cast<mpvx::LoopMode>(cfg.playback.loop_mode));
 
     auto config_persistence = std::make_shared<mpvx::app::ConfigPersistence>(config_store, library);
     config_store->on_dirty = [config_persistence]() { config_persistence->schedule(); };
+
+    // Settings › Cloud, folder browser, save dialog, transfers (docs/google-drive-spec.md §8.2).
+    auto settings_holder = std::make_shared<std::weak_ptr<mpvx::app::SettingsController>>();
+    mpvx::app::CloudControllerDeps cloud_deps{
+        .pick_json_file =
+            [library](std::function<void(mpvx::DialogResult)> done) {
+                mpvx::DialogRequest req{.title = "Import client_secret.json",
+                                        .directory = false,
+                                        .start_dir = {},
+                                        .filters = {{"OAuth client (JSON)", {"*.json"}}}};
+                library->open_media_file_dialog(std::move(req), [done = std::move(done)](mpvx::DialogResult r) {
+                    slint::invoke_from_event_loop([done, r = std::move(r)]() { done(r); });
+                });
+            },
+#if MPVX_HAS_CLOUD
+        .open_url = [](const std::string& url) { mpvx::cloud::open_external(url); },
+#else
+        .open_url = [library](const std::string& url) { library->open_path(url); },
+#endif
+        .play = {},  // set below, once the play path exists
+        .current_media_url =
+            [active_media_path]() {
+                const std::string& p = *active_media_path;
+                return p.starts_with("http://") || p.starts_with("https://") ? p : std::string();
+            },
+        .current_ytdl_json = [player]() { return player->ytdl_json(); },
+        .current_ytdl_format = [player]() { return player->ytdl_format(); },
+        .notify =
+            [settings_holder](std::string text) {
+                if (auto s = settings_holder->lock()) s->show_notice(std::move(text));
+            },
+#if MPVX_HAS_CLOUD
+        .desktop_notify = [](const std::string& t, const std::string& b) { mpvx::cloud::desktop_notify(t, b); },
+#else
+        .desktop_notify = {},
+#endif
+        .window_unfocused =
+            [ui_weak]() {
+                auto ui = ui_weak.lock();
+                return ui && (*ui)->window().is_minimized();
+            },
+        .roots_needing_sign_in = [library]() { return library->roots_needing_sign_in(); },
+        .library_changed = [library]() { library->request_refresh(); },
+    };
+    auto play_uri = std::make_shared<std::function<void(const std::string&)>>();
+    cloud_deps.play = [play_uri](const std::string& uri) {
+        if (*play_uri) (*play_uri)(uri);
+    };
+#if MPVX_HAS_CLOUD
+    auto cloud_controller = mpvx::app::CloudController::install(main_window, cloud, config_store, std::move(cloud_deps));
+#else
+    auto cloud_controller = mpvx::app::CloudController::install(main_window, config_store, std::move(cloud_deps));
+#endif
+    cloud_controller->apply_config(cfg);
 
     // Settings view (spec §3, §5): every side effect that needs the player, library or
     // renderer goes through this runtime table.
@@ -1018,13 +1098,38 @@ int main(int argc, char* argv[]) {
         .set_loop_mode = [player](mpvx::LoopModeSetting m) {
             (void)player->set_loop_mode(mpvx::enum_cast<mpvx::LoopMode>(m));
         },
-        .set_library_root =
-            [library, ui_weak](const std::filesystem::path& root) {
-                library->set_root(root);
-                std::error_code ec;
-                if (auto ui = ui_weak.lock()) (*ui)->set_library_root_missing(!std::filesystem::is_directory(root, ec));
+        .set_library_roots =
+            [library, ui_weak](const std::vector<std::string>& roots) {
+                library->set_roots(roots);
+                if (auto ui = ui_weak.lock()) (*ui)->set_library_root_missing(library->all_roots_missing());
             },
         .default_library_root = []() { return mpvx::resolve_xdg_videos_dir(); },
+#if MPVX_HAS_CLOUD
+        .pick_drive_folder = [cloud_controller](std::function<void(std::string)> done) {
+            cloud_controller->pick_drive_folder(std::move(done));
+        },
+        .drive_folder_available =
+            [cloud, cloud_enabled]() {
+                if (!cloud_enabled->load()) return false;
+                const auto accts = cloud->accounts();
+                return std::ranges::any_of(accts, [](const mpvx::cloud::Account& a) {
+                    return a.state == mpvx::cloud::AccountState::Connected && a.can_read;
+                });
+            },
+        .describe_drive_root = [cloud_controller](std::string_view uri) { return cloud_controller->describe_root(uri); },
+        .set_cloud_config =
+            [cloud_controller, cloud_enabled, library, config_store](const mpvx::CloudConfig& c) {
+                cloud_controller->apply_config(config_store->config());
+                if (cloud_enabled->exchange(c.enabled) != c.enabled) library->set_roots(config_store->config().library.roots);
+            },
+        .cloud_summary = [cloud_controller]() { return cloud_controller->settings_summary(); },
+#else
+        .pick_drive_folder = {},
+        .drive_folder_available = {},
+        .describe_drive_root = {},
+        .set_cloud_config = {},
+        .cloud_summary = {},
+#endif
         .set_thumbnails_enabled =
             [library, picker_ui](bool on) {
                 // Re-enabled: the refreshed snapshot must ask for the hero still again.
@@ -1059,6 +1164,7 @@ int main(int argc, char* argv[]) {
     };
     auto settings = mpvx::app::SettingsController::install(main_window, config_store, config_persistence,
                                                            std::move(settings_runtime));
+    *settings_holder = settings;
 
     // Keyboard: the C++ keymap replaces the former Slint if-chain (spec §8.7).
     std::weak_ptr<mpvx::app::SettingsController> settings_weak = settings;
@@ -1102,9 +1208,8 @@ int main(int argc, char* argv[]) {
         (*ui)->set_about_renderer_demoted(demoted);
     });
     {
-        // A missing library root shows the picker's empty state plus a Settings link (§10).
-        std::error_code ec;
-        main_window->set_library_root_missing(!std::filesystem::is_directory(library->videos_root(), ec));
+        // Missing library roots show the picker's empty state plus a Settings link (§10).
+        main_window->set_library_root_missing(library->all_roots_missing());
     }
 
 
@@ -1272,7 +1377,47 @@ int main(int argc, char* argv[]) {
         });
     };
 
-    callbacks.on_file_loaded = [ui_weak, renderer](const std::string& /*file*/) {
+#if MPVX_HAS_CLOUD
+    // Sidecar subtitles for Drive files (docs/google-drive-spec.md §5.8).
+    auto load_drive_sidecars = [cloud, player, active_media_path, config_store]() {
+        slint::invoke_from_event_loop([cloud, player, active_media_path, config_store]() {
+            const std::string path = *active_media_path;
+            if (!path.starts_with("gdrive://") || config_store->config().subtitles.auto_load == mpvx::SubAuto::No) return;
+            cloud->find_sidecar_subtitles(path, [player](mpvx::cloud::Result<std::vector<std::string>> r) {
+                if (!r) return;
+                for (const auto& uri : *r) (void)player->add_subtitle_file(uri, /*select=*/false);
+            });
+        });
+    };
+#else
+    auto load_drive_sidecars = []() {};
+#endif
+    // A failed open (mpv END_FILE with an error): the Drive layer knows the precise reason (§5.6).
+    callbacks.on_error = [settings_weak, active_media_path
+#if MPVX_HAS_CLOUD
+                          , cloud
+#endif
+    ](const std::string& err) {
+        slint::invoke_from_event_loop([=]() {
+            std::string msg = std::format("Couldn't open this file ({}).", err);
+#if MPVX_HAS_CLOUD
+            const std::string path = *active_media_path;
+            if (path.starts_with("gdrive://")) {
+                if (auto e = cloud->last_stream_error(path)) {
+                    msg = e->message;
+                    if (e->code == mpvx::cloud::ErrorCode::AbusiveFile) {
+                        if (auto u = mpvx::parse_cloud_uri(path)) cloud->acknowledge_abuse(u->id);
+                        msg += " Open it again to play it anyway.";
+                    }
+                }
+            }
+#endif
+            if (auto s = settings_weak.lock()) s->show_notice(msg);
+        });
+    };
+
+    callbacks.on_file_loaded = [ui_weak, renderer, load_drive_sidecars](const std::string& /*file*/) {
+        load_drive_sidecars();
         // Loading a file ends the previous one (END_FILE -> Idle -> suspend_output()), so
         // frame delivery must resume for every newly loaded file. video-out-params alone is
         // not enough: mpv deduplicates property changes, so a next file with the same
@@ -1496,9 +1641,36 @@ int main(int argc, char* argv[]) {
         (void)player->set_aspect_override(std::string_view(aspect));
     });
 
-    main_window->on_open_url_submitted([player, library, ui_weak, mini, active_media_path](slint::SharedString url) {
+    // Plays a gdrive:// file (Continue Watching, transfers popover, Drive links).
+    *play_uri = [player, library, ui_weak, mini, active_media_path](const std::string& target) {
+        mini->leave_for_load();
+        if (!active_media_path->empty()) {
+            library->record_playback_progress(*active_media_path, player->time_pos(), player->duration(), true);
+        }
+        *active_media_path = target;
+        player->clear_pending_resume();
+        if (auto ui_opt = ui_weak.lock()) {
+            auto ui = *ui_opt;
+            ui->set_view_mode(AppViewMode::Player);
+            ui->set_hud_visible(true);
+            ui->set_pointer_idle_ms(0);
+        }
+        (void)player->load_file(target);
+        (void)player->play();
+    };
+
+    main_window->on_open_url_submitted([player, library, ui_weak, mini, active_media_path, cloud_controller,
+                                        settings_weak](slint::SharedString url) {
         std::string target(url);
+        while (!target.empty() && (target.back() == ' ' || target.back() == '\n')) target.pop_back();
+        while (!target.empty() && target.front() == ' ') target.erase(0, 1);
         if (target.empty()) return;
+        // Drive share links resolve to gdrive:// through a connected account (§5.7).
+        if (cloud_controller->open_drive_link(target, [settings_weak](std::string message) {
+                if (auto s = settings_weak.lock()) s->show_notice(std::move(message));
+            })) {
+            return;
+        }
         mini->leave_for_load();
         if (!active_media_path->empty()) {
             library->record_playback_progress(*active_media_path, player->time_pos(), player->duration(), true);
@@ -1564,7 +1736,8 @@ int main(int argc, char* argv[]) {
 
     main_window->on_picker_breadcrumb_clicked([library, picker_ui](int idx) {
         if (auto p = picker_ui->breadcrumb_path_at(idx)) {
-            if (*p == library->videos_root().string()) {
+            // Crumb 0 is always Home: the single root, or "Library" with several roots.
+            if (idx == 0 || p->empty()) {
                 library->navigate(mpvx::LibraryNavKind::Home);
             } else {
                 library->navigate(mpvx::LibraryNavKind::Folder, std::move(*p));
@@ -1782,11 +1955,17 @@ int main(int argc, char* argv[]) {
     final_state.renderer = renderer_boot->state();
     library->write_file(state_path, mpvx::serialize_state(final_state));
     library->shutdown();
+#if MPVX_HAS_CLOUD
+    // After the thumbnail extractors (which use gdrive://) and before the player (below).
+#endif
     const auto render_stats = renderer->stats();
     std::println("[mpvx] Renderer: {} frames rendered, {} pixel-buffer allocations",
                  render_stats.frames_rendered, render_stats.buffer_allocations);
     renderer->shutdown();
     player->shutdown();
+#if MPVX_HAS_CLOUD
+    cloud->shutdown();  // every mpv handle that registered gdrive:// is gone now
+#endif
 
     return 0;
 }

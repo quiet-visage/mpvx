@@ -1,0 +1,144 @@
+// Google Drive UI state (docs/google-drive-spec.md §4.1, §6.7, §7.1, §7.12, §8.2). One global, set
+// from C++ (src/app/cloud_controller.cpp), so the Settings page, the folder browser, the save
+// dialog and the transfers popover share state without threading properties through each layer.
+
+export struct CloudAccountRow {
+    id: string,
+    name: string,
+    email: string,
+    state-label: string,     // "Connected", "Offline", "Needs sign-in", "Removing"
+    state-kind: int,         // 0 ok, 1 offline, 2 needs sign-in, 3 removing
+    detail: string,          // status message ("Unlock your keyring to continue", reconnect reason)
+    storage: string,         // "4.1 GB of 15 GB"
+    storage-frac: float,
+    avatar: image,
+    has-avatar: bool,
+    can-write: bool,
+    full-scope: bool,
+    is-default: bool,
+}
+
+export struct CloudClientRow {
+    id: string,
+    label: string,
+    client-id: string,       // truncated
+    accounts: int,
+}
+
+export struct BrowserFolderRow {
+    id: string,
+    name: string,
+    writable: bool,          // false: "Needs full Drive access" (§7.8)
+}
+
+export struct BrowserPlaceRow {
+    key: string,             // "root", "shared-with-me", "drive:<id>"
+    name: string,
+}
+
+export struct TransferRow {
+    id: string,
+    title: string,
+    target: string,          // "folder · email"
+    state: string,           // "queued", "downloading", "uploading", "paused", "failed", "done", "cancelled", "resolving"
+    status-line: string,     // "Downloading 412 MB of 1.2 GB · 18 MB/s · 0:43 left"
+    staged: bool,
+    prepare-frac: float,     // staged: first segment
+    upload-frac: float,
+    active: bool,
+    diagnostic: string,
+}
+
+export struct PlaylistEntryRow {
+    title: string,
+    selected: bool,
+}
+
+export global CloudUi {
+    // --- Settings › Cloud (§8.2) ---
+    in property <bool> available: true;            // built with cloud support
+    in property <bool> enabled: true;              // [cloud] enabled
+    in property <[CloudAccountRow]> accounts;
+    in property <[CloudClientRow]> clients;
+    in property <bool> keyring-fallback;
+    in property <bool> signing-in;
+    in property <string> message;                  // last result line under the accounts list
+    in property <bool> message-error;
+    in property <string> default-target;           // "mpvx · me@example.com"
+    in property <string> ytdlp-version;            // "yt-dlp 2026.10.21" or "Not found"
+    in-out property <bool> manual-open: false;     // Advanced › Enter client ID manually
+    in-out property <int> signin-client: 0;
+    in property <bool> can-save;                   // some account can write
+    in property <bool> can-save-current;           // the playing media is an http(s) URL
+
+    callback open-console-step(int);               // setup card "Open" buttons, 1-based
+    callback import-client();
+    callback add-client-manual(string /* client id */, string /* secret */);
+    callback add-account();
+    callback cancel-sign-in();
+    callback account-action(string /* id */, string /* verb */);
+    callback client-action(string /* id */, string /* verb */, string /* text */);
+    callback refresh-now();
+    callback change-default-target();
+    // Remove confirmation (§4.5): non-empty while asking; account-action(id, "remove-confirmed").
+    in property <string> confirm-remove-text;
+    in property <string> confirm-remove-id;
+
+    // --- Library banner (§6.7) ---
+    in property <string> reconnect-email;
+    in property <string> reconnect-account;
+    callback reconnect(string /* account */);
+
+    // --- Drive folder browser (§6.7) ---
+    in-out property <bool> browser-open: false;
+    in property <bool> browser-save-mode: false;
+    in property <[string]> browser-accounts;       // emails; last entry is "Add account…"
+    in property <int> browser-account-index: 0;
+    in property <[BrowserPlaceRow]> browser-places;
+    in property <int> browser-place-index: 0;
+    in property <[BrowserFolderRow]> browser-folders;
+    in property <[string]> browser-crumbs;
+    in property <bool> browser-loading;
+    in property <string> browser-error;
+    in property <string> browser-current-name;
+    in property <bool> browser-current-writable: true;
+    in property <int> browser-selected: -1;
+    callback browser-select-account(int);
+    callback browser-select-place(int);
+    callback browser-open-folder(int);
+    callback browser-crumb(int);
+    callback browser-up();
+    callback browser-new-folder(string);
+    callback browser-confirm();
+    callback browser-cancel();
+    callback browser-allow-full();
+
+    // --- Save to Drive (§7.1, §7.8, §7.9) ---
+    in-out property <bool> save-open: false;
+    in-out property <string> save-url;
+    in property <string> save-target;               // "folder · email"
+    in property <string> save-status;
+    in property <bool> save-status-error;
+    in property <bool> save-busy;
+    in property <bool> save-duplicate;
+    in property <string> save-duplicate-text;       // "Already in mpvx (saved 3 Nov 2026)"
+    in property <string> save-playlist-title;
+    in property <[PlaylistEntryRow]> save-playlist;
+    in-out property <bool> save-into-folder: true;
+    in property <string> save-note;                 // "Install ffmpeg to save the highest quality."
+    callback save-submit();
+    callback save-duplicate-choice(string /* "open" | "another" | "cancel" */);
+    callback save-change-target();
+    callback save-toggle-entry(int);
+    callback save-cancel();
+    callback save-current();                        // player menu › Save to Drive
+    callback open-save-dialog();                    // app menu › Save URL to Drive…
+
+    // --- Transfers (§7.12) ---
+    in property <[TransferRow]> transfers;
+    in property <int> transfers-active;
+    in property <float> transfers-progress;         // aggregate, 0..1
+    in property <bool> transfers-read-only;
+    in-out property <bool> transfers-open: false;
+    callback transfer-action(string /* id */, string /* verb */);
+}

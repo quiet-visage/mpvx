@@ -147,6 +147,7 @@ set(MPVX_APP_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/renderer_policy.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/keybinds_controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/settings_controller.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/cloud_controller.cpp
 )
 
 add_executable(mpvx
@@ -158,9 +159,11 @@ target_include_directories(mpvx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(mpvx
     PRIVATE
         mpvx_core
+        ${MPVX_CLOUD_LIBS}
         Slint::Slint
         mpvx_warnings
 )
+target_compile_definitions(mpvx PRIVATE ${MPVX_CLOUD_DEFS})
 
 target_compile_features(mpvx PRIVATE cxx_std_26)
 

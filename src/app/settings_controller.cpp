@@ -1,5 +1,6 @@
 #include "app/settings_controller.hpp"
 
+#include "mpvx/cloud_uri.hpp"
 #include "mpvx/core.hpp"
 #include "mpvx/reflect.hpp"
 
@@ -79,9 +80,9 @@ std::string_view severity_name(Severity s) {
     return "info";
 }
 
-constexpr std::array<SettingsPage, 7> kFieldPages = {SettingsPage::General,   SettingsPage::Playback,  SettingsPage::Video,
+constexpr std::array<SettingsPage, 8> kFieldPages = {SettingsPage::General,   SettingsPage::Playback,  SettingsPage::Video,
                                                      SettingsPage::Audio,     SettingsPage::Subtitles, SettingsPage::Library,
-                                                     SettingsPage::MiniPlayer};
+                                                     SettingsPage::Cloud,     SettingsPage::MiniPlayer};
 
 } // namespace
 
@@ -163,6 +164,9 @@ void SettingsController::wire(MainWindow& ui) {
         s.update_row(static_cast<FieldId>(id));
     }));
     ui.on_setting_action(with([](SettingsController& s, int id) { s.on_action(static_cast<FieldId>(id)); }));
+    ui.on_setting_item_action(with([](SettingsController& s, int id, slint::SharedString verb, int index) {
+        s.on_item_action(static_cast<FieldId>(id), std::string_view(verb), index);
+    }));
     ui.on_setting_reveal(with([](SettingsController& s, int id) {
         if (id < 0 || static_cast<std::size_t>(id) >= config_fields().size()) return;
         const auto page = page_of(config_fields()[static_cast<std::size_t>(id)].category);
@@ -296,7 +300,7 @@ void SettingsController::set_search(std::string query) {
 
 // --- Models -----------------------------------------------------------------------------------
 
-std::string SettingsController::folder_display(const std::filesystem::path& p) const {
+std::string SettingsController::folder_display(const std::filesystem::path& p, bool mark_default) const {
     std::filesystem::path shown = p;
     if (shown.empty() && rt_.default_library_root) shown = rt_.default_library_root();
     std::string s = shown.string();
@@ -310,7 +314,7 @@ std::string SettingsController::folder_display(const std::filesystem::path& p) c
         for (auto part : std::views::split(s, '/')) parts.emplace_back(part.begin(), part.end());
         if (parts.size() > 3) s = parts[0] + "/" + parts[1] + "/…/" + parts.back();
     }
-    if (p.empty()) s += "  (default)";
+    if (p.empty() && mark_default) s += "  (default)";
     return s;
 }
 
@@ -349,13 +353,34 @@ SettingRow SettingsController::make_row(FieldId id) const {
         case SettingKind::LanguageList:
         case SettingKind::Folder:
         case SettingKind::Button:
+        case SettingKind::Text:
+        case SettingKind::RootList:
             break;
     }
     if (!r.choices) r.choices = std::make_shared<slint::VectorModel<slint::SharedString>>();
+    r.placeholder = slint::SharedString(f.placeholder);
+    r.group = slint::SharedString(f.group);
+    std::vector<RootItem> items;
 
     if (f.kind == SettingKind::Folder) {
-        r.value_text = slint::SharedString(folder_display(cfg.library.root));
+        const std::string& p = std::get<std::string>(v);
+        const bool staging = std::string_view(f.key) == "staging_dir";
+        r.value_text = slint::SharedString(staging && p.empty() ? std::string("Cache folder  (default)") : folder_display(p, !staging));
+        r.default_text = staging ? "Cache folder" : "XDG Videos folder";
+    } else if (f.kind == SettingKind::RootList) {
+        const auto& roots = std::get<std::vector<std::string>>(v);
+        for (const std::string& uri : roots) items.push_back(root_item(uri));
+        if (roots.empty()) {
+            // The implicit default is shown as a row too, so the list never looks empty.
+            RootItem d = root_item(rt_.default_library_root ? rt_.default_library_root().string() : std::string());
+            d.detail = slint::SharedString(std::string(d.detail) + "  (default)");
+            items.push_back(d);
+        }
+        r.value_text = slint::SharedString(format_field_value(cfg, id));
         r.default_text = "XDG Videos folder";
+        r.secondary_text = rt_.pick_drive_folder && (!rt_.drive_folder_available || rt_.drive_folder_available())
+                               ? "Add Google Drive folder…"
+                               : "";
     } else if (f.kind == SettingKind::LanguageList) {
         const auto& list = std::get<std::vector<std::string>>(v);
         std::string joined;
@@ -375,9 +400,30 @@ SettingRow SettingsController::make_row(FieldId id) const {
         r.value_text = slint::SharedString(format_field_value(cfg, id));
         r.default_text = slint::SharedString(format_field_value(default_config(), id));
     }
+    r.items = std::make_shared<slint::VectorModel<RootItem>>(std::move(items));
     r.modified = f.kind != SettingKind::Button && !field_is_default(cfg, id);
     if (auto it = errors_.find(id); it != errors_.end()) r.error = slint::SharedString(it->second);
     return r;
+}
+
+RootItem SettingsController::root_item(const std::string& uri) const {
+    RootItem item{};
+    item.uri = slint::SharedString(uri);
+    if (is_gdrive_uri(uri)) {
+        item.cloud = true;
+        auto [name, detail] = rt_.describe_drive_root ? rt_.describe_drive_root(uri)
+                                                      : std::pair<std::string, std::string>{"Google Drive folder", ""};
+        item.name = slint::SharedString(name);
+        item.detail = slint::SharedString(detail);
+        item.missing = !rt_.describe_drive_root;  // not scannable in a build without cloud support
+        return item;
+    }
+    const std::filesystem::path p(uri);
+    item.name = slint::SharedString(p.filename().empty() ? uri : p.filename().string());
+    item.detail = slint::SharedString(folder_display(p, /*mark_default=*/false));
+    std::error_code ec;
+    item.missing = !uri.empty() && !std::filesystem::is_directory(p, ec);
+    return item;
 }
 
 void SettingsController::rebuild_rows() {
@@ -393,9 +439,18 @@ void SettingsController::rebuild_rows() {
             }
         }
     } else if (is_field_page(page_)) {
+        // Group headings (§8.2): only the first row of each group carries its name.
+        std::string_view last_group;
         for (const FieldMeta& f : config_fields()) {
-            if (page_of(f.category) == page_) rows.push_back(make_row(f.id));
+            if (page_of(f.category) != page_) continue;
+            SettingRow r = make_row(f.id);
+            if (std::string_view(f.group) == last_group) r.group = "";
+            last_group = f.group;
+            rows.push_back(std::move(r));
         }
+    }
+    if (!search_.empty()) {
+        for (auto& r : rows) r.group = "";
     }
     rows_->set_vector(std::move(rows));
 }
@@ -427,12 +482,22 @@ void SettingsController::rebuild_cards() {
         std::string summary;
         int changed = 0;
         int shown = 0;
+        if (page == SettingsPage::Cloud && rt_.cloud_summary) {
+            summary = rt_.cloud_summary();
+            shown = 3;
+        }
         for (const FieldMeta& f : config_fields()) {
             if (page_of(f.category) != page || f.kind == SettingKind::Button) continue;
             if (!field_is_default(cfg, f.id)) ++changed;
             if (shown < 3) {
-                std::string v = f.kind == SettingKind::Folder ? folder_display(cfg.library.root)
-                                                              : format_field_value(cfg, f.id);
+                std::string v = format_field_value(cfg, f.id);
+                if (f.kind == SettingKind::Folder) v = folder_display(v);
+                if (f.kind == SettingKind::RootList) {
+                    const auto& roots = cfg.library.roots;
+                    v = roots.empty() ? folder_display({})
+                        : roots.size() == 1 ? folder_display(roots.front(), false)
+                                            : std::format("{} folders", roots.size());
+                }
                 if (f.kind == SettingKind::LanguageList && v.empty()) v = "any language";
                 if (f.kind == SettingKind::Toggle) v = std::format("{} {}", lower(f.label), v == "On" ? "on" : "off");
                 summary += (shown ? " · " : "") + v;
@@ -474,7 +539,11 @@ void SettingsController::rebuild_problems() {
 
 void SettingsController::update_row(FieldId id) {
     for (std::size_t i = 0; i < rows_->row_count(); ++i) {
-        if (auto r = rows_->row_data(i); r && r->id == id) rows_->set_row_data(i, make_row(id));
+        if (auto r = rows_->row_data(i); r && r->id == id) {
+            SettingRow next = make_row(id);
+            next.group = r->group;  // only a group's first row shows its heading
+            rows_->set_row_data(i, next);
+        }
     }
 }
 
@@ -608,11 +677,12 @@ void SettingsController::apply(FieldId id, const Config& prev, const Config& cur
         if (key == "auto_load") mpv("sub-auto", std::string(enum_name(cur.subtitles.auto_load)));
         return;
     }
-    if (sec == "library" && key == "root") {
-        if (rt_.set_library_root) {
-            rt_.set_library_root(cur.library.root.empty() && rt_.default_library_root ? rt_.default_library_root()
-                                                                                       : cur.library.root);
-        }
+    if (sec == "library" && key == "roots") {
+        if (rt_.set_library_roots) rt_.set_library_roots(cur.library.roots);
+        return;
+    }
+    if (sec == "cloud") {
+        if (rt_.set_cloud_config) rt_.set_cloud_config(cur.cloud);
         return;
     }
     if (sec == "library" && key == "thumbnails") {
@@ -639,10 +709,71 @@ void SettingsController::on_text_committed(FieldId id, std::string_view text) {
     update_row(id);
 }
 
+void SettingsController::add_root(FieldId id, std::string uri) {
+    auto roots = std::get<std::vector<std::string>>(get_field(store_->config(), id));
+    if (auto parent = library_root_container(roots, uri)) {
+        errors_[id] = std::format("Already included in {}", std::string(root_item(*parent).name));
+        update_row(id);
+        return;
+    }
+    if (roots.size() >= kMaxLibraryRoots) {
+        errors_[id] = std::format("At most {} library folders.", kMaxLibraryRoots);
+        update_row(id);
+        return;
+    }
+    roots.push_back(std::move(uri));
+    const SetResult res = store_->set(id, roots);
+    if (res.status == SetStatus::Ok) {
+        errors_.erase(id);
+    } else {
+        errors_[id] = res.message;
+    }
+    update_row(id);
+}
+
+void SettingsController::on_item_action(FieldId id, std::string_view verb, int index) {
+    if (id >= config_fields().size() || config_fields()[id].kind != SettingKind::RootList) return;
+    if (verb == "remove") {
+        auto roots = std::get<std::vector<std::string>>(get_field(store_->config(), id));
+        if (index < 0 || static_cast<std::size_t>(index) >= roots.size()) return;  // the implicit default row
+        roots.erase(roots.begin() + index);
+        errors_.erase(id);
+        (void)store_->set(id, roots);
+        update_row(id);
+    } else if (verb == "add-secondary" && rt_.pick_drive_folder) {
+        rt_.pick_drive_folder([weak = weak_from_this(), id](std::string uri) {
+            auto self = weak.lock();
+            if (!self || uri.empty()) return;
+            self->add_root(id, std::move(uri));
+        });
+    }
+}
+
 void SettingsController::on_action(FieldId id) {
     if (id >= config_fields().size()) return;
     const FieldMeta& f = config_fields()[id];
     const std::string_view key = f.key;
+    if (f.kind == SettingKind::RootList) {
+        if (!rt_.pick_folder) return;
+        rt_.pick_folder([weak = weak_from_this(), id](DialogResult result) {
+            auto self = weak.lock();
+            if (!self || result.status == DialogStatus::Cancelled) return;
+            if (result.status == DialogStatus::Unavailable) {
+                self->errors_[id] = "No folder picker is available (install xdg-desktop-portal, zenity or kdialog), "
+                                    "or add the folder to config.toml.";
+                self->update_row(id);
+                return;
+            }
+            std::error_code ec;
+            if (!std::filesystem::is_directory(result.path, ec)) {
+                self->errors_[id] = std::format("Not a folder: {}", result.path);
+                self->update_row(id);
+                return;
+            }
+            self->add_root(id, result.path);
+        });
+        return;
+    }
     if (f.kind == SettingKind::Folder) {
         if (!rt_.pick_folder) return;
         rt_.pick_folder([weak = weak_from_this(), id](DialogResult result) {

@@ -1,3 +1,4 @@
+import { CloudUi } from "../cloud.slint";
 import { PopoverSurface, PopoverOrigin } from "popover-surface.slint";
 import { Theme, ActivePopover, TrackItem, ChapterItem, SettingsCategory, KeybindRow } from "../theme.slint";
 import { SettingsPill } from "settings-pill.slint";
@@ -141,11 +142,11 @@ export component PopoverLayer inherits Rectangle {
         x: 16px;
         y: Theme.rail-bottom + 6px + self.drift;
         width: 240px;
-        height: 116px;
+        height: open-menu-layout.preferred-height;
 
         TouchArea {} // Stop backdrop click propagation
 
-        VerticalLayout {
+        open-menu-layout := VerticalLayout {
             padding: 6px;
             spacing: 4px;
 
@@ -163,6 +164,16 @@ export component PopoverLayer inherits Rectangle {
                 label: "Open Path / URL…";
                 has-icon: true;
                 icon: @image-url("../assets/icons/link.svg");
+                clicked => {
+                    root.active-popover = ActivePopover.OpenUrlModal;
+                }
+            }
+
+            // Drive share links go through the same field (docs/google-drive-spec.md §5.7).
+            if CloudUi.available && CloudUi.enabled : PopoverMenuItem {
+                label: "Open Drive Link…";
+                has-icon: true;
+                icon: @image-url("../assets/icons/cloud.svg");
                 clicked => {
                     root.active-popover = ActivePopover.OpenUrlModal;
                 }
@@ -527,7 +538,7 @@ export component PopoverLayer inherits Rectangle {
         origin: PopoverOrigin.Bottom;
         anchor-x: self.width - 22px;
         width: 300px;
-        height: 292px;
+        height: CloudUi.can-save-current ? 334px : 292px;
         x: max(16px, parent.width - self.width - 36px);
         y: parent.height - Theme.bottom-gradient-height - self.height + 12px + self.drift;
 
@@ -536,6 +547,17 @@ export component PopoverLayer inherits Rectangle {
         VerticalLayout {
             padding: 12px;
             spacing: 10px;
+
+            // Player menu › Save to Drive (docs/google-drive-spec.md §7.1): saves what is playing.
+            if CloudUi.can-save-current : PopoverMenuItem {
+                label: "Save to Drive";
+                has-icon: true;
+                icon: @image-url("../assets/icons/cloud.svg");
+                clicked => {
+                    root.active-popover = ActivePopover.None;
+                    CloudUi.save-current();
+                }
+            }
 
             // Playback Speed
             Text {
@@ -668,6 +690,16 @@ export component PopoverLayer inherits Rectangle {
         app-menu-layout := VerticalLayout {
             padding: 12px;
             spacing: 6px;
+
+            if CloudUi.can-save : PopoverMenuItem {
+                label: "Save URL to Drive…";
+                has-icon: true;
+                icon: @image-url("../assets/icons/cloud.svg");
+                clicked => {
+                    root.active-popover = ActivePopover.None;
+                    CloudUi.open-save-dialog();
+                }
+            }
 
             PopoverMenuItem {
                 label: "Settings…";

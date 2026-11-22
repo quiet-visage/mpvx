@@ -102,6 +102,11 @@ export struct FolderNode {
     has-children: bool,
     expanded: bool,
     selected: bool,
+    cloud: bool,      // a gdrive:// library root (docs/google-drive-spec.md §6.7)
+    dimmed: bool,     // root offline, signed out or missing: 55% opacity
+    badge: image,     // account avatar, drawn as a 14 px badge on the cloud glyph
+    has-badge: bool,
+    tooltip: string,  // account email
 }
 
 export struct ShelfSection {
@@ -136,8 +141,17 @@ export struct KeyContext {
 
 // --- Settings (docs/configuration-ui-spec.md §5.2) ---
 // SettingsCategory and SettingKind mirror mpvx::SettingsPage / mpvx::SettingKind by name.
-export enum SettingsCategory { Overview, General, Playback, Video, Audio, Subtitles, Library, MiniPlayer, Keybinds, About }
-export enum SettingKind { Toggle, Segmented, Dropdown, Slider, LanguageList, Folder, Button }
+export enum SettingsCategory { Overview, General, Playback, Video, Audio, Subtitles, Library, Cloud, MiniPlayer, Keybinds, About }
+export enum SettingKind { Toggle, Segmented, Dropdown, Slider, LanguageList, Folder, Button, Text, RootList }
+
+// One entry of a RootList row (docs/google-drive-spec.md §6.1).
+export struct RootItem {
+    uri: string,
+    name: string,            // "Videos", "My Drive"
+    detail: string,          // "~/Videos", or the account's email
+    cloud: bool,             // gdrive:// root: cloud glyph (+ avatar badge, §6.7)
+    missing: bool,           // folder not found / not scannable in this build
+}
 
 export struct SettingRow {
     id: int,                 // FieldId: index into the reflected field table
@@ -159,6 +173,10 @@ export struct SettingRow {
     default-text: string,    // for the reset tooltip
     danger: bool,
     error: string,           // inline validation message, "" when valid
+    placeholder: string,     // Text: hint shown when empty
+    group: string,           // sub-heading the row is listed under ("" = none)
+    items: [RootItem],       // RootList entries
+    secondary-text: string,  // RootList: second add button ("" hides it)
 }
 
 export struct CategoryCard {

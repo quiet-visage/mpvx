@@ -25,8 +25,18 @@ namespace mpvx::app {
 struct SettingsRuntime {
     std::function<void(std::string_view name, std::string value)> set_mpv_property;
     std::function<void(LoopModeSetting)> set_loop_mode;
-    std::function<void(const std::filesystem::path&)> set_library_root;
+    std::function<void(const std::vector<std::string>&)> set_library_roots;
     std::function<std::filesystem::path()> default_library_root;  // XDG Videos
+    // RootList "Add Google Drive folder…" (docs/google-drive-spec.md §6.7). Unset hides the button.
+    // Calls back on the GUI thread with the chosen gdrive:// root URI ("" when cancelled).
+    std::function<void(std::function<void(std::string)>)> pick_drive_folder;
+    std::function<bool()> drive_folder_available;  // an account can read Drive (button shown)
+    // Display name and detail line for a gdrive:// root ("My Drive", "me@example.com").
+    std::function<std::pair<std::string, std::string>(std::string_view uri)> describe_drive_root;
+    // Settings › Cloud changed (docs/google-drive-spec.md §8.1).
+    std::function<void(const CloudConfig&)> set_cloud_config;
+    // Overview card line for Cloud ("2 accounts · 1 transfer"); unset = generic summary.
+    std::function<std::string()> cloud_summary;
     std::function<void(bool)> set_thumbnails_enabled;
     std::function<void()> clear_watch_history;
     std::function<void()> clear_thumbnail_cache;
@@ -94,6 +104,8 @@ private:
 
     void on_text_committed(FieldId id, std::string_view text);
     void on_action(FieldId id);
+    void on_item_action(FieldId id, std::string_view verb, int index);
+    void add_root(FieldId id, std::string uri);
     void on_command(std::string_view command);
     void on_toast_action();
     void reset_all_settings();
@@ -101,7 +113,8 @@ private:
     void discard_undo();
     void clear_search_ui();
 
-    [[nodiscard]] std::string folder_display(const std::filesystem::path& p) const;
+    [[nodiscard]] std::string folder_display(const std::filesystem::path& p, bool mark_default = true) const;
+    [[nodiscard]] RootItem root_item(const std::string& uri) const;
 
     slint::ComponentWeakHandle<MainWindow> ui_;
     std::shared_ptr<ConfigStore> store_;
