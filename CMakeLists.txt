@@ -65,6 +65,7 @@ add_library(mpvx_core
     src/renderer.cpp
     src/library.cpp
     src/fs_util.cpp
+    src/file_dialog.cpp
     src/toml_subset.cpp
     src/config.cpp
     src/keymap.cpp
@@ -85,6 +86,11 @@ target_link_libraries(mpvx_core
         mpvx_warnings
         ${MPVX_EXTRA_DEPS}
 )
+
+if(TARGET PkgConfig::SYSTEMD)
+    target_link_libraries(mpvx_core PRIVATE PkgConfig::SYSTEMD)
+    target_compile_definitions(mpvx_core PRIVATE MPVX_HAVE_PORTAL=1)
+endif()
 
 target_compile_features(mpvx_core PUBLIC cxx_std_26)
 target_compile_options(mpvx_core PUBLIC -freflection)

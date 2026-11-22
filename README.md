@@ -6,7 +6,7 @@ A high-performance, modern media player desktop application built with **C++26**
 
 ## Features
 
-- **Modern C++26**: Built with the latest C++26 standard (`-std=c++26`, GCC 16+ / Clang 19+), utilizing `std::println`, `<expected>`, concepts, and designated initializers.
+- **Modern C++26**: Built with the latest C++26 standard (`-std=c++26 -freflection`, GCC 16+), utilizing `std::println`, `<expected>`, concepts, and designated initializers.
 - **Slint UI Frontend**: Reactive, declarative, and hardware-accelerated user interface featuring a dark theme, auto-hiding playback controls, progress seeking, and volume control.
 - **libmpv Backend**: Robust media playback engine for seamless local and remote video/audio playback.
 - **CPM.cmake Package Management**: Integrated CMake Package Manager (CPM) for zero-setup, reproducible dependency resolution and caching with zero external CLI requirements.
@@ -53,12 +53,16 @@ mpvx/
 
 ## Prerequisites
 
-- **C++ Compiler**: GCC 14+ (tested on GCC 16.2.1) or Clang 18+ supporting C++26.
+- **C++ Compiler**: GCC 16+ (tested on GCC 16.2.1). mpvx uses C++26 static reflection (`-freflection`), which only GCC implements today.
 - **CMake**: Version 3.25 or newer.
 - **`libmpv`**:
   - Fedora: `sudo dnf install -y mpv-devel` (or runs automatically via `scripts/setup-deps.sh`).
   - Ubuntu/Debian: `sudo apt-get install -y libmpv-dev`.
   - Arch Linux: `sudo pacman -S mpv`.
+- **`libsystemd`** (optional, recommended): provides sd-bus, used to open the desktop's native file picker through the XDG Desktop Portal. Without it, Open File / Open Folder / Load Subtitle only work when `zenity` or `kdialog` is installed.
+  - Fedora: `sudo dnf install -y systemd-devel`.
+  - Ubuntu/Debian: `sudo apt-get install -y libsystemd-dev`.
+  - Arch Linux: included in `systemd-libs`.
 
 ---
 

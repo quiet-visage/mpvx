@@ -34,6 +34,19 @@ foreach(_dep input mtdev evdev wacom)
     endif()
 endforeach()
 
+# Optional: sd-bus (libsystemd) to reach the XDG Desktop Portal file chooser.
+# Without it the file pickers fall back to zenity / kdialog.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(SYSTEMD IMPORTED_TARGET libsystemd)
+endif()
+if(TARGET PkgConfig::SYSTEMD)
+    message(STATUS "Found libsystemd ${SYSTEMD_VERSION}: native file picker via XDG Desktop Portal enabled")
+else()
+    message(WARNING "libsystemd development files not found (Fedora: systemd-devel, Debian: libsystemd-dev). "
+                    "File pickers will only work when zenity or kdialog is installed.")
+endif()
+
 # 2. Slint GUI Toolkit
 # First check if Slint is installed locally on the system
 find_package(Slint QUIET)
