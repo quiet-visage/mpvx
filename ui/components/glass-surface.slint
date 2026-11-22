@@ -1,0 +1,47 @@
+import { Theme } from "../theme.slint";
+
+export enum GlassLevel { Card, Chrome, Raised }
+
+// The one place that knows how to draw glass (docs/glass-visual-language-ui-spec.md §5).
+//
+// Edge stack, outside in: row 0 is the outer 1px hairline (border), row 1 is the 1px specular
+// highlight, then the fill. The highlight lives on an inset child because Slint paints
+// inner-shadow over the element's own border (§3.1 probe): on the parent it would erase the
+// top segment of the hairline. No element may combine inner-shadow-* with border-width.
+export component GlassSurface inherits Rectangle {
+    in property <GlassLevel> level: GlassLevel.Chrome;
+    in property <bool> raised: false;        // hover / focus / selected
+    in property <bool> media: false;         // over video or thumbnails: media-* tokens
+    in property <length> radius: Theme.card-radius-outer;
+    // False while the surface resizes: a blurred surface must not animate its own size (§5.2.2).
+    in property <bool> blur-allowed: true;
+
+    border-radius: root.radius;
+    background: root.media ? (root.raised ? Theme.media-chip-hover : Theme.media-chip)
+        : root.level == GlassLevel.Card ? (root.raised ? Theme.glass-card-raised : Theme.glass-card)
+        : root.level == GlassLevel.Raised || root.raised ? Theme.glass-raised
+        : root.glass-on ? Theme.glass-chrome
+        : Theme.reduce-transparency ? Theme.glass-chrome-solid : Theme.glass-chrome-noblur;
+    // Blur only on single-instance chrome, never on cards (§5.2.1).
+    property <bool> glass-on: Theme.glass && root.blur-allowed && root.level == GlassLevel.Chrome && !root.media;
+    backdrop-blur: root.glass-on ? Theme.glass-blur : 0px;
+    border-width: 1px;
+    border-color: root.media ? (root.raised ? Theme.media-hairline-strong : Theme.media-hairline)
+        : (root.raised ? Theme.hairline-strong : Theme.hairline);
+    animate background, border-color { duration: Theme.motion-base; easing: ease-out; }
+
+    specular := Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: max(0px, root.radius - 1px);   // concentric with the outer edge
+        inner-shadow-color: root.media ? (root.raised ? Theme.media-specular-strong : Theme.media-specular)
+            : (root.raised ? Theme.specular-strong : Theme.specular);
+        inner-shadow-offset-y: 1px;
+        inner-shadow-blur: 0px;
+        animate inner-shadow-color { duration: Theme.motion-base; easing: ease-out; }
+    }
+
+    @children
+}

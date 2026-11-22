@@ -471,7 +471,6 @@ TEST_CASE("State round-trips sparsely", "[config][state]") {
     REQUIRE(mpvx::serialize_state(s).find('[') == std::string::npos);
     s.player.volume = 72.5;
     s.interface.sidebar_open = false;
-    s.interface.last_settings_page = mpvx::SettingsPage::Keybinds;
     s.mini.corner = mpvx::Corner::TopLeft;
     s.window = {1440, 900, true};
     const std::string text = mpvx::serialize_state(s);

@@ -105,6 +105,8 @@ set(MPVX_APP_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/config_bridge.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/key_controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/renderer_policy.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/keybinds_controller.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/settings_controller.cpp
 )
 
 add_executable(mpvx

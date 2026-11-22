@@ -32,6 +32,11 @@ void ensure_slint_testing_backend() {
 }
 
 // Advances Slint's animation clock past any mini player transition and processes timers.
+// Top-corner geometry follows the floating header rail (glass spec §4.4): read the tokens,
+// never literals, so a rail change cannot silently break these tests.
+template <typename Ui> float top_margin(const Ui& ui) { return ui->template global<Theme>().get_mini_top_margin(); }
+template <typename Ui> float top_drag_pad(const Ui& ui) { return ui->template global<Theme>().get_mini_top_drag_edge_pad(); }
+
 void settle_animations(uint64_t ms = 500) {
     slint::cbindgen_private::slint_mock_elapsed_time(ms);
 }
@@ -497,21 +502,21 @@ TEST_CASE("Mini player drags and snaps to nearest of four corners with spring se
         read_tile_pos(ui);
     };
 
-    // Drag to top-left quadrant -> snaps to TopLeft (16, 72)
+    // Drag to top-left quadrant -> snaps to TopLeft (16, mini-top-margin)
     drag_body_to(220.0f, 180.0f);
     REQUIRE(ui->get_mini_corner() == MiniCorner::TopLeft);
     REQUIRE(ui->get_mini_snapping());
     settle_animations(300);
     REQUIRE_FALSE(ui->get_mini_snapping());
     REQUIRE(near(ui->get_mini_tile_x(), 16.0f));
-    REQUIRE(near(ui->get_mini_tile_y(), 72.0f));
+    REQUIRE(near(ui->get_mini_tile_y(), top_margin(ui)));
 
-    // Drag to top-right quadrant -> snaps to TopRight (1280 - w - 16, 72)
+    // Drag to top-right quadrant -> snaps to TopRight (1280 - w - 16, mini-top-margin)
     drag_body_to(1080.0f, 190.0f);
     REQUIRE(ui->get_mini_corner() == MiniCorner::TopRight);
     settle_animations(300);
     REQUIRE(near(ui->get_mini_tile_x(), 1280.0f - w - 16.0f));
-    REQUIRE(near(ui->get_mini_tile_y(), 72.0f));
+    REQUIRE(near(ui->get_mini_tile_y(), top_margin(ui)));
 
     // Drag to bottom-left quadrant -> snaps to BottomLeft (16, 720 - h - 16)
     drag_body_to(220.0f, 580.0f);
@@ -527,20 +532,20 @@ TEST_CASE("Mini player drags and snaps to nearest of four corners with spring se
     REQUIRE(near(ui->get_mini_tile_x(), 1280.0f - w - 16.0f));
     REQUIRE(near(ui->get_mini_tile_y(), 720.0f - h - 16.0f));
 
-    // Dragging past top-left window bounds clamps cleanly inside safe padding (8px left, 64px top).
+    // Dragging past top-left window bounds clamps cleanly inside safe padding (8px left, mini-top-drag-edge-pad top).
     const float gx0 = ui->get_mini_tile_x() + 40.0f;
     const float gy0 = ui->get_mini_tile_y() + h / 2.0f;
     ui->window().dispatch_pointer_move_event(slint::LogicalPosition({gx0, gy0}));
     ui->window().dispatch_pointer_press_event(slint::LogicalPosition({gx0, gy0}), slint::PointerEventButton::Left);
     ui->window().dispatch_pointer_move_event(slint::LogicalPosition({-200.0f, -200.0f}));
     REQUIRE(near(ui->get_mini_tile_x(), 8.0f));
-    REQUIRE(near(ui->get_mini_tile_y(), 64.0f));
+    REQUIRE(near(ui->get_mini_tile_y(), top_drag_pad(ui)));
     ui->window().dispatch_pointer_release_event(slint::LogicalPosition({-200.0f, -200.0f}), slint::PointerEventButton::Left);
     read_tile_pos(ui);
     settle_animations(300);
     REQUIRE(ui->get_mini_corner() == MiniCorner::TopLeft);
     REQUIRE(near(ui->get_mini_tile_x(), 16.0f));
-    REQUIRE(near(ui->get_mini_tile_y(), 72.0f));
+    REQUIRE(near(ui->get_mini_tile_y(), top_margin(ui)));
     REQUIRE(expanded == 0);
 }
 
@@ -574,7 +579,7 @@ TEST_CASE("Mini player can be grabbed mid-snap and redirected to another corner"
     REQUIRE(ui->get_mini_corner() == MiniCorner::TopRight);
     settle_animations(300);
     REQUIRE(near(ui->get_mini_tile_x(), 1280.0f - w - 16.0f));
-    REQUIRE(near(ui->get_mini_tile_y(), 72.0f));
+    REQUIRE(near(ui->get_mini_tile_y(), top_margin(ui)));
 }
 
 TEST_CASE("Mini pill, picker inset, and window resize honor the snapped corner", "[ui][mini]") {
@@ -584,7 +589,7 @@ TEST_CASE("Mini pill, picker inset, and window resize honor the snapped corner",
         ui->set_mini_corner(MiniCorner::TopLeft);
         REQUIRE(near(ui->get_picker_bottom_inset(), 0.0f));
         REQUIRE(near(ui->get_mini_tile_x(), 16.0f));
-        REQUIRE(near(ui->get_mini_tile_y(), 72.0f));
+        REQUIRE(near(ui->get_mini_tile_y(), top_margin(ui)));
 
         ui->set_is_playing(false);
         ui->set_mini_state(MiniState::Pill);
@@ -592,13 +597,13 @@ TEST_CASE("Mini pill, picker inset, and window resize honor the snapped corner",
         settle_animations();
         REQUIRE(near(ui->get_picker_bottom_inset(), 0.0f));
         REQUIRE(near(ui->get_mini_pill_x(), 16.0f));
-        REQUIRE(near(ui->get_mini_pill_y(), 72.0f));
+        REQUIRE(near(ui->get_mini_pill_y(), top_margin(ui)));
 
         ui->set_mini_state(MiniState::Tile);
         read_morph(ui);
         settle_animations();
         REQUIRE(near(ui->get_mini_tile_x(), 16.0f));
-        REQUIRE(near(ui->get_mini_tile_y(), 72.0f));
+        REQUIRE(near(ui->get_mini_tile_y(), top_margin(ui)));
     }
 
     SECTION("BottomLeft corner keeps bottom inset and collapses pill to BottomLeft") {
@@ -618,7 +623,7 @@ TEST_CASE("Mini pill, picker inset, and window resize honor the snapped corner",
         ui->set_mini_corner(MiniCorner::TopRight);
         ui->window().set_size(slint::LogicalSize({1600.0f, 900.0f}));
         REQUIRE(near(ui->get_mini_tile_x(), 1600.0f - ui->get_mini_w() - 16.0f));
-        REQUIRE(near(ui->get_mini_tile_y(), 72.0f));
+        REQUIRE(near(ui->get_mini_tile_y(), top_margin(ui)));
     }
 }
 
@@ -643,7 +648,7 @@ TEST_CASE("Interrupting a drag with expand or minimize resets drag state cleanly
         REQUIRE(ui->get_mini_corner() == MiniCorner::TopRight);
         settle_animations();
         REQUIRE(near(ui->get_mini_pill_x(), 1280.0f - ui->get_pill_w() - 16.0f));
-        REQUIRE(near(ui->get_mini_pill_y(), 72.0f));
+        REQUIRE(near(ui->get_mini_pill_y(), top_margin(ui)));
     }
 
     SECTION("Expand mid-drag clears drag state and returns to Player") {
@@ -744,7 +749,7 @@ TEST_CASE("Pressing the tile mid-snap freezes it without a jump", "[ui][mini]") 
         read_tile_pos(ui);
         settle_animations(300);
         REQUIRE(near(ui->get_mini_tile_x(), 16.0f));
-        REQUIRE(near(ui->get_mini_tile_y(), 72.0f));
+        REQUIRE(near(ui->get_mini_tile_y(), top_margin(ui)));
     }
 
     SECTION("dragging after a pause moves the tile by exactly the pointer delta") {

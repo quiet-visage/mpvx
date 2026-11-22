@@ -1,6 +1,51 @@
-import { Theme, ActivePopover, AppViewMode, PickerSortMode, KeyInput } from "../theme.slint";
+import { Theme, ActivePopover, AppViewMode, PickerSortMode, KeyInput, ShortcutHints } from "../theme.slint";
 import { IconButton } from "icon-button.slint";
+import { GlassSurface, GlassLevel } from "glass-surface.slint";
+import { KeyCap } from "settings/keycap.slint";
 
+// Capsule button inside the rail (Now Playing, sort): elevation on hover/press, no accent (§8.1).
+component RailPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> raised: false;
+    in property <string> a11y-label: root.text;
+    callback clicked();
+    out property <bool> has-hover: touch.has-hover;
+
+    width: label.preferred-width + 24px;
+    height: Theme.rail-control-height;
+    border-radius: self.height / 2;
+    background: touch.pressed ? Theme.field-bg-pressed
+        : touch.has-hover ? Theme.field-bg-hover
+        : root.raised ? Theme.glass-raised
+        : Theme.field-bg;
+    border-width: 1px;
+    border-color: touch.has-hover || root.raised ? Theme.hairline-strong : Theme.hairline;
+    transform-scale: touch.pressed ? 0.97 : 1.0;
+    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+    animate transform-scale { duration: touch.pressed ? Theme.motion-press : Theme.motion-base; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: root.a11y-label;
+    accessible-action-default => { root.clicked(); }
+
+    label := Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: root.raised ? 600 : 500;
+        color: root.raised || touch.has-hover ? Theme.text-primary : Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Header. Picker and Settings layouts: a detached floating glass rail, inset from the window
+// edges, with a centred command-style search pill (docs/glass-visual-language-ui-spec.md §7.1).
+// Player layout: the immersive gradient HUD, drawn with media-chrome tokens (out of scope, §1).
 export component TopBar inherits Rectangle {
     in property <string> media-title: "";
     in property <bool> is-maximized: false;
@@ -11,8 +56,15 @@ export component TopBar inherits Rectangle {
     in-out property <string> picker-search-query: "";
     in-out property <PickerSortMode> picker-sort-mode: PickerSortMode.Name;
     in-out property <ActivePopover> active-popover: ActivePopover.None;
+    // Settings layout (docs/configuration-ui-spec.md §3.2): back button, settings search.
+    in property <bool> settings-open: false;
+    in-out property <string> settings-search-query: "";
+    in property <bool> settings-key-search-available: false;  // Keybinds page
+    in-out property <bool> settings-key-search-active: false;
+    in property <ShortcutHints> hints;
 
     out property <bool> search-focused: search-input.has-focus;
+    out property <bool> settings-search-focused: settings-input.has-focus;
     out property <bool> has-hover: bar-touch.has-hover
                                 || open-touch.has-hover
                                 || drag-touch.has-hover
@@ -20,6 +72,8 @@ export component TopBar inherits Rectangle {
                                 || min-btn.has-hover
                                 || max-btn.has-hover
                                 || close-btn.has-hover;
+    // Rail layout: Picker or Settings. Otherwise the Player HUD (media chrome).
+    out property <bool> rail-mode: root.view-mode == AppViewMode.Picker || root.settings-open;
 
     callback minimize-clicked();
     callback maximize-toggled();
@@ -32,13 +86,33 @@ export component TopBar inherits Rectangle {
     callback picker-search-changed(string);
     callback picker-sort-changed(PickerSortMode);
     callback search-key-pressed(KeyInput) -> bool;  // keys the search field did not use
+    callback settings-close-clicked();
+    callback settings-search-changed(string);
+    callback settings-search-key-pressed(KeyInput) -> bool;
+
+    function with-hint(label: string, hint: string) -> string {
+        return hint == "" ? label : label + " (" + hint + ")";
+    }
 
     public function focus-search() {
         search-input.focus();
     }
 
-    height: Theme.top-gradient-height;
-    background: Theme.hud-gradient-top;
+    public function focus-settings-search() {
+        settings-input.focus();
+    }
+
+    property <length> bar-x: root.rail-mode ? Theme.chrome-inset : 0px;
+    property <length> bar-y: root.rail-mode ? Theme.chrome-inset : 0px;
+    property <length> bar-w: root.width - 2 * root.bar-x;
+    property <length> bar-h: root.rail-mode ? Theme.rail-height : Theme.top-bar-content-height;
+    property <length> ctl: root.rail-mode ? Theme.rail-control-height : Theme.icon-btn-size;
+    // The search pill is centred on the rail but never overlaps the side clusters.
+    property <length> side-w: max(left-cluster.preferred-width, right-cluster.preferred-width);
+    property <length> search-w: max(160px, min(420px, root.bar-w - 2 * root.side-w - 32px));
+
+    height: root.rail-mode ? Theme.rail-bottom + Theme.chrome-inset : Theme.top-gradient-height;
+    background: root.rail-mode ? transparent : Theme.hud-gradient-top;
 
     bar-touch := TouchArea {
         pointer-event(event) => {
@@ -48,24 +122,90 @@ export component TopBar inherits Rectangle {
         }
     }
 
-    HorizontalLayout {
+    // Window drag + double-click maximize: anywhere on the bar that is not a control. Controls
+    // are drawn later, so their TouchAreas win.
+    drag-touch := TouchArea {
+        double-clicked => {
+            root.pointer-activity();
+            root.maximize-toggled();
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.pointer-activity();
+            } else if (event.kind == PointerEventKind.move) {
+                root.pointer-activity();
+                if (self.pressed && !root.is-maximized && !root.is-fullscreen) {
+                    root.window-drag-requested(
+                        (self.mouse-x - self.pressed-x) / 1px,
+                        (self.mouse-y - self.pressed-y) / 1px
+                    );
+                }
+            }
+        }
+    }
+
+    // The floating rail surface (Picker / Settings only).
+    if root.rail-mode : GlassSurface {
+        x: root.bar-x;
+        y: root.bar-y;
+        width: root.bar-w;
+        height: root.bar-h;
+        radius: Theme.rail-radius;
+        level: GlassLevel.Chrome;
+        // A soft, constant shadow lifts the rail off the page (most visible in light mode).
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.rail-shadow;
+    }
+
+    // Player layout: media title, centred.
+    if !root.rail-mode : Text {
         x: 0px;
         y: 0px;
         width: 100%;
         height: Theme.top-bar-content-height;
-        padding-left: 16px;
-        padding-right: 16px;
+        text: root.media-title != "" ? root.media-title : "mpvx";
+        font-size: 13px;
+        font-weight: 500;
+        color: root.media-title != "" ? Theme.media-text : Theme.media-text-muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    HorizontalLayout {
+        x: root.bar-x;
+        y: root.bar-y;
+        width: root.bar-w;
+        height: root.bar-h;
+        padding-left: root.rail-mode ? 6px : 16px;
+        padding-right: root.rail-mode ? 6px : 16px;
         spacing: 12px;
 
-        // Left: Picker Sidebar Toggle / Player Library + Open Menu
-        if root.view-mode == AppViewMode.Picker : HorizontalLayout {
-            spacing: 8px;
+        left-cluster := HorizontalLayout {
+            spacing: root.rail-mode ? 6px : 12px;
             alignment: start;
 
-            IconButton {
+            if root.settings-open : IconButton {
                 y: (parent.height - self.height) / 2;
+                width: root.ctl;
+                height: root.ctl;
+                border-radius: root.ctl / 2;
+                icon: @image-url("../assets/icons/arrow-left.svg");
+                tooltip: root.with-hint("Close settings", root.hints.back);
+                clicked => {
+                    root.pointer-activity();
+                    root.settings-close-clicked();
+                }
+            }
+
+            if root.view-mode == AppViewMode.Picker && !root.settings-open : IconButton {
+                y: (parent.height - self.height) / 2;
+                width: root.ctl;
+                height: root.ctl;
+                border-radius: root.ctl / 2;
                 icon: @image-url("../assets/icons/panel-left.svg");
-                tooltip: "Toggle Sidebar (Ctrl+B)";
+                tooltip: root.with-hint("Toggle Sidebar", root.hints.toggle-sidebar);
                 active: root.sidebar-open;
                 clicked => {
                     root.pointer-activity();
@@ -73,255 +213,112 @@ export component TopBar inherits Rectangle {
                 }
             }
 
-            if root.has-video : Rectangle {
-                width: resume-pill-txt.preferred-width + 20px;
-                height: 30px;
+            if root.view-mode == AppViewMode.Picker && !root.settings-open && root.has-video : RailPill {
                 y: (parent.height - self.height) / 2;
-                border-radius: 15px;
-                background: resume-pill-touch.has-hover ? Theme.btn-circle-hover : Theme.popover-item-active;
-                border-width: 1px;
-                border-color: Theme.sidebar-border;
-                animate background { duration: 150ms; easing: ease-out; }
-
-                resume-pill-txt := Text {
-                    text: "Now Playing ›";
-                    font-size: 12px;
-                    font-weight: 500;
-                    color: Theme.text-primary;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-
-                resume-pill-touch := TouchArea {
-                    mouse-cursor: MouseCursor.pointer;
-                    clicked => { root.return-to-player-clicked(); }
-                }
-            }
-        }
-
-        if root.view-mode == AppViewMode.Player : IconButton {
-            y: (parent.height - self.height) / 2;
-            icon: @image-url("../assets/icons/layout-grid.svg");
-            tooltip: "Return to Library (Esc)";
-            clicked => {
-                root.pointer-activity();
-                root.return-to-picker-clicked();
-            }
-        }
-
-        Rectangle {
-            visible: root.view-mode == AppViewMode.Player;
-            width: root.view-mode == AppViewMode.Player ? 62px : 0px;
-            height: 34px;
-            y: (parent.height - self.height) / 2;
-            border-radius: 17px;
-            clip: true;
-            background: open-touch.pressed ? Theme.btn-circle-pressed
-                      : open-touch.has-hover ? Theme.btn-circle-hover
-                      : (root.active-popover == ActivePopover.OpenMenu || root.active-popover == ActivePopover.OpenUrlModal) ? Theme.btn-circle-active
-                      : Theme.btn-circle-idle;
-            animate background { duration: 150ms; easing: ease-in-out; }
-
-            accessible-role: button;
-            accessible-label: "Open Media Menu";
-
-            HorizontalLayout {
-                alignment: center;
-                spacing: 4px;
-                padding-left: 10px;
-                padding-right: 8px;
-
-                Image {
-                    source: @image-url("../assets/icons/folder-open.svg");
-                    width: 18px;
-                    height: 18px;
-                    y: (parent.height - self.height) / 2;
-                    colorize: Theme.icon-primary;
-                }
-
-                Image {
-                    source: @image-url("../assets/icons/chevron-down.svg");
-                    width: 14px;
-                    height: 14px;
-                    y: (parent.height - self.height) / 2;
-                    colorize: Theme.icon-muted;
-                }
+                text: "Now Playing ›";
+                raised: true;
+                clicked => { root.return-to-player-clicked(); }
             }
 
-            open-touch := TouchArea {
-                enabled: root.view-mode == AppViewMode.Player;
-                mouse-cursor: MouseCursor.pointer;
+            if root.view-mode == AppViewMode.Player && !root.settings-open : IconButton {
+                y: (parent.height - self.height) / 2;
+                media: true;
+                icon: @image-url("../assets/icons/layout-grid.svg");
+                tooltip: root.with-hint("Return to Library", root.hints.return-to-library);
                 clicked => {
                     root.pointer-activity();
-                    if (root.active-popover == ActivePopover.OpenMenu) {
-                        root.active-popover = ActivePopover.None;
-                    } else {
-                        root.active-popover = ActivePopover.OpenMenu;
+                    root.return-to-picker-clicked();
+                }
+            }
+
+            // Player: Open media menu (folder + chevron). Always present (visible-toggled) so
+            // has-hover can include it: hovering it keeps the HUD from auto-hiding.
+            Rectangle {
+                visible: root.view-mode == AppViewMode.Player && !root.settings-open;
+                width: self.visible ? 62px : 0px;
+                height: 34px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 17px;
+                background: open-touch.pressed ? Theme.media-btn-pressed
+                          : open-touch.has-hover ? Theme.media-btn-hover
+                          : (root.active-popover == ActivePopover.OpenMenu || root.active-popover == ActivePopover.OpenUrlModal) ? Theme.media-btn-active
+                          : transparent;
+                animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                accessible-role: button;
+                accessible-label: "Open Media Menu";
+                accessible-action-default => {
+                    root.active-popover = root.active-popover == ActivePopover.OpenMenu ? ActivePopover.None : ActivePopover.OpenMenu;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    padding-left: 10px;
+                    padding-right: 8px;
+
+                    Image {
+                        source: @image-url("../assets/icons/folder-open.svg");
+                        width: 18px;
+                        height: 18px;
+                        y: (parent.height - self.height) / 2;
+                        colorize: Theme.media-icon;
+                    }
+
+                    Image {
+                        source: @image-url("../assets/icons/chevron-down.svg");
+                        width: 14px;
+                        height: 14px;
+                        y: (parent.height - self.height) / 2;
+                        colorize: Theme.media-icon-muted;
                     }
                 }
-            }
-        }
 
-        // Center: Media Title & Window Drag Area (+ Picker Search / Sort)
-        Rectangle {
-            horizontal-stretch: 1;
-            height: 100%;
-
-            if root.view-mode == AppViewMode.Player : Text {
-                width: 100%;
-                height: 100%;
-                text: root.media-title != "" ? root.media-title : "mpvx";
-                font-size: 13px;
-                font-weight: 500;
-                color: root.media-title != "" ? Theme.text-primary : Theme.text-muted;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-
-            if root.view-mode == AppViewMode.Picker : Text {
-                x: 8px;
-                height: 100%;
-                text: "mpvx";
-                font-size: 14px;
-                font-weight: 600;
-                color: Theme.text-primary;
-                vertical-alignment: center;
-            }
-
-            drag-touch := TouchArea {
-                double-clicked => {
-                    root.pointer-activity();
-                    root.maximize-toggled();
-                }
-                pointer-event(event) => {
-                    if (event.kind == PointerEventKind.down) {
+                open-touch := TouchArea {
+                    enabled: root.view-mode == AppViewMode.Player && !root.settings-open;
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => {
                         root.pointer-activity();
-                    } else if (event.kind == PointerEventKind.move) {
-                        root.pointer-activity();
-                        if (self.pressed && !root.is-maximized && !root.is-fullscreen) {
-                            root.window-drag-requested(
-                                (self.mouse-x - self.pressed-x) / 1px,
-                                (self.mouse-y - self.pressed-y) / 1px
-                            );
-                        }
-                    }
-                }
-            }
-
-            HorizontalLayout {
-                visible: root.view-mode == AppViewMode.Picker;
-                alignment: end;
-                spacing: 8px;
-                padding-right: 4px;
-
-                // Search Filter Box
-                Rectangle {
-                    width: 220px;
-                    height: 32px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 8px;
-                    background: #ffffff10;
-                    border-width: 1px;
-                    border-color: search-input.has-focus ? Theme.icon-accent : Theme.sidebar-border;
-
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 6px;
-
-                        Image {
-                            source: @image-url("../assets/icons/search.svg");
-                            width: 14px;
-                            height: 14px;
-                            y: (parent.height - self.height) / 2;
-                            colorize: Theme.icon-muted;
-                        }
-
-                        FocusScope {
-                            horizontal-stretch: 1;
-                            focus-on-click: false;
-                            key-pressed(event) => {
-                                return root.search-key-pressed({
-                                    text: event.text,
-                                    ctrl: event.modifiers.control,
-                                    alt: event.modifiers.alt,
-                                    shift: event.modifiers.shift,
-                                    meta: event.modifiers.meta,
-                                    repeat: event.repeat,
-                                }) ? accept : reject;
-                            }
-
-                            search-input := TextInput {
-                                width: 100%;
-                                height: 100%;
-                                text <=> root.picker-search-query;
-                                font-size: 12px;
-                                color: Theme.text-primary;
-                                vertical-alignment: center;
-                                edited => {
-                                    root.picker-search-changed(self.text);
-                                }
-                            }
-                        }
-                    }
-
-                    if root.picker-search-query == "" : Text {
-                        x: 30px;
-                        height: 100%;
-                        text: "Search videos… (/)";
-                        font-size: 12px;
-                        color: Theme.text-muted;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // Sort Mode Cycle Pill
-                Rectangle {
-                    width: sort-label.preferred-width + 20px;
-                    height: 32px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 8px;
-                    background: sort-touch.has-hover ? Theme.btn-circle-hover : #ffffff10;
-                    border-width: 1px;
-                    border-color: Theme.sidebar-border;
-                    animate background { duration: 120ms; easing: ease-out; }
-
-                    sort-label := Text {
-                        text: root.picker-sort-mode == PickerSortMode.Name ? "Sort: Name"
-                            : root.picker-sort-mode == PickerSortMode.Recent ? "Sort: Recent"
-                            : "Sort: Progress";
-                        font-size: 12px;
-                        font-weight: 500;
-                        color: Theme.text-secondary;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-
-                    sort-touch := TouchArea {
-                        mouse-cursor: MouseCursor.pointer;
-                        clicked => {
-                            if (root.picker-sort-mode == PickerSortMode.Name) {
-                                root.picker-sort-mode = PickerSortMode.Recent;
-                            } else if (root.picker-sort-mode == PickerSortMode.Recent) {
-                                root.picker-sort-mode = PickerSortMode.Progress;
-                            } else {
-                                root.picker-sort-mode = PickerSortMode.Name;
-                            }
-                            root.picker-sort-changed(root.picker-sort-mode);
+                        if (root.active-popover == ActivePopover.OpenMenu) {
+                            root.active-popover = ActivePopover.None;
+                        } else {
+                            root.active-popover = ActivePopover.OpenMenu;
                         }
                     }
                 }
             }
         }
 
-        // Right: App Menu & Frameless Window Controls
-        HorizontalLayout {
-            spacing: 6px;
+        // Centre: empty in the layout. The search pill is placed absolutely on the rail centre.
+        Rectangle { horizontal-stretch: 1; }
+
+        right-cluster := HorizontalLayout {
+            spacing: root.rail-mode ? 4px : 6px;
             alignment: end;
+
+            if root.view-mode == AppViewMode.Picker && !root.settings-open : RailPill {
+                y: (parent.height - self.height) / 2;
+                text: root.picker-sort-mode == PickerSortMode.Name ? "Sort: Name"
+                    : root.picker-sort-mode == PickerSortMode.Recent ? "Sort: Recent"
+                    : "Sort: Progress";
+                clicked => {
+                    if (root.picker-sort-mode == PickerSortMode.Name) {
+                        root.picker-sort-mode = PickerSortMode.Recent;
+                    } else if (root.picker-sort-mode == PickerSortMode.Recent) {
+                        root.picker-sort-mode = PickerSortMode.Progress;
+                    } else {
+                        root.picker-sort-mode = PickerSortMode.Name;
+                    }
+                    root.picker-sort-changed(root.picker-sort-mode);
+                }
+            }
 
             menu-btn := IconButton {
                 y: (parent.height - self.height) / 2;
+                width: root.ctl;
+                height: root.ctl;
+                border-radius: root.ctl / 2;
+                media: !root.rail-mode;
                 icon: @image-url("../assets/icons/menu.svg");
                 tooltip: "Application Menu";
                 active: root.active-popover == ActivePopover.AppMenu;
@@ -335,8 +332,15 @@ export component TopBar inherits Rectangle {
                 }
             }
 
+            // Spacing instead of a divider line between app and window controls (§7.1).
+            Rectangle { width: root.rail-mode ? 8px : 0px; }
+
             min-btn := IconButton {
                 y: (parent.height - self.height) / 2;
+                width: root.ctl;
+                height: root.ctl;
+                border-radius: root.ctl / 2;
+                media: !root.rail-mode;
                 icon: @image-url("../assets/icons/minus.svg");
                 tooltip: "Minimize";
                 clicked => {
@@ -347,6 +351,10 @@ export component TopBar inherits Rectangle {
 
             max-btn := IconButton {
                 y: (parent.height - self.height) / 2;
+                width: root.ctl;
+                height: root.ctl;
+                border-radius: root.ctl / 2;
+                media: !root.rail-mode;
                 icon: root.is-maximized
                     ? @image-url("../assets/icons/copy.svg")
                     : @image-url("../assets/icons/square.svg");
@@ -359,6 +367,10 @@ export component TopBar inherits Rectangle {
 
             close-btn := IconButton {
                 y: (parent.height - self.height) / 2;
+                width: root.ctl;
+                height: root.ctl;
+                border-radius: root.ctl / 2;
+                media: !root.rail-mode;
                 icon: @image-url("../assets/icons/x.svg");
                 tooltip: "Close";
                 clicked => {
@@ -366,6 +378,183 @@ export component TopBar inherits Rectangle {
                     root.close-clicked();
                 }
             }
+        }
+    }
+
+    // --- Picker search: command-style pill, centred on the rail (§7.1) ---
+    Rectangle {
+        visible: root.view-mode == AppViewMode.Picker && !root.settings-open;
+        x: (root.width - self.width) / 2;
+        y: root.bar-y + (root.bar-h - self.height) / 2;
+        width: root.search-w;
+        height: Theme.rail-control-height;
+        border-radius: self.height / 2;
+        background: search-input.has-focus ? Theme.glass-raised
+            : search-hover.has-hover ? Theme.field-bg-hover
+            : Theme.field-bg;
+        border-width: 1px;
+        border-color: search-input.has-focus || search-hover.has-hover ? Theme.hairline-strong : Theme.hairline;
+        animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+        search-hover := TouchArea {
+            mouse-cursor: MouseCursor.text;
+            clicked => { search-input.focus(); }
+        }
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 6px;
+            spacing: 8px;
+
+            Image {
+                source: @image-url("../assets/icons/search.svg");
+                width: 14px;
+                height: 14px;
+                y: (parent.height - self.height) / 2;
+                colorize: Theme.icon-muted;
+            }
+
+            FocusScope {
+                horizontal-stretch: 1;
+                focus-on-click: false;
+                key-pressed(event) => {
+                    return root.search-key-pressed({
+                        text: event.text,
+                        ctrl: event.modifiers.control,
+                        alt: event.modifiers.alt,
+                        shift: event.modifiers.shift,
+                        meta: event.modifiers.meta,
+                        repeat: event.repeat,
+                    }) ? accept : reject;
+                }
+
+                search-input := TextInput {
+                    width: 100%;
+                    height: 100%;
+                    text <=> root.picker-search-query;
+                    font-size: 12px;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                    accessible-label: "Search library";
+                    edited => {
+                        root.picker-search-changed(self.text);
+                    }
+                }
+            }
+
+            // Trailing shortcut keycap: follows the keymap (FocusSearch), not a literal.
+            if root.hints.focus-search != "" && root.picker-search-query == "" && !search-input.has-focus : KeyCap {
+                y: (parent.height - self.height) / 2;
+                label: root.hints.focus-search;
+                a11y: "Shortcut " + root.hints.focus-search;
+            }
+        }
+
+        if root.picker-search-query == "" : Text {
+            x: 34px;
+            height: 100%;
+            text: "Search library";
+            font-size: 12px;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+        }
+    }
+
+    // --- Settings search: same pill, bound to settings-search-query ---
+    Rectangle {
+        visible: root.settings-open;
+        x: (root.width - self.width) / 2;
+        y: root.bar-y + (root.bar-h - self.height) / 2;
+        width: root.search-w;
+        height: Theme.rail-control-height;
+        border-radius: self.height / 2;
+        background: settings-input.has-focus || root.settings-key-search-active ? Theme.glass-raised : Theme.field-bg;
+        border-width: 1px;
+        border-color: root.settings-key-search-active ? Theme.focus-ring
+            : settings-input.has-focus ? Theme.hairline-strong : Theme.hairline;
+        animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 6px;
+            spacing: 8px;
+
+            Image {
+                source: @image-url("../assets/icons/search.svg");
+                width: 14px;
+                height: 14px;
+                y: (parent.height - self.height) / 2;
+                colorize: Theme.icon-muted;
+            }
+
+            FocusScope {
+                horizontal-stretch: 1;
+                focus-on-click: false;
+                // Key search (§3.5.5): every key goes to the handler, none to the field.
+                capture-key-pressed(event) => {
+                    if (!root.settings-key-search-active) {
+                        return reject;
+                    }
+                    return root.settings-search-key-pressed({
+                        text: event.text,
+                        ctrl: event.modifiers.control,
+                        alt: event.modifiers.alt,
+                        shift: event.modifiers.shift,
+                        meta: event.modifiers.meta,
+                        repeat: event.repeat,
+                    }) ? accept : reject;
+                }
+                key-pressed(event) => {
+                    return root.settings-search-key-pressed({
+                        text: event.text,
+                        ctrl: event.modifiers.control,
+                        alt: event.modifiers.alt,
+                        shift: event.modifiers.shift,
+                        meta: event.modifiers.meta,
+                        repeat: event.repeat,
+                    }) ? accept : reject;
+                }
+
+                settings-input := TextInput {
+                    width: 100%;
+                    height: 100%;
+                    enabled: root.settings-open;
+                    text <=> root.settings-search-query;
+                    font-size: 12px;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                    accessible-label: "Search settings";
+                    edited => { root.settings-search-changed(self.text); }
+                }
+            }
+
+            // "Search by pressing a key": the next chord filters Keybinds to the
+            // action(s) bound to it, answering "what is Ctrl+W?" directly.
+            if root.settings-key-search-available : IconButton {
+                y: (parent.height - self.height) / 2;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                icon: @image-url("../assets/icons/keyboard.svg");
+                tooltip: "Search by pressing a key";
+                active: root.settings-key-search-active;
+                accent: root.settings-key-search-active;
+                clicked => {
+                    root.settings-key-search-active = !root.settings-key-search-active;
+                    if (root.settings-key-search-active) {
+                        settings-input.focus();
+                    }
+                }
+            }
+        }
+
+        if root.settings-search-query == "" : Text {
+            x: 34px;
+            height: 100%;
+            text: root.settings-key-search-active ? "Press a key…" : "Search settings";
+            font-size: 12px;
+            color: Theme.text-muted;
+            vertical-alignment: center;
         }
     }
 }

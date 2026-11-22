@@ -1,0 +1,470 @@
+import { Theme, SettingRow, SettingKind } from "../../theme.slint";
+import { SettingsPill } from "../settings-pill.slint";
+import { IconButton } from "../icon-button.slint";
+import { ToggleSwitch } from "toggle-switch.slint";
+import { SecondaryButton, ConfirmButton } from "buttons.slint";
+import { MenuSheet } from "../menu-sheet.slint";
+
+// Generic Settings row (docs/configuration-ui-spec.md §3.4). The control is chosen by the
+// row's SettingKind, which C++ derives from the reflected member type.
+
+component SettingSlider inherits Rectangle {
+    in property <float> value;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step: 1;
+    in property <string> readout;
+    in property <string> label;
+    callback changed(float);
+    out property <bool> focused: focus.has-focus;
+
+    property <bool> dragging: false;
+    property <float> drag-value: 0;
+    property <float> shown: root.dragging ? root.drag-value : root.value;
+    property <float> frac: root.maximum > root.minimum
+        ? clamp((root.shown - root.minimum) / (root.maximum - root.minimum), 0, 1) : 0;
+
+    function snapped(v: float) -> float {
+        if (root.step <= 0) {
+            return clamp(v, root.minimum, root.maximum);
+        }
+        return clamp(root.minimum + Math.round((v - root.minimum) / root.step) * root.step, root.minimum, root.maximum);
+    }
+    function set-from-x(x: length) {
+        root.drag-value = root.snapped(root.minimum + clamp(x / track.width, 0, 1) * (root.maximum - root.minimum));
+        if (root.drag-value != root.value) {
+            root.changed(root.drag-value);
+        }
+    }
+
+    width: 280px;
+    height: 28px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.readout;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-action-increment => { root.changed(root.snapped(root.value + root.step)); }
+    accessible-action-decrement => { root.changed(root.snapped(root.value - root.step)); }
+
+    track := Rectangle {
+        x: 6px;
+        width: parent.width - 6px - 72px;
+        height: parent.height;
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            height: 3px;
+            border-radius: 1.5px;
+            background: Theme.seek-track;
+        }
+        Rectangle {
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * root.frac;
+            height: 3px;
+            border-radius: 1.5px;
+            background: Theme.icon-accent;
+        }
+        Rectangle {
+            x: parent.width * root.frac - self.width / 2;
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            border-radius: 6px;
+            background: Theme.knob;
+            border-width: focus.has-focus ? 2px : 0px;
+            border-color: Theme.focus-ring;
+        }
+        TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    root.dragging = true;
+                    root.set-from-x(self.mouse-x);
+                } else if (event.kind == PointerEventKind.move && root.dragging) {
+                    root.set-from-x(self.mouse-x);
+                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    root.dragging = false;
+                }
+            }
+        }
+    }
+
+    Text {
+        x: parent.width - 64px;
+        width: 64px;
+        height: parent.height;
+        text: root.readout;
+        font-size: 12px;
+        color: Theme.text-secondary;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+
+    // Left / Right step the value when focused.
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) {
+                root.changed(root.snapped(root.value - root.step));
+                return accept;
+            }
+            if (event.text == Key.RightArrow) {
+                root.changed(root.snapped(root.value + root.step));
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+component Segmented inherits HorizontalLayout {
+    in property <[string]> choices;
+    in property <int> index;
+    callback changed(int);
+
+    spacing: 4px;
+    alignment: end;
+    for choice[i] in root.choices : Rectangle {
+        width: max(48px, measure.preferred-width + 20px);
+        height: 26px;
+        measure := Text {
+            text: choice;
+            font-size: 11px;
+            font-weight: 600;
+            opacity: 0;
+        }
+        SettingsPill {
+            width: 100%;
+            height: 100%;
+            text: choice;
+            selected: i == root.index;
+            clicked => { root.changed(i); }
+        }
+    }
+}
+
+component Dropdown inherits Rectangle {
+    in property <[string]> choices;
+    in property <int> index;
+    in property <string> label;
+    callback changed(int);
+
+    width: 180px;
+    height: 28px;
+    border-radius: 6px;
+    background: touch.has-hover ? Theme.field-bg-hover : Theme.field-bg;
+    border-width: 1px;
+    border-color: Theme.sidebar-border;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.index >= 0 && root.index < root.choices.length ? root.choices[root.index] : "";
+    accessible-action-default => { popup.show(); }
+
+    Text {
+        x: 10px;
+        width: parent.width - 36px;
+        height: parent.height;
+        text: root.index >= 0 && root.index < root.choices.length ? root.choices[root.index] : "";
+        font-size: 12px;
+        color: Theme.text-primary;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Image {
+        x: parent.width - 22px;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        source: @image-url("../../assets/icons/chevron-down.svg");
+        colorize: Theme.icon-muted;
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { popup.show(); }
+    }
+    // Covers the window so MenuSheet can play the pop-out before closing (glass spec §19.5).
+    popup := PopupWindow {
+        close-policy: no-auto-close;
+        x: -root.absolute-position.x;
+        y: -root.absolute-position.y;
+        width: Theme.window-width;
+        height: Theme.window-height;
+        sheet := MenuSheet {
+            trigger-x: root.absolute-position.x;
+            trigger-y: root.absolute-position.y;
+            trigger-width: root.width;
+            trigger-height: root.height;
+            card-width: root.width;
+            card-height: root.choices.length * 30px + 12px;
+            dismissed => { popup.close(); }
+            VerticalLayout {
+                padding: 6px;
+                for choice[i] in root.choices : Rectangle {
+                    height: 30px;
+                    border-radius: 6px;
+                    background: item.has-hover ? Theme.popover-item-hover
+                              : i == root.index ? Theme.popover-item-active : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 8px;
+                        Rectangle {
+                            width: 14px;
+                            if i == root.index : Image {
+                                y: (parent.height - self.height) / 2;
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("../../assets/icons/check.svg");
+                                colorize: Theme.icon-primary;
+                            }
+                        }
+                        Text {
+                            text: choice;
+                            font-size: 12px;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+                    }
+                    item := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            root.changed(i);
+                            sheet.dismiss();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component LanguageInput inherits Rectangle {
+    in property <string> value;
+    in property <string> error;
+    in property <string> label;
+    callback committed(string);
+    out property <bool> focused: input.has-focus;
+
+    width: 220px;
+    height: 30px;
+    border-radius: 6px;
+    background: Theme.field-bg;
+    border-width: 1px;
+    border-color: root.error != "" ? Theme.danger : input.has-focus ? Theme.icon-accent : Theme.sidebar-border;
+
+    // The model value wins whenever it changes (commit accepted, reset, reload).
+    changed value => { input.text = root.value; }
+
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.value;
+        font-size: 12px;
+        color: Theme.text-primary;
+        vertical-alignment: center;
+        accessible-label: root.label;
+        accepted => { root.committed(self.text); }
+        changed has-focus => {
+            if (!self.has-focus && self.text != root.value) {
+                root.committed(self.text);
+            }
+        }
+    }
+    if input.text == "" : Text {
+        x: 10px;
+        height: parent.height;
+        text: "e.g. jpn, eng";
+        font-size: 12px;
+        color: Theme.text-muted;
+        vertical-alignment: center;
+    }
+}
+
+export component SettingRowView inherits Rectangle {
+    in property <SettingRow> model;
+    in property <bool> show-category: false;  // search results: "Playback ›" link
+    in property <int> flash-serial: 0;        // changes when this row should flash
+    callback bool-changed(bool);
+    callback number-changed(float);
+    callback choice-changed(int);
+    callback text-committed(string);
+    callback reset();
+    callback action();
+    callback reveal();
+
+    // Keyboard focus on the row's control also reveals the reset button (§3.4). Controls live in
+    // `if` branches, so each reports its focus here.
+    property <bool> control-focused: false;
+
+    property <bool> flashing: false;
+    changed flash-serial => {
+        root.flashing = true;
+        flash-off.running = true;
+    }
+    flash-off := Timer {
+        interval: 60ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.flashing = false;
+        }
+    }
+
+    height: max(Theme.settings-row-height, layout.preferred-height);
+    border-radius: 8px;
+    background: root.flashing ? Theme.settings-flash : hover.has-hover ? Theme.settings-row-hover : transparent;
+    animate background {
+        duration: root.flashing ? 0ms : (hover.has-hover ? Theme.motion-fast : Theme.settings-flash-duration);
+        easing: ease-out;
+    }
+
+    hover := TouchArea {
+        layout := HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 6px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 10px;
+
+            // Modified dot
+            Rectangle {
+                width: 6px;
+                if root.model.modified : Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.icon-accent;
+                    accessible-role: none;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+
+                if root.show-category : Text {
+                    text: root.model.category-label + " ›";
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: Theme.icon-accent;
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.reveal(); }
+                    }
+                }
+                Text {
+                    text: root.model.label;
+                    font-size: 13px;
+                    font-weight: 500;
+                    color: Theme.text-primary;
+                    overflow: elide;
+                }
+                if root.model.help != "" : Text {
+                    text: root.model.help;
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    max-height: 30px;
+                }
+                if root.model.error != "" : Text {
+                    text: root.model.error;
+                    font-size: 11px;
+                    color: Theme.danger;
+                    wrap: word-wrap;
+                }
+            }
+
+            // Control
+            HorizontalLayout {
+                alignment: end;
+                if root.model.kind == SettingKind.Toggle : ToggleSwitch {
+                    y: (parent.height - self.height) / 2;
+                    checked: root.model.bool-value;
+                    label: root.model.label;
+                    toggled(v) => { root.bool-changed(v); }
+                    changed focused => { root.control-focused = self.focused; }
+                }
+                if root.model.kind == SettingKind.Segmented : Segmented {
+                    y: (parent.height - 26px) / 2;
+                    height: 26px;
+                    choices: root.model.choices;
+                    index: root.model.choice-index;
+                    changed(i) => { root.choice-changed(i); }
+                }
+                if root.model.kind == SettingKind.Dropdown : Dropdown {
+                    y: (parent.height - self.height) / 2;
+                    choices: root.model.choices;
+                    index: root.model.choice-index;
+                    label: root.model.label;
+                    changed(i) => { root.choice-changed(i); }
+                }
+                if root.model.kind == SettingKind.Slider : SettingSlider {
+                    y: (parent.height - self.height) / 2;
+                    value: root.model.number-value;
+                    minimum: root.model.min;
+                    maximum: root.model.max;
+                    step: root.model.step;
+                    readout: root.model.value-text;
+                    label: root.model.label;
+                    changed(v) => { root.number-changed(v); }
+                    changed focused => { root.control-focused = self.focused; }
+                }
+                if root.model.kind == SettingKind.LanguageList : LanguageInput {
+                    y: (parent.height - self.height) / 2;
+                    value: root.model.value-text;
+                    error: root.model.error;
+                    label: root.model.label;
+                    committed(t) => { root.text-committed(t); }
+                    changed focused => { root.control-focused = self.focused; }
+                }
+                if root.model.kind == SettingKind.Folder : HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        max-width: 260px;
+                        text: root.model.value-text;
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    SecondaryButton {
+                        y: (parent.height - self.height) / 2;
+                        text: "Change…";
+                        clicked => { root.action(); }
+                        changed focused => { root.control-focused = self.focused; }
+                    }
+                }
+                // Button rows: value-text is the button text, default-text the confirm text.
+                if root.model.kind == SettingKind.Button : ConfirmButton {
+                    text: root.model.value-text;
+                    confirm-text: root.model.default-text;
+                    danger: root.model.danger;
+                    confirmed => { root.action(); }
+                }
+            }
+
+            // Trailing reset slot, always reserved so controls never shift.
+            Rectangle {
+                width: 28px;
+                // Present whenever the value is modified (so it is in the accessibility tree),
+                // visible on row hover.
+                if root.model.modified && root.model.kind != SettingKind.Button : IconButton {
+                    y: (parent.height - self.height) / 2;
+                    opacity: hover.has-hover || root.control-focused ? 1 : 0;
+                    animate opacity { duration: Theme.motion-fast; }
+                    width: 28px;
+                    height: 28px;
+                    icon: @image-url("../../assets/icons/rotate-ccw.svg");
+                    tooltip: "Reset to default (" + root.model.default-text + ")";
+                    clicked => { root.reset(); }
+                }
+            }
+        }
+    }
+}

@@ -8,6 +8,8 @@ export component IconButton inherits Rectangle {
     in property <bool> active: false;
     in property <bool> accent: false;
     in property <bool> muted: false;
+    // Over video or thumbnails: always-dark media chrome tokens (glass spec §4.3).
+    in property <bool> media: false;
     in property <bool> accept-scroll: false;
     in property <string> tooltip: "";
     out property <bool> has-hover <=> touch.has-hover;
@@ -33,12 +35,12 @@ export component IconButton inherits Rectangle {
     }
 
     background: !root.enabled ? Theme.btn-circle-idle
-              : touch.pressed ? Theme.btn-circle-pressed
-              : touch.has-hover ? Theme.btn-circle-hover
-              : root.active ? Theme.btn-circle-active
+              : touch.pressed ? (root.media ? Theme.media-btn-pressed : Theme.btn-circle-pressed)
+              : touch.has-hover ? (root.media ? Theme.media-btn-hover : Theme.btn-circle-hover)
+              : root.active ? (root.media ? Theme.media-btn-active : Theme.btn-circle-active)
               : Theme.btn-circle-idle;
 
-    animate background { duration: 150ms; easing: ease-in-out; }
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
 
     Image {
         source: root.icon;
@@ -46,11 +48,11 @@ export component IconButton inherits Rectangle {
         height: 18px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        colorize: !root.enabled ? Theme.icon-disabled
-                : root.accent ? Theme.icon-accent
-                : root.muted ? Theme.icon-muted
-                : Theme.icon-primary;
-        animate colorize { duration: 150ms; easing: ease-in-out; }
+        colorize: !root.enabled ? (root.media ? Theme.media-icon-disabled : Theme.icon-disabled)
+                : root.accent && root.media ? Theme.media-accent
+                : root.muted ? (root.media ? Theme.media-icon-muted : Theme.icon-muted)
+                : (root.media ? Theme.media-icon : Theme.icon-primary);
+        animate colorize { duration: Theme.motion-fast; easing: ease-out; }
     }
 
     touch := TouchArea {

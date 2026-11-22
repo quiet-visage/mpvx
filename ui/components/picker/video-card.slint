@@ -1,47 +1,103 @@
 import { Theme, VideoEntry } from "../../theme.slint";
+import { GlassSurface, GlassLevel } from "../glass-surface.slint";
 
+// Concentric framed media card (§10.1): a glass card (radius 14, pad 6) holding the thumbnail
+// (radius 8 = 14 − 6) with the runtime chip, then two lines: the clean title and a muted
+// subline "S01E03 · 1080p · HEVC". Static metadata is never boxed (it must not look clickable). Hover or keyboard focus
+// lifts it (§10.6): translate −2px, brighter backing, strong hairline and specular, one shadow.
 export component VideoCard inherits Rectangle {
     in property <VideoEntry> entry;
     in property <length> card-width: 224px;
+    in property <bool> focused: false;       // keyboard focus (§11.2)
 
     callback clicked(string /* path */, bool /* resume */);
     callback request-thumbnail(string /* id */, string /* path */);
     callback context-menu-requested(VideoEntry, length /* x */, length /* y */);
+    // Ambient source (§6.3) and focus scroll (§11.2).
+    callback hover-changed(VideoEntry, bool);
+    callback focus-scroll-request(length /* abs x */, length /* abs y */, length /* w */, length /* h */);
 
-    property <length> thumb-height: root.card-width * 9 / 16;
-    property <bool> hovered: card-touch.has-hover || menu-touch.has-hover;
+    out property <bool> hovered: card-touch.has-hover || menu-touch.has-hover;
+    property <bool> raised: root.hovered || root.focused;
+    property <length> thumb-w: root.card-width - 2 * Theme.card-pad;
+    property <length> thumb-h: root.thumb-w * 9 / 16;
+    property <bool> resumable: root.entry.progress >= 0.05 && root.entry.progress < 0.95 && !root.entry.watched;
+    property <string> subline: Theme.dot-join(Theme.dot-join(root.entry.episode-code, root.entry.res-label), root.entry.codec-label);
 
     width: root.card-width;
-    height: root.thumb-height + 54px;
+    height: Theme.card-height(root.card-width);
 
     accessible-role: button;
-    accessible-label: root.entry.title;
+    accessible-label: root.entry.episode-line == "" ? root.entry.title : root.entry.title + ", " + root.entry.episode-line;
+    accessible-description: Theme.dot-join(root.subline, root.entry.duration-text) + ". " + root.entry.subtitle
+        + ". File: " + root.entry.raw-name;
+    accessible-action-default => { root.clicked(root.entry.path, root.resumable); }
 
     init => {
         if (!root.entry.has-thumbnail && root.entry.path != "") {
             root.request-thumbnail(root.entry.id, root.entry.path);
         }
     }
+    changed hovered => { root.hover-changed(root.entry, root.hovered); }
+    // The thumbnail (and its ambient color) may arrive while hovered (§14 E10).
+    changed entry => {
+        if (root.hovered) { root.hover-changed(root.entry, true); }
+    }
+    changed focused => {
+        if (root.focused) {
+            root.focus-scroll-request(root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+        }
+    }
 
-    VerticalLayout {
-        x: 0px;
-        y: 0px;
-        width: 100%;
-        height: 100%;
-        spacing: 8px;
+    // Keyboard focus ring: outside the hairline, the one accent on a card (§11.2).
+    if root.focused : Rectangle {
+        x: -3px;
+        y: -3px + surface.y;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: Theme.card-radius-outer + 3px;
+        border-width: 2px;
+        border-color: Theme.focus-ring;
+    }
 
-        // 16:9 Clipped Thumbnail Frame
-        thumb-frame := Rectangle {
-            width: root.card-width;
-            height: root.thumb-height;
-            border-radius: Theme.card-radius;
+    surface := GlassSurface {
+        y: root.raised ? -2px : 0px;
+        width: parent.width;
+        height: parent.height;
+        level: GlassLevel.Card;
+        raised: root.raised;
+        radius: Theme.card-radius-outer;
+        // One lifted shadow at a time; constant radius, only the color animates (§10.6).
+        drop-shadow-blur: root.raised ? 18px : 0px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: root.raised ? Theme.lift-shadow : transparent;
+        animate y { duration: Theme.motion-base; easing: ease-out; }
+        animate drop-shadow-color { duration: Theme.motion-base; easing: ease-out; }
+
+        // Main click & right-click area, beneath the visuals and the ⋯ button.
+        card-touch := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { root.clicked(root.entry.path, root.resumable); }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    root.context-menu-requested(
+                        root.entry,
+                        root.absolute-position.x + self.mouse-x,
+                        root.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+
+        // 16:9 thumbnail, concentric inner radius.
+        Rectangle {
+            x: Theme.card-pad;
+            y: Theme.card-pad;
+            width: root.thumb-w;
+            height: root.thumb-h;
+            border-radius: Theme.card-radius-inner;
             background: Theme.card-bg;
-            border-width: 1px;
-            border-color: root.hovered ? Theme.card-border-hover : Theme.card-border;
             clip: true;
-            animate border-color { duration: 160ms; easing: ease-out; }
 
-            // Placeholder film icon before thumbnail loads
             if !root.entry.has-thumbnail : Image {
                 source: @image-url("../../assets/icons/film.svg");
                 width: 28px;
@@ -51,78 +107,102 @@ export component VideoCard inherits Rectangle {
                 colorize: Theme.icon-disabled;
             }
 
-            // Cached Thumbnail with subtle 1.0 -> 1.035 hover scale
             if root.entry.has-thumbnail : Image {
-                property <float> scale-factor: root.hovered ? 1.035 : 1.0;
-                animate scale-factor { duration: 160ms; easing: ease-out; }
-                width: parent.width * scale-factor;
-                height: parent.height * scale-factor;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
+                width: 100%;
+                height: 100%;
                 source: root.entry.thumbnail;
                 image-fit: cover;
             }
 
-            // Hover dark vignette + centered Play button
-            Rectangle {
-                background: #00000040;
-                opacity: root.hovered ? 1.0 : 0.0;
-                animate opacity { duration: 160ms; easing: ease-out; }
+            // Frosted play disc (no full-frame darkening: the art keeps its saturation).
+            GlassSurface {
+                width: 36px;
+                height: 36px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                radius: 18px;
+                media: true;
+                opacity: root.raised ? 1.0 : 0.0;
+                animate opacity { duration: Theme.motion-base; easing: ease-out; }
 
-                Rectangle {
-                    width: 44px;
-                    height: 44px;
-                    x: (parent.width - self.width) / 2;
+                Image {
+                    source: @image-url("../../assets/icons/play.svg");
+                    width: 15px;
+                    height: 15px;
+                    x: (parent.width - self.width) / 2 + 1px;
                     y: (parent.height - self.height) / 2;
-                    border-radius: 22px;
-                    background: #00000099;
-                    border-width: 1px;
-                    border-color: #ffffff40;
-
-                    Image {
-                        source: @image-url("../../assets/icons/play.svg");
-                        width: 18px;
-                        height: 18px;
-                        x: (parent.width - self.width) / 2 + 1px;
-                        y: (parent.height - self.height) / 2;
-                        colorize: Theme.icon-primary;
-                    }
+                    colorize: Theme.media-icon;
                 }
             }
 
-            // Top-Right Watched Checkmark Pill (progress >= 0.95 or watched)
-            if root.entry.watched || root.entry.progress >= 0.95 : Rectangle {
-                x: parent.width - self.width - 8px;
-                y: 8px;
+            // Watched check: white glyph on a media chip.
+            if root.entry.watched || root.entry.progress >= 0.95 : GlassSurface {
+                x: parent.width - self.width - 6px;
+                y: 6px;
                 width: 22px;
                 height: 22px;
-                border-radius: 11px;
-                background: Theme.pill-bg;
-                border-width: 1px;
-                border-color: #ffffff24;
+                radius: 11px;
+                media: true;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Watched";
 
                 Image {
                     source: @image-url("../../assets/icons/check.svg");
-                    width: 13px;
-                    height: 13px;
+                    width: 12px;
+                    height: 12px;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
-                    colorize: Theme.icon-accent;
+                    colorize: Theme.media-icon;
                 }
             }
 
-            // Top-Left Hover Context Action (...) Button
-            Rectangle {
-                x: 8px;
-                y: 8px;
+            // Runtime chip, bottom-right, where the eye scans for it.
+            if root.entry.duration-text != "" && root.entry.duration-text != "--:--" : Rectangle {
+                x: parent.width - self.width - 6px;
+                y: parent.height - self.height - (root.entry.progress > 0.0 ? 9px : 6px);
+                width: dur-label.preferred-width + 12px;
+                height: 20px;
+                border-radius: 6px;
+                background: Theme.media-chip;
+                dur-label := Text {
+                    text: root.entry.duration-text;
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: Theme.media-text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Watch progress (white, like the seek bar).
+            if root.entry.progress > 0.0 : Rectangle {
+                x: 0px;
+                y: parent.height - self.height;
+                width: parent.width;
+                height: root.raised ? 4px : 3px;
+                background: Theme.media-track;
+                animate height { duration: Theme.motion-fast; easing: ease-out; }
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * clamp(root.entry.progress, 0.0, 1.0);
+                    height: 100%;
+                    background: Theme.media-fill;
+                }
+            }
+
+            // Top-left ⋯ context action (hover / focus)
+            GlassSurface {
+                x: 6px;
+                y: 6px;
                 width: 26px;
                 height: 26px;
-                border-radius: 13px;
-                background: menu-touch.has-hover ? #000000cc : Theme.pill-bg;
-                border-width: 1px;
-                border-color: #ffffff24;
-                opacity: root.hovered ? 1.0 : 0.0;
-                animate opacity { duration: 140ms; easing: ease-out; }
+                radius: 13px;
+                media: true;
+                raised: menu-touch.has-hover;
+                opacity: root.raised ? 1.0 : 0.0;
+                animate opacity { duration: Theme.motion-fast; easing: ease-out; }
 
                 Image {
                     source: @image-url("../../assets/icons/more-horizontal.svg");
@@ -130,88 +210,40 @@ export component VideoCard inherits Rectangle {
                     height: 14px;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
-                    colorize: Theme.icon-primary;
+                    colorize: Theme.media-icon;
                 }
 
                 menu-touch := TouchArea {
+                    enabled: root.raised;
                     mouse-cursor: MouseCursor.pointer;
                     clicked => {
                         root.context-menu-requested(root.entry, root.absolute-position.x + 8px, root.absolute-position.y + 38px);
                     }
                 }
             }
-
-            // Bottom-Right Duration Pill
-            if root.entry.duration-text != "" && root.entry.duration-text != "--:--" : Rectangle {
-                x: parent.width - self.width - 8px;
-                y: parent.height - self.height - (root.entry.progress > 0.0 ? 10px : 8px);
-                width: dur-label.preferred-width + 12px;
-                height: 20px;
-                border-radius: 4px;
-                background: Theme.pill-bg;
-
-                dur-label := Text {
-                    text: root.entry.duration-text;
-                    font-size: 11px;
-                    font-weight: 500;
-                    color: Theme.text-primary;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            // YouTube-Style Bottom Watch Progress Bar
-            if root.entry.progress > 0.0 : Rectangle {
-                x: 0px;
-                y: parent.height - self.height;
-                width: parent.width;
-                height: root.hovered ? 4px : 3px;
-                background: Theme.progress-track;
-                animate height { duration: 140ms; easing: ease-out; }
-
-                Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width * clamp(root.entry.progress, 0.0, 1.0);
-                    height: 100%;
-                    background: Theme.progress-fill;
-                }
-            }
-
-            // Main Card Click & Right-Click Area
-            card-touch := TouchArea {
-                mouse-cursor: MouseCursor.pointer;
-                clicked => {
-                    root.clicked(root.entry.path, root.entry.progress >= 0.05 && root.entry.progress < 0.95 && !root.entry.watched);
-                }
-                pointer-event(event) => {
-                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                        root.context-menu-requested(
-                            root.entry,
-                            root.absolute-position.x + self.mouse-x,
-                            root.absolute-position.y + self.mouse-y);
-                    }
-                }
-            }
         }
 
-        // Metadata Block
+        // Two crisp lines: title (primary), technical subline (muted, unboxed).
         VerticalLayout {
+            x: Theme.card-pad + 4px;
+            y: Theme.card-pad + root.thumb-h + 8px;
+            width: root.thumb-w - 8px;
+            height: Theme.card-meta-height - 8px - Theme.card-pad;
             spacing: 2px;
+            alignment: start;
 
             Text {
                 text: root.entry.title;
                 font-size: 13px;
-                font-weight: 500;
+                font-weight: 600;
                 color: Theme.text-primary;
                 overflow: elide;
-                wrap: word-wrap;
-                height: 32px;
             }
 
             Text {
-                text: root.entry.subtitle;
+                text: root.subline != "" ? root.subline : root.entry.subtitle;
                 font-size: 11px;
+                font-weight: 500;
                 color: Theme.text-muted;
                 overflow: elide;
             }

@@ -1,0 +1,188 @@
+import { Theme, VideoEntry } from "../../theme.slint";
+import { GlassSurface, GlassLevel } from "../glass-surface.slint";
+
+// Pill button on the stage, in theme polarity (it sits on the canvas-colored scrim).
+component HeroButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> focused: false;
+    callback clicked();
+
+    width: row.preferred-width + 36px;
+    height: 40px;
+    transform-scale: touch.pressed ? 0.97 : 1.0;
+    animate transform-scale { duration: touch.pressed ? Theme.motion-press : Theme.motion-base; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    if root.focused : Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: self.height / 2;
+        border-width: 2px;
+        border-color: Theme.focus-ring;
+    }
+
+    if root.primary : GlassSurface {
+        width: 100%;
+        height: 100%;
+        radius: 20px;
+        level: GlassLevel.Chrome;
+        raised: touch.has-hover || root.focused;
+    }
+    if !root.primary : Rectangle {
+        border-radius: 20px;
+        background: touch.has-hover ? Theme.glass-hover : transparent;
+        border-width: 1px;
+        border-color: touch.has-hover ? Theme.hairline-strong : Theme.hairline;
+        animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+    }
+
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        if root.primary : Image {
+            source: @image-url("../../assets/icons/play.svg");
+            width: 15px;
+            height: 15px;
+            y: (parent.height - self.height) / 2;
+            colorize: Theme.icon-primary;
+        }
+        Text {
+            text: root.text;
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Full-bleed "Up Next" stage (docs/glass-visual-language-ui-spec.md §9). No frame: the still
+// meets the window's top and right edges (passing under the frosted rail) and its left and
+// bottom edges are feathered into alpha, so it dissolves into the spatial bleed and the canvas.
+// `contain` + top-right alignment keeps the feathered edges where the image ends at any window
+// aspect. A canvas-colored scrim under the type keeps it crisp in both polarities.
+export component HeroStage inherits Rectangle {
+    in property <VideoEntry> entry;
+    in property <image> still;
+    in property <bool> has-still: false;
+    in property <length> text-x: 32px;
+    in property <length> text-bottom: 24px;
+    in property <bool> focused: false;          // keyboard focus is on the Resume pill
+
+    callback play(string /* path */, bool /* resume */);
+    callback hover-changed(VideoEntry, bool);
+    callback focus-scroll-request(length, length, length, length);
+
+    property <bool> resumable: root.entry.progress >= 0.05 && root.entry.progress < 0.95 && !root.entry.watched;
+    // One metadata line: episode, resolution, codec, runtime.
+    property <string> meta: Theme.dot-join(Theme.dot-join(Theme.dot-join(root.entry.episode-line, root.entry.res-label),
+        root.entry.codec-label), root.entry.duration-text != "--:--" ? root.entry.duration-text : "");
+
+    accessible-role: groupbox;
+    accessible-label: (root.resumable ? "Continue watching " : "Up next ") + root.entry.title;
+
+    changed focused => {
+        if (root.focused) {
+            root.focus-scroll-request(root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+        }
+    }
+
+    hover := TouchArea {
+        changed has-hover => { root.hover-changed(root.entry, self.has-hover); }
+    }
+
+    if root.has-still : Image {
+        width: 100%;
+        height: 100%;
+        source: root.still;
+        image-fit: contain;
+        horizontal-alignment: right;
+        vertical-alignment: top;
+    }
+
+    // Canvas-colored scrim under the type: a soft radial pool centred on the text block, so it
+    // never ends in a hard band at the stage's bottom edge (the bleed continues below).
+    Rectangle {
+        width: 1200px;
+        height: 1200px;
+        x: root.text-x + 200px - self.width / 2;
+        y: root.height - root.text-bottom - 110px - self.height / 2;
+        background: @radial-gradient(circle, Theme.canvas-bg.transparentize(0.1) 0%, Theme.canvas-bg.transparentize(0.4) 18%,
+            Theme.canvas-bg.transparentize(1.0) 42%);
+    }
+
+    // Editorial overlay, bottom-left.
+    VerticalLayout {
+        x: root.text-x;
+        y: root.height - self.height - root.text-bottom;
+        width: min(root.width * 0.55, 560px);
+        height: self.preferred-height;
+        spacing: 6px;
+
+        Text {
+            text: root.resumable ? "CONTINUE WATCHING" : "UP NEXT";
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 1px;
+            color: Theme.text-secondary;
+        }
+
+        Text {
+            text: root.entry.title;
+            font-size: root.width > 900px ? 32px : 26px;
+            font-weight: 650;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+            overflow: elide;
+            max-height: 2 * (root.width > 900px ? 40px : 33px);
+        }
+
+        if root.meta != "" : Text {
+            text: root.meta;
+            font-size: 13px;
+            font-weight: 500;
+            color: Theme.text-muted;
+            overflow: elide;
+        }
+
+        if root.entry.progress > 0.0 && root.entry.progress < 0.95 : Rectangle {
+            height: 2px;
+            width: 220px;
+            background: Theme.hairline-strong;
+            border-radius: 1px;
+            Rectangle {
+                x: 0px;
+                width: parent.width * clamp(root.entry.progress, 0.0, 1.0);
+                background: Theme.text-primary;
+                border-radius: 1px;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            padding-top: 8px;
+
+            HeroButton {
+                primary: true;
+                focused: root.focused;
+                text: root.resumable ? "Resume · " + root.entry.subtitle : "Play";
+                clicked => { root.play(root.entry.path, root.resumable); }
+            }
+            if root.entry.progress > 0.0 : HeroButton {
+                text: "Play from start";
+                clicked => { root.play(root.entry.path, false); }
+            }
+        }
+    }
+}

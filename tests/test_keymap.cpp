@@ -127,10 +127,16 @@ TEST_CASE("Defaults match legacy key-scope", "[keymap]") {
     CHECK(in("Ctrl+,", kSettings) == Action::OpenSettings);
     CHECK_FALSE(in("Space", kSettings));
     CHECK_FALSE(in("Ctrl+B", kSettings));
+    // Library keyboard focus (glass spec §11.1): arrows move focus in the Picker, seek in the Player.
+    CHECK(in("Left", kPicker) == Action::FocusLeft);
+    CHECK(in("Down", kPicker) == Action::FocusDown);
+    CHECK(in("Enter", kPicker) == Action::ActivateFocused);
+    CHECK(in("Home", kPicker) == Action::FocusUpNext);
+    CHECK(in("Left", kPlayer) == Action::SeekBackward);
 }
 
 TEST_CASE("Action table is generated from the annotations", "[keymap][reflect]") {
-    STATIC_REQUIRE(mpvx::kActionCount == 34);
+    STATIC_REQUIRE(mpvx::kActionCount == 41);  // +7 library focus actions (glass spec §11.1)
     const auto& m = mpvx::action_meta(Action::CycleAudioTrack);
     REQUIRE(std::string_view(m.key) == "cycle_audio_track");
     REQUIRE(std::string_view(m.label) == "Cycle audio track");
@@ -287,8 +293,14 @@ TEST_CASE("Player keys execute the same callbacks as before", "[keymap][ui]") {
     press(LeftArrow);
     press(RightArrow);
     REQUIRE(seeks == std::vector<float>{-10.0f, 10.0f});
+    // Volume keys clamp at playback.volume_max (ui.volume-max), not a fixed 100.
+    ui->set_volume_max(100.0f);
     press(UpArrow);
-    REQUIRE(volumes == std::vector<float>{100.0f});  // keys clamp at 100 as before
+    REQUIRE(volumes == std::vector<float>{100.0f});
+    ui->set_volume_max(150.0f);
+    ui->set_volume(148.0f);
+    press(UpArrow);
+    REQUIRE(volumes == std::vector<float>{100.0f, 150.0f});
 
     ui->set_active_popover(ActivePopover::AppMenu);
     press(Escape);

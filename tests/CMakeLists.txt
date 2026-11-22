@@ -83,3 +83,10 @@ add_test(NAME compile_fail_bind_typo
             -I${CMAKE_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/bind_typo.cpp)
 set_tests_properties(compile_fail_bind_typo PROPERTIES
     PASS_REGULAR_EXPRESSION "unknown modifier")
+
+# UI lint (docs/glass-visual-language-ui-spec.md §17, §19.3): theme tokens only, no
+# inner-shadow + border on one element, and icons use the neutral icon ramp.
+find_program(MPVX_PYTHON3 python3)
+if(MPVX_PYTHON3)
+    add_test(NAME lint_ui COMMAND ${MPVX_PYTHON3} ${CMAKE_SOURCE_DIR}/scripts/lint-ui.py ${CMAKE_SOURCE_DIR})
+endif()

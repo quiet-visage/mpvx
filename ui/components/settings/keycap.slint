@@ -1,0 +1,271 @@
+import { Theme, KeyCapView, ChordView, CaptureView, CaptureState } from "../../theme.slint";
+
+// Keycap components (docs/configuration-ui-spec.md §4). A chord is drawn as one keycap per
+// key with no "+" glyphs; an unbound action shows the dashed SET chip, never "null"/"None".
+
+// One key. No drop-shadow: a blurred shadow on ~60 keycaps would be re-blurred on every
+// repaint of the list; a 1px bottom shade gives the depth instead (§4.2).
+export component KeyCap inherits Rectangle {
+    in property <string> label;
+    in property <string> a11y;
+    in property <bool> wide: false;
+
+    property <length> min-cap-width: root.wide ? 52px : Theme.keycap-min-width;  // Space is wide
+    height: Theme.keycap-height;
+    width: max(root.min-cap-width, txt.preferred-width + 2 * Theme.keycap-pad-x);
+    border-radius: Theme.keycap-radius;
+    background: Theme.keycap-bg;
+    border-width: 1px;
+    border-color: Theme.keycap-border;
+    accessible-role: text;
+    accessible-label: root.a11y;
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        x: Theme.keycap-radius;
+        width: parent.width - 2 * Theme.keycap-radius;
+        background: Theme.keycap-shade;
+    }
+
+    txt := Text {
+        text: root.label;
+        font-size: Theme.keycap-font-size;
+        font-weight: 600;
+        color: Theme.text-primary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// Display-only chord (App Menu shortcut list).
+export component ChordCaps inherits HorizontalLayout {
+    in property <ChordView> chord;
+    spacing: Theme.keycap-gap;
+    alignment: end;
+    for cap in root.chord.caps : KeyCap {
+        y: 0px;
+        label: cap.label;
+        a11y: cap.a11y;
+        wide: cap.wide;
+    }
+}
+
+// Interactive chord on the Keybinds page (§3.5.1, §4.3): click / Enter / Space starts capture
+// for this slot; hover or keyboard focus shows a remove badge (an overlay, so layout never
+// changes); Delete or a click on the badge removes the chord.
+export component KeyChord inherits Rectangle {
+    in property <ChordView> chord;
+    in property <bool> removable: true;
+    callback activated();
+    callback removed();
+    out property <bool> hovered: touch.has-hover || badge-touch.has-hover;
+    out property <bool> focused: focus.has-focus;
+
+    property <bool> show-badge: root.removable && (touch.has-hover || badge-touch.has-hover || focus.has-focus);
+
+    width: caps.preferred-width;
+    height: Theme.keycap-height;
+    accessible-role: button;
+    accessible-label: root.chord.a11y;
+    accessible-description: "Change shortcut";
+    accessible-action-default => { root.activated(); }
+
+    caps := ChordCaps {
+        width: 100%;
+        height: 100%;
+        chord: root.chord;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.activated(); }
+    }
+
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == "\n" || event.text == " ") {
+                root.activated();
+                return accept;
+            }
+            if (event.text == Key.Delete && root.removable) {
+                root.removed();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if focus.has-focus : Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: Theme.keycap-radius + 3px;
+        border-width: 2px;
+        border-color: Theme.focus-ring;
+    }
+
+    // Remove badge: always present (so hovering it keeps it visible), shown via opacity.
+    badge := Rectangle {
+        x: parent.width - self.width / 2 - 2px;
+        y: -self.height / 2 + 1px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: badge-touch.has-hover ? Theme.danger : Theme.keycap-badge-bg;
+        border-width: 1px;
+        border-color: Theme.keycap-border;
+        opacity: root.show-badge ? 1 : 0;
+        animate opacity { duration: Theme.motion-fast; easing: ease-out; }
+        accessible-role: button;
+        accessible-label: "Remove shortcut " + root.chord.a11y;
+        accessible-enabled: root.removable;
+        accessible-action-default => {
+            if (root.removable) {
+                root.removed();
+            }
+        }
+
+        Image {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 9px;
+            height: 9px;
+            source: @image-url("../../assets/icons/x.svg");
+            colorize: Theme.icon-primary;
+            accessible-role: none;
+        }
+
+        badge-touch := TouchArea {
+            enabled: root.removable;
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { root.removed(); }
+        }
+    }
+}
+
+// The dashed SET chip (§4.4): a fixed-size SVG outline, tinted with colorize, so hover never
+// re-tessellates anything. Reserved for "this action has no shortcut".
+export component UnsetKeyChip inherits Rectangle {
+    in property <string> action-label;
+    callback activated();
+    out property <bool> hovered: touch.has-hover;
+
+    property <bool> lit: touch.has-hover || touch.pressed || focus.has-focus;
+
+    width: 44px;
+    height: 22px;
+    border-radius: Theme.keycap-radius;
+    background: touch.pressed ? Theme.popover-item-active : root.lit ? Theme.keycap-unset-hover-bg : transparent;
+    animate background { duration: Theme.motion-base; easing: ease-in-out; }
+    accessible-role: button;
+    accessible-label: "Set shortcut for " + root.action-label;
+    accessible-action-default => { root.activated(); }
+
+    Image {
+        width: 44px;
+        height: 22px;
+        source: @image-url("../../assets/icons/keycap-unset.svg");
+        colorize: root.lit ? Theme.icon-primary : Theme.keycap-unset-stroke;
+        animate colorize { duration: Theme.motion-base; easing: ease-in-out; }
+        accessible-role: none;
+    }
+
+    Text {
+        text: "SET";
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.6px;
+        color: root.lit ? Theme.text-primary : Theme.text-muted;
+        animate color { duration: Theme.motion-base; easing: ease-in-out; }
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.activated(); }
+    }
+
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == "\n" || event.text == " ") {
+                root.activated();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if focus.has-focus : Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: Theme.keycap-radius + 3px;
+        border-width: 2px;
+        border-color: Theme.focus-ring;
+    }
+}
+
+// Listening state (§4.5): replaces the chord or SET chip in place and grows to fit.
+export component CaptureChip inherits Rectangle {
+    in property <CaptureView> capture;
+    in property <string> action-label;
+
+    property <bool> conflict: root.capture.state == CaptureState.Conflict;
+    property <bool> has-preview: root.capture.preview.caps.length > 0;
+
+    width: content.preferred-width;
+    height: Theme.keycap-height + 6px;
+    animate width { duration: Theme.motion-fast; easing: ease-out; }
+    border-radius: Theme.keycap-radius + 2px;
+    border-width: 1px;
+    border-color: root.conflict ? Theme.danger : Theme.icon-accent;
+    background: Theme.keycap-capture-bg;
+    accessible-role: text;
+    accessible-label: root.conflict ? "Conflict: " + root.capture.message
+        : "Press a key for " + root.action-label + ", Escape to cancel";
+
+    content := HorizontalLayout {
+        padding-left: root.has-preview ? 3px : 10px;
+        padding-right: root.has-preview ? 3px : 10px;
+        padding-top: 3px;
+        padding-bottom: 3px;
+        spacing: Theme.keycap-gap;
+        alignment: center;
+
+        if !root.has-preview : Text {
+            property <float> pulse: 1.0;
+            init => { self.pulse = 0.55; }
+            text: "Press a key…";
+            font-size: 11px;
+            font-weight: 600;
+            color: Theme.icon-accent;
+            vertical-alignment: center;
+            opacity: self.pulse;
+            animate opacity { duration: 900ms; easing: ease-in-out; iteration-count: -1; direction: alternate; }
+            accessible-role: none;
+        }
+
+        for cap in root.capture.preview.caps : KeyCap {
+            label: cap.label;
+            a11y: cap.a11y;
+            wide: cap.wide;
+        }
+        // Modifiers held, key still to come.
+        if root.has-preview && !root.conflict : Text {
+            text: "…";
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.icon-accent;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}

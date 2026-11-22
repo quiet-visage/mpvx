@@ -1,0 +1,58 @@
+import { Theme } from "../../theme.slint";
+
+// 36×20 track, 16px knob that slides over 150ms (docs/configuration-ui-spec.md §3.4).
+export component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    in property <string> label: "";
+    callback toggled(bool);
+    out property <bool> focused: focus.has-focus;
+
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.checked ? Theme.toggle-track-on : Theme.toggle-track-off;
+    animate background { duration: Theme.motion-base; easing: ease-out; }
+
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(!root.checked); }
+
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 2px : 2px;
+        y: 2px;
+        width: press.pressed ? 20px : 16px;   // the knob squashes toward its travel while held
+        animate width { duration: Theme.motion-press; easing: ease-out; }
+        height: 16px;
+        border-radius: 8px;
+        background: Theme.knob;
+        animate x { duration: Theme.motion-base; easing: ease-out; }
+    }
+
+    press := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.toggled(!root.checked);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if focus.has-focus : Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: parent.border-radius + 3px;
+        border-width: 2px;
+        border-color: Theme.focus-ring;
+    }
+}

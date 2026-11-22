@@ -1,0 +1,91 @@
+import { Theme } from "../theme.slint";
+import { PopoverSurface, PopoverOrigin } from "popover-surface.slint";
+
+// Content of a PopupWindow menu that animates out as well as in (glass spec §19.5).
+//
+// Slint destroys a PopupWindow the instant it auto-closes, so no exit could play. Instead the
+// PopupWindow uses `close-policy: no-auto-close` and covers the whole window, and this sheet
+// does the closing itself: a click outside the card, the wheel, or Esc starts the card's
+// pop-out, and `dismissed` fires once it has played. The owner then calls `popup.close()`:
+//
+//     popup := PopupWindow {
+//         close-policy: no-auto-close;
+//         x: -root.absolute-position.x;
+//         y: -root.absolute-position.y;
+//         width: Theme.window-width;
+//         height: Theme.window-height;
+//         sheet := MenuSheet {
+//             trigger-x: root.absolute-position.x; ...
+//             dismissed => { popup.close(); }
+//             ... menu rows; a row calls `sheet.dismiss()` after acting ...
+//         }
+//     }
+//
+// The card opens below the trigger, or above it when there is no room below, and unfolds from
+// the trigger-facing edge. Rows go in as children (laid out inside the card).
+export component MenuSheet inherits Rectangle {
+    // Trigger rectangle, in window coordinates.
+    in property <length> trigger-x;
+    in property <length> trigger-y;
+    in property <length> trigger-width;
+    in property <length> trigger-height;
+    in property <length> card-width: 200px;
+    in property <length> card-height: 100px;
+    callback dismissed();   // the pop-out has finished: close the PopupWindow now
+
+    property <bool> open: true;
+    property <length> gap: 4px;
+    property <length> margin: 8px;
+    property <bool> below: root.trigger-y + root.trigger-height + root.gap + root.card-height <= root.height - root.margin
+        || root.trigger-y - root.gap - root.card-height < root.margin;
+
+    public function dismiss() {
+        if (root.open) {
+            root.open = false;
+            exit.running = true;
+        }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismiss();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    init => { keys.focus(); }
+
+    // Outside the card: dismiss, and swallow the event so it never reaches the window below.
+    TouchArea {
+        clicked => { root.dismiss(); }
+        scroll-event(event) => {
+            root.dismiss();
+            return accept;
+        }
+    }
+
+    card := PopoverSurface {
+        open: root.open;
+        origin: root.below ? PopoverOrigin.Top : PopoverOrigin.Bottom;
+        anchor-x: clamp(root.trigger-x + root.trigger-width / 2 - self.x, 0px, self.width);
+        x: clamp(root.trigger-x, root.margin, root.width - self.width - root.margin);
+        y: (root.below ? root.trigger-y + root.trigger-height + root.gap : root.trigger-y - root.gap - self.height) + self.drift;
+        width: root.card-width;
+        height: root.card-height;
+
+        TouchArea {}   // clicks on the card's padding are not "outside"
+
+        @children
+    }
+
+    exit := Timer {
+        interval: Theme.motion-fast + 40ms;   // PopoverSurface exit + slack
+        running: false;
+        triggered => {
+            self.running = false;
+            root.dismissed();
+        }
+    }
+}

@@ -16,7 +16,19 @@ import {
     VideoGridRow,
     KeyInput,
     KeyContext,
+    SettingsCategory,
+    SettingKind,
+    SettingRow,
+    CategoryCard,
+    KeyCapView,
+    ChordView,
+    KeybindRow,
+    CaptureState,
+    CaptureView,
+    ShortcutHints,
+    ConfigProblem,
 } from "theme.slint";
+import { SettingsView } from "components/settings/settings-view.slint";
 import { VideoView } from "components/video-view.slint";
 import { TopBar } from "components/top-bar.slint";
 import { ControlsBar } from "components/controls.slint";
@@ -24,6 +36,7 @@ import { PopoverLayer } from "components/popovers.slint";
 import { VideoPicker } from "components/picker/video-picker.slint";
 import { MiniPill } from "components/mini-pill.slint";
 import { MiniCornerGuides } from "components/mini-corner-guides.slint";
+import { GlassSurface, GlassLevel } from "components/glass-surface.slint";
 
 export {
     Theme,
@@ -43,6 +56,17 @@ export {
     VideoGridRow,
     KeyInput,
     KeyContext,
+    SettingsCategory,
+    SettingKind,
+    SettingRow,
+    CategoryCard,
+    KeyCapView,
+    ChordView,
+    KeybindRow,
+    CaptureState,
+    CaptureView,
+    ShortcutHints,
+    ConfigProblem,
 }
 
 export component MainWindow inherits Window {
@@ -93,11 +117,23 @@ export component MainWindow inherits Window {
     in-out property <string> current-folder-path: "";
     in property <[FolderNode]> picker-folders: [];
     in property <[string]> picker-breadcrumbs: [];
+    in property <string> picker-breadcrumb-label: "";   // crumbs joined with ", " (a11y)
     in property <[VideoEntry]> picker-continue-watching: [];
     in property <[VideoEntry]> picker-direct-videos: [];
     in property <[VideoGridRow]> picker-direct-video-rows: [];
     in property <int> picker-grid-columns: 4;
     in property <[ShelfSection]> picker-shelves: [];
+    // Glass library (docs/glass-visual-language-ui-spec.md §6, §9, §11)
+    in property <[VideoEntry]> picker-hero: [];
+    in property <image> picker-hero-still;
+    in property <bool> picker-has-hero-still: false;
+    in property <string> picker-focused-section: "";
+    in property <string> picker-focused-id: "";
+    in property <VideoEntry> picker-focused-entry;
+    in property <int> picker-grid-scroll-row: -1;
+    in property <int> picker-grid-scroll-serial: 0;
+    in property <image> picker-now-playing-bleed;
+    in property <bool> picker-now-playing-has-bleed: false;
     in-out property <string> picker-search-query: "";
     in property <bool> picker-scanning: false;
 
@@ -178,6 +214,44 @@ export component MainWindow inherits Window {
     in-out property <bool> hud-visible: true;
     in-out property <int> pointer-idle-ms: 0;
 
+    // --- Settings (docs/configuration-ui-spec.md §5) ---
+    in-out property <bool> settings-open: false;
+    in-out property <SettingsCategory> settings-category: SettingsCategory.Overview;
+    in property <[string]> settings-breadcrumbs: [];
+    in property <string> settings-location-label: "";
+    in property <[SettingRow]> settings-rows: [];        // current page, or search results
+    in property <[CategoryCard]> settings-cards: [];
+    in-out property <string> settings-search-query: "";
+    in property <int> settings-flash-id: -1;
+    in property <int> settings-flash-serial: 0;
+    in property <[ConfigProblem]> config-problems: [];
+    in property <int> config-problem-count: 0;           // errors + warnings
+    in-out property <bool> config-problems-expanded: false;
+    in property <string> config-readonly-reason: "";
+    in property <string> config-path: "";
+    in property <string> about-build: "";
+    in property <string> about-renderer: "";        // §3.2 diagnostics
+    in property <bool> about-renderer-demoted: false;
+    in property <ShortcutHints> shortcut-hints;
+    in-out property <int> settings-scroll-serial: 0;     // changes on navigation: scroll to top
+    in-out property <int> settings-focus-serial: 0;      // changes: focus returns to the page
+    out property <bool> settings-search-focused: top-bar.settings-search-focused;  // read by the UI tests
+    in-out property <bool> settings-rail-override: false;
+
+    // --- Keybinds (§3.5, §4, §6.8) ---
+    in property <[KeybindRow]> keybind-rows: [];
+    in property <CaptureView> keybind-capture;
+    in property <[KeybindRow]> app-menu-shortcuts: [];   // featured actions in the App Menu
+    in property <int> keybind-scroll-row: -1;
+    in property <int> keybind-scroll-row-serial: 0;
+    in-out property <bool> settings-key-search-active: false;  // "Search by pressing a key"
+    in property <bool> library-root-missing: false;
+
+    // Toast (startup problems, undo after reset), auto-dismissed after 6s.
+    in-out property <string> toast-text: "";
+    in property <string> toast-action: "";
+    in property <int> toast-serial: 0;
+
     // --- Saved preferences (docs/configuration-ui-spec.md §6) ---
     in property <int> hud-hide-delay-ms: 2500;     // interface.hud_hide_delay_ms
     in property <float> seek-step: 5.0;            // playback.seek_step_s
@@ -190,7 +264,8 @@ export component MainWindow inherits Window {
                              || top-bar.has-hover
                              || controls-bar.has-hover
                              || controls-bar.is-scrubbing
-                             || root.active-popover != ActivePopover.None;
+                             || root.active-popover != ActivePopover.None
+                             || root.settings-open;
 
     // --- Callbacks to C++ Backend ---
     callback play-pause-clicked();
@@ -230,6 +305,13 @@ export component MainWindow inherits Window {
     callback picker-reveal-in-file-manager(string /* path */);
     callback picker-request-thumbnail(string /* cache_key_hex */, string /* path */);
     callback picker-grid-columns-changed(int /* columns */);
+    callback picker-shelf-first-visible-changed(string /* section key */, int /* index */);
+    // Keyboard focus in the library (§11): 0 left, 1 right, 2 up, 3 down.
+    callback picker-focus-move(int);
+    callback picker-focus-activate();
+    callback picker-focus-hero();
+    callback picker-open-focused-menu();
+    picker-open-focused-menu => { picker.open-focused-menu(); }
     callback picker-search-changed(string);
     callback picker-sort-changed(PickerSortMode);
     callback picker-open-external-folder();
@@ -249,13 +331,39 @@ export component MainWindow inherits Window {
     callback key-input(KeyInput, KeyContext) -> bool;
     callback refresh-library-clicked();
 
+    // --- Settings callbacks (§5.3) ---
+    callback settings-opened(SettingsCategory);      // Overview = the root page (category cards)
+    callback settings-closed();
+    callback settings-category-selected(SettingsCategory);
+    callback settings-breadcrumb-clicked(int);
+    callback settings-search-changed(string);
+    callback setting-bool-changed(int /* id */, bool);
+    callback setting-number-changed(int, float);
+    callback setting-choice-changed(int, int);
+    callback setting-text-committed(int, string);
+    callback setting-reset(int);
+    callback setting-action(int);
+    callback setting-reveal(int);                    // search result -> its category
+    callback settings-command(string);               // About: open-file, reload, reset-all-settings
+    callback toast-action-clicked();
+    callback settings-group-scrolled(string);        // scroll-spy group ("" at the top)
+    callback settings-capture-requested(int);        // App Menu SET chip: open Keybinds + capture
+    callback keybind-capture-started(int /* action */, int /* slot */);
+    callback keybind-capture-input(KeyInput) -> bool;  // true = consumed
+    callback keybind-capture-cancelled();
+    callback keybind-conflict-resolved(bool /* replace */);
+    callback keybind-removed(int /* action */, int /* slot */);
+    callback keybind-reset(int /* action */);
+    callback keybinds-reset-all();
+    callback keybind-key-search-input(KeyInput) -> bool;
+
     function key-context(text-focused: bool) -> KeyContext {
         return {
             view: root.view-mode,
             mini: root.mini-state,
             popover-open: root.active-popover != ActivePopover.None,
             text-focused: text-focused,
-            settings-open: false,
+            settings-open: root.settings-open,
         };
     }
 
@@ -269,6 +377,35 @@ export component MainWindow inherits Window {
 
     public function focus-keys() {
         key-scope.focus();
+    }
+
+    public function focus-settings-search() {
+        top-bar.focus-settings-search();
+    }
+
+    // Settings stays mounted for its close transition (settings-view.slint `open`). The flag is
+    // raised while Settings is open and lowered only by the timer: `changed` runs
+    // asynchronously, so raising it in reaction to the close would let the `if` see both flags
+    // false first and destroy the view before its transition could play.
+    property <bool> settings-mounted: false;
+    changed settings-open => {
+        if (!root.settings-open) {
+            key-scope.focus();
+            settings-unmount.running = true;
+        } else {
+            root.settings-mounted = true;
+            settings-unmount.running = false;
+        }
+    }
+    // Close = content clears (motion-view) while the layer waits motion-fast, then fades
+    // (motion-view); 40ms slack before the layer is destroyed.
+    settings-unmount := Timer {
+        interval: Theme.motion-fast + Theme.motion-view + 40ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.settings-mounted = false;
+        }
     }
 
     function corner-x(c: MiniCorner, w: length) -> length {
@@ -342,6 +479,20 @@ export component MainWindow inherits Window {
         if (root.active-popover != ActivePopover.OpenUrlModal) {
             key-scope.focus();
         }
+    }
+
+    // Toast auto-dismiss: restarted by every new toast (toast-serial).
+    toast-timer := Timer {
+        interval: 6s;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.toast-text = "";
+        }
+    }
+    changed toast-serial => {
+        toast-timer.running = false;
+        toast-timer.running = root.toast-text != "";
     }
 
     // Expand click guard (§3.3): after leaving mini mode for the player, swallow clicks on the
@@ -419,15 +570,23 @@ export component MainWindow inherits Window {
         border-radius: (root.is-fullscreen || root.is-maximized) ? 0px : Theme.window-radius;
         clip: true;
 
+        // Theme.window-*: MenuSheet popups cover the whole window (menu-sheet.slint). Kept here,
+        // on the full-window rectangle: `changed` on the Window root itself does not fire on resize.
+        init => {
+            Theme.window-width = self.width;
+            Theme.window-height = self.height;
+        }
         changed width => {
+            Theme.window-width = self.width;
             root.viewport-resized(Math.round(self.width / 1px), Math.round(self.height / 1px));
         }
         changed height => {
+            Theme.window-height = self.height;
             root.viewport-resized(Math.round(self.width / 1px), Math.round(self.height / 1px));
         }
 
         // 1. Video Picker Library Layer (beneath the video so the shrinking rect reveals it)
-        VideoPicker {
+        picker := VideoPicker {
             visible: root.view-mode == AppViewMode.Picker || root.morphing || root.picker-opacity > 0.01;
             x: 0px;
             y: 0px;
@@ -439,16 +598,34 @@ export component MainWindow inherits Window {
             active-nav-kind: root.active-nav-kind;
             folders: root.picker-folders;
             breadcrumbs: root.picker-breadcrumbs;
+            breadcrumb-label: root.picker-breadcrumb-label;
+            library-root-missing: root.library-root-missing;
             continue-watching: root.picker-continue-watching;
             direct-video-rows: root.picker-direct-video-rows;
             grid-columns: root.picker-grid-columns;
             shelves: root.picker-shelves;
             scanning: root.picker-scanning;
             search-query: root.picker-search-query;
+            hero: root.picker-hero;
+            hero-still: root.picker-hero-still;
+            has-hero-still: root.picker-has-hero-still;
+            focused-section: root.picker-focused-section;
+            focused-id: root.picker-focused-id;
+            focused-entry: root.picker-focused-entry;
+            grid-scroll-row: root.picker-grid-scroll-row;
+            grid-scroll-serial: root.picker-grid-scroll-serial;
+            now-playing-bleed: root.picker-now-playing-bleed;
+            now-playing-has-bleed: root.picker-now-playing-has-bleed && root.has-video;
+            // The wash holds still while the mini player morphs or snaps (§6.3).
+            ambient-frozen: (root.mini-t > 0.001 && root.mini-t < 0.999)
+                || (root.collapse-t > 0.001 && root.collapse-t < 0.999) || root.mini-snapping;
 
+            shelf-first-visible-changed(key, idx) => { root.picker-shelf-first-visible-changed(key, idx); }
+            sidebar-dismiss-requested => { root.sidebar-open = false; }
             nav-selected(kind, path) => { root.picker-nav-selected(kind, path); }
             folder-toggled(path) => { root.picker-folder-toggled(path); }
             breadcrumb-clicked(idx) => { root.picker-breadcrumb-clicked(idx); }
+            open-library-settings => { root.settings-opened(SettingsCategory.Library); }
             video-clicked(path, resume) => { root.picker-video-clicked(path, resume); }
             mark-watched(path, watched) => { root.picker-mark-watched(path, watched); }
             reveal-in-file-manager(path) => { root.picker-reveal-in-file-manager(path); }
@@ -510,7 +687,7 @@ export component MainWindow inherits Window {
             y: self.m-y * root.mini-t;
             width: window-shell.width + (self.m-w - window-shell.width) * root.mini-t;
             height: window-shell.height + (self.m-h - window-shell.height) * root.mini-t;
-            border-radius: (Theme.card-radius + (Theme.mini-pill-radius - Theme.card-radius) * root.collapse-t) * root.mini-t;
+            corner-radius: (Theme.card-radius + (Theme.mini-pill-radius - Theme.card-radius) * root.collapse-t) * root.mini-t;
 
             property <bool> drag-lifted: root.mini-dragging && root.mini-state == MiniState.Tile;
             // During drag and snap the tile only translates, so the fixed 24px shadow is never
@@ -518,9 +695,10 @@ export component MainWindow inherits Window {
             // out even when the drag began before the settled shadow (shadow-k == 0).
             property <bool> drag-shadow: (root.mini-dragging || root.mini-snapping)
                 && root.mini-state == MiniState.Tile && !root.mini-closing;
-            drop-shadow-blur: (root.shadow-k > 0.0 || self.drag-shadow) ? 24px : 0px;
-            drop-shadow-offset-y: self.drag-lifted ? 14px : 8px;
-            drop-shadow-color: self.drag-lifted ? #000000cc : #00000099.transparentize(1.0 - root.shadow-k);
+            // Deep, constant-radius shadow so the tile floats clear of the grid (glass spec §12).
+            drop-shadow-blur: (root.shadow-k > 0.0 || self.drag-shadow) ? 32px : 0px;
+            drop-shadow-offset-y: self.drag-lifted ? 18px : 12px;
+            drop-shadow-color: self.drag-lifted ? Theme.shadow-strong : Theme.shadow-soft.transparentize(1.0 - root.shadow-k);
             animate drop-shadow-offset-y { duration: 140ms; easing: ease-out; }
             animate drop-shadow-color { duration: 140ms; easing: ease-out; }
 
@@ -545,6 +723,7 @@ export component MainWindow inherits Window {
             mini-drag-enabled: root.mini-t >= 1.0;
             progress: root.progress;
             media-title: root.media-title;
+            time-text: root.time-text;
 
             pointer-activity => { root.reset-hud-timer(); }
             single-clicked => {
@@ -622,6 +801,71 @@ export component MainWindow inherits Window {
             expand-clicked => { root.mini-expand-clicked(); }
         }
 
+        // 3b. Settings (full-window overlay below the TopBar; never changes view-mode or
+        // mini-state, docs/configuration-ui-spec.md §5.1). Created on open, destroyed once its
+        // close fade has finished.
+        if root.settings-open || root.settings-mounted : settings-view := SettingsView {
+            open: root.settings-open;
+            x: 0px;
+            y: Theme.rail-bottom + Theme.chrome-inset;
+            width: 100%;
+            height: parent.height - Theme.rail-bottom - Theme.chrome-inset;
+            window-width: root.width;
+            category: root.settings-category;
+            breadcrumbs: root.settings-breadcrumbs;
+            location-label: root.settings-location-label;
+            rows: root.settings-rows;
+            cards: root.settings-cards;
+            search-query: root.settings-search-query;
+            problems: root.config-problems;
+            problem-count: root.config-problem-count;
+            problems-expanded <=> root.config-problems-expanded;
+            readonly-reason: root.config-readonly-reason;
+            config-path: root.config-path;
+            about-build: root.about-build;
+            about-renderer: root.about-renderer;
+            bleed: picker.current-bleed;
+            has-bleed: picker.current-has-bleed;
+            bleed-y: picker.bleed-y - (Theme.rail-bottom + Theme.chrome-inset);
+            bleed-h: picker.bleed-h;
+            about-renderer-demoted: root.about-renderer-demoted;
+            flash-id: root.settings-flash-id;
+            flash-serial: root.settings-flash-serial;
+            keybind-rows: root.keybind-rows;
+            capture: root.keybind-capture;
+            scroll-serial: root.settings-scroll-serial;
+            keybind-scroll-row: root.keybind-scroll-row;
+            keybind-scroll-row-serial: root.keybind-scroll-row-serial;
+            focus-serial: root.settings-focus-serial;
+            rail-override <=> root.settings-rail-override;
+
+            category-selected(c) => { root.settings-category-selected(c); }
+            breadcrumb-clicked(i) => { root.settings-breadcrumb-clicked(i); }
+            close-requested => { root.settings-closed(); }
+            clear-search => {
+                root.settings-search-query = "";
+                root.settings-search-changed("");
+            }
+            focus-search => { top-bar.focus-settings-search(); }
+            setting-bool-changed(id, v) => { root.setting-bool-changed(id, v); }
+            setting-number-changed(id, v) => { root.setting-number-changed(id, v); }
+            setting-choice-changed(id, i) => { root.setting-choice-changed(id, i); }
+            setting-text-committed(id, t) => { root.setting-text-committed(id, t); }
+            setting-reset(id) => { root.setting-reset(id); }
+            setting-action(id) => { root.setting-action(id); }
+            setting-reveal(id) => { root.setting-reveal(id); }
+            command(c) => { root.settings-command(c); }
+            key-forward(input) => { return root.key-input(input, root.key-context(false)); }
+            capture-started(a, s) => { root.keybind-capture-started(a, s); }
+            capture-input(input) => { return root.keybind-capture-input(input); }
+            capture-cancelled => { root.keybind-capture-cancelled(); }
+            conflict-resolved(r) => { root.keybind-conflict-resolved(r); }
+            keybind-removed(a, s) => { root.keybind-removed(a, s); }
+            keybind-reset(a) => { root.keybind-reset(a); }
+            keybinds-reset-all => { root.keybinds-reset-all(); }
+            group-scrolled(g) => { root.settings-group-scrolled(g); }
+        }
+
         // 4. Backdrop Dismissal Layer for Active Popovers
         if root.active-popover != ActivePopover.None : TouchArea {
             x: 0px;
@@ -646,7 +890,12 @@ export component MainWindow inherits Window {
             picker-search-query <=> root.picker-search-query;
             picker-sort-mode <=> root.picker-sort-mode;
             active-popover <=> root.active-popover;
-            opacity: (root.view-mode == AppViewMode.Picker || root.hud-visible || root.hud-locked) ? 1.0 : 0.0;
+            settings-open: root.settings-open;
+            settings-search-query <=> root.settings-search-query;
+            settings-key-search-available: root.settings-category == SettingsCategory.Keybinds;
+            settings-key-search-active <=> root.settings-key-search-active;
+            hints: root.shortcut-hints;
+            opacity: (root.view-mode == AppViewMode.Picker || root.settings-open || root.hud-visible || root.hud-locked) ? 1.0 : 0.0;
             animate opacity { duration: 220ms; easing: ease-out; }
 
             pointer-activity => { root.reset-hud-timer(); }
@@ -661,6 +910,33 @@ export component MainWindow inherits Window {
             picker-sort-changed(m) => { root.picker-sort-changed(m); }
             // Keys the search field does not use (text-field rule, §8.4).
             search-key-pressed(input) => { return root.key-input(input, root.key-context(true)); }
+            settings-close-clicked => { root.settings-closed(); }
+            settings-search-changed(q) => { root.settings-search-changed(q); }
+            // Esc in the settings search clears it, then returns focus to the page (§3.9).
+            settings-search-key-pressed(input) => {
+                // Key search: the next chord filters Keybinds to the actions bound to it.
+                if (root.settings-key-search-active) {
+                    if (input.text == Key.Escape && !input.ctrl && !input.alt && !input.shift) {
+                        root.settings-key-search-active = false;
+                        return true;
+                    }
+                    return root.keybind-key-search-input(input);
+                }
+                if (input.text == Key.Escape && !input.ctrl && !input.alt && !input.shift) {
+                    if (root.settings-search-query != "") {
+                        root.settings-search-query = "";
+                        root.settings-search-changed("");
+                        root.settings-focus-serial += 1;
+                    } else {
+                        root.settings-closed();
+                    }
+                    return true;
+                }
+                if (input.text == Key.Tab || input.text == Key.Backtab) {
+                    return false;
+                }
+                return root.key-input(input, root.key-context(true));
+            }
         }
 
         // 6. Bottom Gradient Overlay Bar (104px)
@@ -668,7 +944,7 @@ export component MainWindow inherits Window {
             x: 0px;
             y: parent.height - self.height;
             width: 100%;
-            visible: root.view-mode == AppViewMode.Player;
+            visible: root.view-mode == AppViewMode.Player && !root.settings-open;
             is-playing: root.is-playing;
             progress: root.progress;
             time-text: root.time-text;
@@ -708,6 +984,9 @@ export component MainWindow inherits Window {
             height: 100%;
             active-popover <=> root.active-popover;
             subtitle-tracks: root.subtitle-tracks;
+            subtitles-anchor-x: controls-bar.subtitles-anchor-x;
+            audio-anchor-x: controls-bar.audio-anchor-x;
+            chapters-anchor-x: controls-bar.chapters-anchor-x;
             audio-tracks: root.audio-tracks;
             chapters: root.chapters;
             has-subtitles-enabled: root.has-subtitles-enabled;
@@ -716,9 +995,13 @@ export component MainWindow inherits Window {
             aspect-ratio <=> root.aspect-ratio;
             mini-fps-cap <=> root.mini-fps-cap;
             media-title: root.media-title;
+            open-settings-hint: root.shortcut-hints.open-settings;
+            featured-shortcuts: root.app-menu-shortcuts;
 
             open-file-clicked => { root.open-file-clicked(); }
             open-url-submitted(url) => { root.open-url-submitted(url); }
+            open-settings(c) => { root.settings-opened(c); }
+            capture-shortcut(action) => { root.settings-capture-requested(action); }
             subtitle-track-selected(id) => { root.subtitle-track-selected(id); }
             load-external-subtitle-clicked => { root.load-external-subtitle-clicked(); }
             audio-track-selected(id) => { root.audio-track-selected(id); }
@@ -729,6 +1012,60 @@ export component MainWindow inherits Window {
             mini-fps-cap-changed(enabled) => { root.mini-fps-cap-changed(enabled); }
         }
 
+        // Toast (§3.6): non-blocking, bottom centre, auto-dismissed after 6s.
+        if root.toast-text != "" : GlassSurface {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 24px;
+            width: toast-row.preferred-width;
+            height: 40px;
+            radius: 20px;
+            accessible-role: AccessibleRole.text;
+            accessible-label: root.toast-text;
+
+            TouchArea {}
+
+            toast-row := HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 8px;
+                spacing: 12px;
+                Text {
+                    text: root.toast-text;
+                    font-size: 12px;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+                if root.toast-action != "" : Rectangle {
+                    width: toast-action-txt.preferred-width + 20px;
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 6px;
+                    background: toast-action-touch.has-hover ? Theme.popover-item-hover : transparent;
+                    accessible-role: button;
+                    accessible-label: root.toast-action;
+                    accessible-action-default => {
+                        root.toast-text = "";
+                        root.toast-action-clicked();
+                    }
+                    toast-action-txt := Text {
+                        text: root.toast-action;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Theme.icon-accent;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    toast-action-touch := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            root.toast-text = "";
+                            root.toast-action-clicked();
+                        }
+                    }
+                }
+                Rectangle { width: 4px; }
+            }
+        }
+
         // Subtle 1px outer border ring in windowed mode
         Rectangle {
             x: 0px;
@@ -737,6 +1074,13 @@ export component MainWindow inherits Window {
             border-width: (root.is-fullscreen || root.is-maximized) ? 0px : 1px;
             border-color: Theme.window-border;
         }
+    }
+
+    // Appearance switch (glass spec §14 E15): motion tokens are 0 for one frame, then restored.
+    Timer {
+        interval: 32ms;
+        running: Theme.switching;
+        triggered => { Theme.switching = false; }
     }
 
     // Keyboard shortcuts (when the URL modal's text input is not active). Every binding lives

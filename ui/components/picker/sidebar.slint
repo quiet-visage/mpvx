@@ -1,5 +1,26 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, PickerNavKind, FolderNode } from "../../theme.slint";
+import { GlassSurface, GlassLevel } from "../glass-surface.slint";
+
+// Row background: transparent at rest, a hover wash, and an elevated glass chip when selected.
+// Active = elevation and contrast, never accent (docs/glass-visual-language-ui-spec.md §8.1).
+component RowBackdrop inherits Rectangle {
+    in property <bool> selected: false;
+    in property <bool> hovered: false;
+    in property <length> radius: 10px;
+
+    border-radius: root.radius;
+    background: !root.selected && root.hovered ? Theme.glass-hover : transparent;
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+    if root.selected : GlassSurface {
+        width: 100%;
+        height: 100%;
+        level: GlassLevel.Raised;
+        raised: true;
+        radius: root.radius;
+    }
+}
 
 component SidebarNavRow inherits Rectangle {
     in property <string> label;
@@ -9,19 +30,15 @@ component SidebarNavRow inherits Rectangle {
     callback clicked();
 
     height: 34px;
-    border-radius: 8px;
-    background: root.selected ? Theme.popover-item-active
-              : row-touch.has-hover ? Theme.popover-item-hover
-              : transparent;
-    animate background { duration: 120ms; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
 
-    if root.selected : Rectangle {
-        x: 0px;
-        y: (parent.height - self.height) / 2;
-        width: 3px;
-        height: 16px;
-        border-radius: 1.5px;
-        background: Theme.icon-accent;
+    RowBackdrop {
+        selected: root.selected;
+        hovered: row-touch.has-hover;
     }
 
     HorizontalLayout {
@@ -35,7 +52,8 @@ component SidebarNavRow inherits Rectangle {
             width: 16px;
             height: 16px;
             y: (parent.height - self.height) / 2;
-            colorize: root.selected ? Theme.icon-accent : Theme.icon-muted;
+            colorize: root.selected ? Theme.icon-primary : Theme.icon-muted;
+            animate colorize { duration: Theme.motion-base; easing: ease-out; }
         }
 
         Text {
@@ -54,7 +72,40 @@ component SidebarNavRow inherits Rectangle {
     }
 }
 
-export component PickerSidebar inherits Rectangle {
+// Ghost capsule (footer actions): transparent at rest, hover wash, press scale.
+component GhostPill inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+
+    border-radius: self.height / 2;
+    background: touch.pressed ? Theme.field-bg-pressed : touch.has-hover ? Theme.glass-hover : Theme.subtle-fill;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.hairline : transparent;
+    transform-scale: touch.pressed ? 0.97 : 1.0;
+    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+    animate transform-scale { duration: touch.pressed ? Theme.motion-press : Theme.motion-base; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: 500;
+        color: touch.has-hover ? Theme.text-primary : Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Floating glass sidebar (§7.3). No divider lines: groups are separated by rhythm and labels.
+export component PickerSidebar inherits GlassSurface {
     in property <bool> open: true;
     in property <PickerNavKind> active-nav-kind: PickerNavKind.Home;
     in property <[FolderNode]> folders: [];
@@ -67,17 +118,18 @@ export component PickerSidebar inherits Rectangle {
     width: root.open ? Theme.sidebar-width : 0px;
     opacity: root.open ? 1.0 : 0.0;
     clip: true;
-    border-radius: Theme.sidebar-radius;
-    background: Theme.sidebar-bg;
-    border-width: root.open ? 1px : 0px;
-    border-color: Theme.sidebar-border;
+    level: GlassLevel.Chrome;
+    radius: Theme.sidebar-radius;
+    // Blur only once the width animation has settled (§5.2.2, §7.3).
+    blur-allowed: root.width == (root.open ? Theme.sidebar-width : 0px);
+    visible: root.width > 1px;
 
     animate width { duration: 200ms; easing: ease-out; }
     animate opacity { duration: 160ms; easing: ease-out; }
 
     if root.open || root.width > 1px : VerticalLayout {
         padding: 10px;
-        spacing: 6px;
+        spacing: 4px;
 
         // Pinned Views
         SidebarNavRow {
@@ -101,21 +153,15 @@ export component PickerSidebar inherits Rectangle {
             clicked => { root.nav-selected(PickerNavKind.Recent, ""); }
         }
 
-        // Divider
-        Rectangle {
-            height: 1px;
-            background: Theme.sidebar-border;
-        }
-
-        // Section Label
+        // Section Label (rhythm instead of a divider)
         Text {
             text: "FOLDERS";
             font-size: 10px;
             font-weight: 600;
             letter-spacing: 0.8px;
             color: Theme.text-muted;
-            height: 20px;
-            vertical-alignment: center;
+            height: 32px;
+            vertical-alignment: bottom;
         }
 
         // Depth-2 Folder Tree (Virtualized ListView)
@@ -124,19 +170,16 @@ export component PickerSidebar inherits Rectangle {
 
             for node in root.folders : Rectangle {
                 height: 32px;
-                border-radius: 7px;
-                background: node.selected ? Theme.popover-item-active
-                          : node-touch.has-hover ? Theme.popover-item-hover
-                          : transparent;
-                animate background { duration: 120ms; easing: ease-out; }
+                accessible-role: button;
+                accessible-label: node.name;
+                accessible-checkable: true;
+                accessible-checked: node.selected;
+                accessible-action-default => { root.nav-selected(PickerNavKind.Folder, node.path); }
 
-                if node.selected : Rectangle {
-                    x: 0px;
-                    y: (parent.height - self.height) / 2;
-                    width: 3px;
-                    height: 16px;
-                    border-radius: 1.5px;
-                    background: Theme.icon-accent;
+                RowBackdrop {
+                    selected: node.selected;
+                    hovered: node-touch.has-hover;
+                    radius: 9px;
                 }
 
                 HorizontalLayout {
@@ -173,7 +216,7 @@ export component PickerSidebar inherits Rectangle {
                         width: 15px;
                         height: 15px;
                         y: (parent.height - self.height) / 2;
-                        colorize: node.selected ? Theme.icon-accent : Theme.icon-muted;
+                        colorize: node.selected ? Theme.icon-primary : Theme.icon-muted;
                     }
 
                     Text {
@@ -197,57 +240,21 @@ export component PickerSidebar inherits Rectangle {
             }
         }
 
-        // Footer Divider
-        Rectangle {
-            height: 1px;
-            background: Theme.sidebar-border;
-        }
-
-        // Footer Actions: Open File... / Open Folder...
+        // Footer Actions: Open File... / Open Folder... (ghost capsules, no divider)
         HorizontalLayout {
             spacing: 6px;
             height: 32px;
 
-            Rectangle {
+            GhostPill {
                 horizontal-stretch: 1;
-                border-radius: 7px;
-                background: open-file-touch.has-hover ? Theme.popover-item-hover : #ffffff0a;
-                animate background { duration: 120ms; easing: ease-out; }
-
-                Text {
-                    text: "Open File…";
-                    font-size: 12px;
-                    font-weight: 500;
-                    color: Theme.text-secondary;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-
-                open-file-touch := TouchArea {
-                    mouse-cursor: MouseCursor.pointer;
-                    clicked => { root.open-file-clicked(); }
-                }
+                text: "Open File…";
+                clicked => { root.open-file-clicked(); }
             }
 
-            Rectangle {
+            GhostPill {
                 horizontal-stretch: 1;
-                border-radius: 7px;
-                background: open-dir-touch.has-hover ? Theme.popover-item-hover : #ffffff0a;
-                animate background { duration: 120ms; easing: ease-out; }
-
-                Text {
-                    text: "Open Folder…";
-                    font-size: 12px;
-                    font-weight: 500;
-                    color: Theme.text-secondary;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-
-                open-dir-touch := TouchArea {
-                    mouse-cursor: MouseCursor.pointer;
-                    clicked => { root.open-folder-clicked(); }
-                }
+                text: "Open Folder…";
+                clicked => { root.open-folder-clicked(); }
             }
         }
     }

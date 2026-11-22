@@ -55,7 +55,15 @@ bool KeyController::handle(const KeyInput& input, const KeyContext& ctx) {
     const ContextMask active =
         active_contexts(ctx.view == AppViewMode::Player, ctx.mini != MiniState::Hidden, ctx.settings_open);
     const auto action = dispatcher_.resolve(*chord, active, false);
-    if (!action) return false;
+    if (!action) {
+        // Inside Settings the Toggle sidebar binding collapses / expands the category rail, as
+        // in the picker (spec §3.2). Picker actions are otherwise suppressed in Settings.
+        if (ctx.settings_open && dispatcher_.resolve(*chord, ctx_bit(Ctx::Picker), false) == Action::ToggleSidebar) {
+            if (auto ui = ui_.lock()) (*ui)->set_settings_rail_override(!(*ui)->get_settings_rail_override());
+            return true;
+        }
+        return false;
+    }
     // Auto-repeat of an action without Repeat::Allow is swallowed (holding F must not
     // flicker fullscreen).
     if (input.repeat && action_meta(*action).repeat != Repeat::Allow) return true;
@@ -95,7 +103,7 @@ bool KeyController::execute(Action action, const KeyContext& ctx) {
             w.invoke_relative_seek_requested(w.get_seek_step());
             return true;
         case Action::VolumeUp:
-            w.invoke_volume_changed(std::min(100.0f, w.get_volume() + w.get_volume_step()));
+            w.invoke_volume_changed(std::min(w.get_volume_max(), w.get_volume() + w.get_volume_step()));
             return true;
         case Action::VolumeDown:
             w.invoke_volume_changed(std::max(0.0f, w.get_volume() - w.get_volume_step()));
@@ -173,6 +181,29 @@ bool KeyController::execute(Action action, const KeyContext& ctx) {
             return true;
         case Action::OpenUrl:
             w.set_active_popover(ActivePopover::OpenUrlModal);
+            return true;
+        case Action::FocusLeft:
+            w.invoke_picker_focus_move(0);
+            return true;
+        case Action::FocusRight:
+            w.invoke_picker_focus_move(1);
+            return true;
+        case Action::FocusUp:
+            w.invoke_picker_focus_move(2);
+            return true;
+        case Action::FocusDown:
+            w.invoke_picker_focus_move(3);
+            return true;
+        case Action::ActivateFocused:
+            if (w.get_picker_focused_id().empty()) return false;
+            w.invoke_picker_focus_activate();
+            return true;
+        case Action::FocusedMenu:
+            if (w.get_picker_focused_id().empty()) return false;
+            w.invoke_picker_open_focused_menu();
+            return true;
+        case Action::FocusUpNext:
+            w.invoke_picker_focus_hero();
             return true;
         case Action::MiniPlayPause:
             if (ctx.mini == MiniState::Tile) {

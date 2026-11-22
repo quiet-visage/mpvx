@@ -1,4 +1,7 @@
-import { Theme, ActivePopover, TrackItem, ChapterItem } from "../theme.slint";
+import { PopoverSurface, PopoverOrigin } from "popover-surface.slint";
+import { Theme, ActivePopover, TrackItem, ChapterItem, SettingsCategory, KeybindRow } from "../theme.slint";
+import { SettingsPill } from "settings-pill.slint";
+import { ChordCaps, UnsetKeyChip } from "settings/keycap.slint";
 
 component PopoverMenuItem inherits Rectangle {
     in property <string> label;
@@ -14,53 +17,50 @@ component PopoverMenuItem inherits Rectangle {
     background: touch.has-hover ? Theme.popover-item-hover
               : root.selected ? Theme.popover-item-active
               : transparent;
-    animate background { duration: 120ms; easing: ease-out; }
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
 
     accessible-role: button;
     accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
 
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 8px;
-        alignment: space-between;
 
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
+        if root.has-icon : Image {
+            source: root.icon;
+            width: 15px;
+            height: 15px;
+            y: (parent.height - self.height) / 2;
+            colorize: root.selected || touch.has-hover ? Theme.icon-primary : Theme.icon-muted;
+        }
 
-            if root.has-icon : Image {
-                source: root.icon;
+        if !root.has-icon : Rectangle {
+            width: 15px;
+            height: 15px;
+            y: (parent.height - self.height) / 2;
+
+            if root.selected : Image {
+                source: @image-url("../assets/icons/check.svg");
                 width: 15px;
                 height: 15px;
-                y: (parent.height - self.height) / 2;
-                colorize: root.selected ? Theme.icon-accent : Theme.icon-primary;
-            }
-
-            if !root.has-icon : Rectangle {
-                width: 15px;
-                height: 15px;
-                y: (parent.height - self.height) / 2;
-
-                if root.selected : Image {
-                    source: @image-url("../assets/icons/check.svg");
-                    width: 15px;
-                    height: 15px;
-                    colorize: Theme.icon-accent;
-                }
-            }
-
-            Text {
-                text: root.label;
-                font-size: 12px;
-                font-weight: root.selected ? 600 : 400;
-                color: root.selected ? Theme.text-primary : Theme.text-secondary;
-                vertical-alignment: center;
-                overflow: elide;
+                colorize: Theme.icon-primary;
             }
         }
 
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            font-size: 12px;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? Theme.text-primary : Theme.text-secondary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
         if root.sublabel != "" : Text {
+            horizontal-stretch: 0;
             text: root.sublabel;
             font-size: 11px;
             color: Theme.text-muted;
@@ -74,42 +74,13 @@ component PopoverMenuItem inherits Rectangle {
     }
 }
 
-component SettingsPill inherits Rectangle {
-    in property <string> text;
-    in property <bool> selected: false;
-    callback clicked();
-
-    height: 26px;
-    border-radius: 6px;
-    background: root.selected ? Theme.popover-item-active
-              : touch.has-hover ? Theme.popover-item-hover
-              : #ffffff0a;
-    border-width: 1px;
-    border-color: root.selected ? Theme.icon-accent : transparent;
-    animate background, border-color { duration: 120ms; easing: ease-out; }
-
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
-
-    Text {
-        text: root.text;
-        font-size: 11px;
-        font-weight: root.selected ? 600 : 500;
-        color: root.selected ? Theme.text-primary : Theme.text-secondary;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    touch := TouchArea {
-        mouse-cursor: MouseCursor.pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 export component PopoverLayer inherits Rectangle {
     in-out property <ActivePopover> active-popover: ActivePopover.None;
     in property <[TrackItem]> subtitle-tracks: [];
+    // Window x of each control-bar button centre; its popover is centred over it.
+    in property <length> subtitles-anchor-x: 157px;
+    in property <length> audio-anchor-x: 197px;
+    in property <length> chapters-anchor-x: 600px;
     in property <[TrackItem]> audio-tracks: [];
     in property <[ChapterItem]> chapters: [];
     in property <bool> has-subtitles-enabled: false;
@@ -118,10 +89,34 @@ export component PopoverLayer inherits Rectangle {
     in-out property <string> aspect-ratio: "auto";
     in-out property <bool> mini-fps-cap: false;
     in property <string> media-title: "";
+    in property <string> open-settings-hint: "";   // shortcut-hints.open-settings, "" if unbound
+    in property <[KeybindRow]> featured-shortcuts: [];  // generated from the keymap (§6.8)
     in property <string> url-draft: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4";
 
-    property <float> open-progress: root.active-popover != ActivePopover.None ? 1.0 : 0.0;
-    animate open-progress { duration: 150ms; easing: ease-out; }
+    // Pop-in / pop-out (glass spec §19.5): each popover animates itself (PopoverSurface); this
+    // layer only keeps a closing popover mounted until its exit has played. `held` is raised
+    // while a popover is open, never in reaction to its close: `changed` runs asynchronously,
+    // so a frame could otherwise see the popover neither active nor held and destroy it.
+    // Switching popovers (e.g. Open menu → Open URL) exits the old one while the new one enters.
+    property <ActivePopover> held: ActivePopover.None;
+    changed active-popover => {
+        if (root.held == ActivePopover.None) {
+            root.held = root.active-popover;   // nothing exiting: hold the new one now
+        } else if (root.held == root.active-popover) {
+            exit-timer.running = false;        // reopened mid-exit: the same surface reverses
+        } else {
+            exit-timer.running = false;        // (re)start the held popover's exit
+            exit-timer.running = true;
+        }
+    }
+    exit-timer := Timer {
+        interval: Theme.motion-fast + 40ms;   // PopoverSurface exit + slack
+        running: false;
+        triggered => {
+            self.running = false;
+            root.held = root.active-popover;
+        }
+    }
 
     callback open-file-clicked();
     callback open-url-submitted(string);
@@ -133,19 +128,20 @@ export component PopoverLayer inherits Rectangle {
     callback hwdec-changed(string);
     callback aspect-changed(string);
     callback mini-fps-cap-changed(bool);
+    // Opens Settings at a category; Overview is the root page with the category cards (§3.1).
+    callback open-settings(SettingsCategory);
+    // App Menu SET chip: open Settings › Keybinds at that action and start capture (§3.1).
+    callback capture-shortcut(int /* action */);
 
 
     // 1. Top-Left Open Menu Popover
-    if root.active-popover == ActivePopover.OpenMenu : Rectangle {
+    if root.active-popover == ActivePopover.OpenMenu || root.held == ActivePopover.OpenMenu : PopoverSurface {
+        open: root.active-popover == ActivePopover.OpenMenu;
+        anchor-x: 28px;
         x: 16px;
-        y: 54px - (1.0 - root.open-progress) * 6px;
+        y: Theme.rail-bottom + 6px + self.drift;
         width: 240px;
         height: 116px;
-        background: Theme.popover-bg;
-        border-width: 1px;
-        border-color: Theme.popover-border;
-        border-radius: Theme.popover-radius;
-        opacity: root.open-progress;
 
         TouchArea {} // Stop backdrop click propagation
 
@@ -185,16 +181,13 @@ export component PopoverLayer inherits Rectangle {
     }
 
     // 2. Centered Open Path / URL Modal
-    if root.active-popover == ActivePopover.OpenUrlModal : Rectangle {
+    if root.active-popover == ActivePopover.OpenUrlModal || root.held == ActivePopover.OpenUrlModal : PopoverSurface {
+        open: root.active-popover == ActivePopover.OpenUrlModal;
+        origin: PopoverOrigin.Center;
         width: 440px;
         height: 184px;
         x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2 + (1.0 - root.open-progress) * 6px;
-        background: Theme.popover-bg;
-        border-width: 1px;
-        border-color: Theme.popover-border;
-        border-radius: Theme.popover-radius;
-        opacity: root.open-progress;
+        y: (parent.height - self.height) / 2 + self.drift;
 
         TouchArea {} // Stop backdrop click propagation
 
@@ -212,7 +205,7 @@ export component PopoverLayer inherits Rectangle {
             Rectangle {
                 height: 36px;
                 border-radius: 6px;
-                background: #00000066;
+                background: Theme.field-bg;
                 border-width: 1px;
                 border-color: Theme.popover-border;
 
@@ -272,53 +265,94 @@ export component PopoverLayer inherits Rectangle {
     }
 
     // 3. Subtitles Track Selector Popover
-    if root.active-popover == ActivePopover.Subtitles : Rectangle {
-        x: 140px;
-        width: 260px;
-        height: min(300px, 88px + root.subtitle-tracks.length * 34px);
-        y: parent.height - Theme.bottom-gradient-height - self.height + 12px + (1.0 - root.open-progress) * 6px;
-        background: Theme.popover-bg;
-        border-width: 1px;
-        border-color: Theme.popover-border;
-        border-radius: Theme.popover-radius;
-        opacity: root.open-progress;
-        clip: true;
+    // Header, a track list that scrolls past six rows, and the external-file action. The 6px
+    // padding keeps the 6px row radius concentric with the 12px surface; the header and the
+    // divider share the rows' 10px content inset.
+    if root.active-popover == ActivePopover.Subtitles || root.held == ActivePopover.Subtitles : subs-pop := PopoverSurface {
+        open: root.active-popover == ActivePopover.Subtitles;
+        origin: PopoverOrigin.Bottom;
+        anchor-x: root.subtitles-anchor-x - self.x;
+        property <length> row-pitch: 34px;   // 32px row + 2px gap
+        property <length> list-height: root.subtitle-tracks.length * self.row-pitch + 32px;   // "Off" + tracks
+
+        width: 280px;
+        height: subs-layout.preferred-height;
+        x: max(16px, min(parent.width - self.width - 16px, root.subtitles-anchor-x - self.width / 2));
+        y: parent.height - Theme.bottom-gradient-height - self.height + 12px + self.drift;
 
         TouchArea {}
 
-        VerticalLayout {
-            padding: 8px;
-            spacing: 2px;
+        subs-layout := VerticalLayout {
+            padding: 6px;
+            spacing: 0px;
 
-            Text {
-                text: "SUBTITLES";
-                font-size: 10px;
-                font-weight: 700;
-                color: Theme.text-muted;
-            }
+            HorizontalLayout {
+                height: 28px;
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
 
-            PopoverMenuItem {
-                label: "Off";
-                selected: !root.has-subtitles-enabled;
-                clicked => {
-                    root.subtitle-track-selected(-1);
-                    root.active-popover = ActivePopover.None;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "SUBTITLES";
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    horizontal-stretch: 0;
+                    text: root.subtitle-tracks.length == 0 ? "None in this file"
+                        : root.subtitle-tracks.length == 1 ? "1 track"
+                        : root.subtitle-tracks.length + " tracks";
+                    font-size: 10px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
                 }
             }
 
-            for track in root.subtitle-tracks : PopoverMenuItem {
-                label: track.title;
-                sublabel: track.codec;
-                selected: track.selected;
-                clicked => {
-                    root.subtitle-track-selected(track.id);
-                    root.active-popover = ActivePopover.None;
+            Flickable {
+                height: min(subs-pop.list-height, 6 * subs-pop.row-pitch - 2px);
+                viewport-width: self.width;
+                viewport-height: subs-pop.list-height;
+
+                VerticalLayout {
+                    width: parent.viewport-width;
+                    height: parent.viewport-height;
+                    spacing: 2px;
+
+                    PopoverMenuItem {
+                        label: "Off";
+                        selected: !root.has-subtitles-enabled;
+                        clicked => {
+                            root.subtitle-track-selected(-1);
+                            root.active-popover = ActivePopover.None;
+                        }
+                    }
+
+                    for track in root.subtitle-tracks : PopoverMenuItem {
+                        label: track.title;
+                        sublabel: track.codec;
+                        selected: track.selected;
+                        clicked => {
+                            root.subtitle-track-selected(track.id);
+                            root.active-popover = ActivePopover.None;
+                        }
+                    }
                 }
             }
 
             Rectangle {
-                height: 1px;
-                background: Theme.popover-border;
+                height: 9px;
+
+                Rectangle {
+                    x: 10px;
+                    y: 4px;
+                    width: parent.width - 20px;
+                    height: 1px;
+                    background: Theme.popover-border;
+                }
             }
 
             PopoverMenuItem {
@@ -334,108 +368,168 @@ export component PopoverLayer inherits Rectangle {
     }
 
     // 4. Audio Track Selector Popover
-    if root.active-popover == ActivePopover.Audio : Rectangle {
-        x: 180px;
-        width: 260px;
-        height: min(280px, max(76px, 36px + root.audio-tracks.length * 34px));
-        y: parent.height - Theme.bottom-gradient-height - self.height + 12px + (1.0 - root.open-progress) * 6px;
-        background: Theme.popover-bg;
-        border-width: 1px;
-        border-color: Theme.popover-border;
-        border-radius: Theme.popover-radius;
-        opacity: root.open-progress;
-        clip: true;
+    // Same structure as the subtitles popover: inset header, scrolling list, content-driven height.
+    if root.active-popover == ActivePopover.Audio || root.held == ActivePopover.Audio : audio-pop := PopoverSurface {
+        open: root.active-popover == ActivePopover.Audio;
+        origin: PopoverOrigin.Bottom;
+        anchor-x: root.audio-anchor-x - self.x;
+        property <length> row-pitch: 34px;   // 32px row + 2px gap
+        property <length> list-height: max(1, root.audio-tracks.length) * self.row-pitch - 2px;
+
+        width: 280px;
+        height: audio-layout.preferred-height;
+        x: max(16px, min(parent.width - self.width - 16px, root.audio-anchor-x - self.width / 2));
+        y: parent.height - Theme.bottom-gradient-height - self.height + 12px + self.drift;
 
         TouchArea {}
 
-        VerticalLayout {
-            padding: 8px;
-            spacing: 2px;
+        audio-layout := VerticalLayout {
+            padding: 6px;
+            spacing: 0px;
 
-            Text {
-                text: "AUDIO TRACKS";
-                font-size: 10px;
-                font-weight: 700;
-                color: Theme.text-muted;
+            HorizontalLayout {
+                height: 28px;
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: "AUDIO";
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+
+                if root.audio-tracks.length > 0 : Text {
+                    horizontal-stretch: 0;
+                    text: root.audio-tracks.length == 1 ? "1 track" : root.audio-tracks.length + " tracks";
+                    font-size: 10px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
             }
 
-            if root.audio-tracks.length == 0 : Text {
-                text: "No audio tracks loaded";
-                font-size: 12px;
-                color: Theme.text-muted;
-                height: 32px;
-                vertical-alignment: center;
-            }
+            Flickable {
+                height: min(audio-pop.list-height, 6 * audio-pop.row-pitch - 2px);
+                viewport-width: self.width;
+                viewport-height: audio-pop.list-height;
 
-            for track in root.audio-tracks : PopoverMenuItem {
-                label: track.title;
-                sublabel: track.codec;
-                selected: track.selected;
-                clicked => {
-                    root.audio-track-selected(track.id);
-                    root.active-popover = ActivePopover.None;
+                VerticalLayout {
+                    width: parent.viewport-width;
+                    height: parent.viewport-height;
+                    spacing: 2px;
+
+                    if root.audio-tracks.length == 0 : Text {
+                        x: 10px;
+                        height: 32px;
+                        text: "No audio tracks loaded";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    for it in root.audio-tracks : PopoverMenuItem {
+                        label: it.title;
+                        sublabel: it.codec;
+                        selected: it.selected;
+                        clicked => {
+                            root.audio-track-selected(it.id);
+                            root.active-popover = ActivePopover.None;
+                        }
+                    }
                 }
             }
         }
     }
 
-    // 5. Chapters Drawer Popover
-    if root.active-popover == ActivePopover.Chapters : Rectangle {
+    // 5. Chapters Popover
+    // Same structure as the subtitles popover: inset header, scrolling list, content-driven height.
+    if root.active-popover == ActivePopover.Chapters || root.held == ActivePopover.Chapters : chapters-pop := PopoverSurface {
+        open: root.active-popover == ActivePopover.Chapters;
+        origin: PopoverOrigin.Bottom;
+        anchor-x: root.chapters-anchor-x - self.x;
+        property <length> row-pitch: 34px;   // 32px row + 2px gap
+        property <length> list-height: max(1, root.chapters.length) * self.row-pitch - 2px;
+
         width: 280px;
-        height: min(300px, max(76px, 36px + root.chapters.length * 34px));
-        x: max(16px, parent.width - self.width - 70px);
-        y: parent.height - Theme.bottom-gradient-height - self.height + 12px + (1.0 - root.open-progress) * 6px;
-        background: Theme.popover-bg;
-        border-width: 1px;
-        border-color: Theme.popover-border;
-        border-radius: Theme.popover-radius;
-        opacity: root.open-progress;
-        clip: true;
+        height: chapters-layout.preferred-height;
+        x: max(16px, min(parent.width - self.width - 16px, root.chapters-anchor-x - self.width / 2));
+        y: parent.height - Theme.bottom-gradient-height - self.height + 12px + self.drift;
 
         TouchArea {}
 
-        VerticalLayout {
-            padding: 8px;
-            spacing: 2px;
+        chapters-layout := VerticalLayout {
+            padding: 6px;
+            spacing: 0px;
 
-            Text {
-                text: "CHAPTERS";
-                font-size: 10px;
-                font-weight: 700;
-                color: Theme.text-muted;
+            HorizontalLayout {
+                height: 28px;
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: "CHAPTERS";
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+
+                if root.chapters.length > 0 : Text {
+                    horizontal-stretch: 0;
+                    text: root.chapters.length == 1 ? "1 chapter" : root.chapters.length + " chapters";
+                    font-size: 10px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
             }
 
-            if root.chapters.length == 0 : Text {
-                text: "No chapters in current media";
-                font-size: 12px;
-                color: Theme.text-muted;
-                height: 32px;
-                vertical-alignment: center;
-            }
+            Flickable {
+                height: min(chapters-pop.list-height, 8 * chapters-pop.row-pitch - 2px);
+                viewport-width: self.width;
+                viewport-height: chapters-pop.list-height;
 
-            for ch in root.chapters : PopoverMenuItem {
-                label: ch.title;
-                sublabel: ch.time-text;
-                selected: ch.current;
-                clicked => {
-                    root.chapter-selected(ch.index);
-                    root.active-popover = ActivePopover.None;
+                VerticalLayout {
+                    width: parent.viewport-width;
+                    height: parent.viewport-height;
+                    spacing: 2px;
+
+                    if root.chapters.length == 0 : Text {
+                        x: 10px;
+                        height: 32px;
+                        text: "No chapters in this media";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    for it in root.chapters : PopoverMenuItem {
+                        label: it.title;
+                        sublabel: it.time-text;
+                        selected: it.current;
+                        clicked => {
+                            root.chapter-selected(it.index);
+                            root.active-popover = ActivePopover.None;
+                        }
+                    }
                 }
             }
         }
     }
 
     // 6. Quick Settings Popover (Speed, HWDEC, Aspect Ratio, Mini Player)
-    if root.active-popover == ActivePopover.Settings : Rectangle {
+    if root.active-popover == ActivePopover.Settings || root.held == ActivePopover.Settings : PopoverSurface {
+        open: root.active-popover == ActivePopover.Settings;
+        origin: PopoverOrigin.Bottom;
+        anchor-x: self.width - 22px;
         width: 300px;
-        height: 266px;
+        height: 292px;
         x: max(16px, parent.width - self.width - 36px);
-        y: parent.height - Theme.bottom-gradient-height - self.height + 12px + (1.0 - root.open-progress) * 6px;
-        background: Theme.popover-bg;
-        border-width: 1px;
-        border-color: Theme.popover-border;
-        border-radius: Theme.popover-radius;
-        opacity: root.open-progress;
+        y: parent.height - Theme.bottom-gradient-height - self.height + 12px + self.drift;
 
         TouchArea {}
 
@@ -537,26 +631,54 @@ export component PopoverLayer inherits Rectangle {
                     }
                 }
             }
+
+            // These values are for this session only; saved defaults live in Settings (§3.7).
+            defaults-link := Text {
+                text: "Defaults in Settings…";
+                font-size: 11px;
+                color: Theme.icon-accent;
+                accessible-role: button;
+                accessible-label: "Defaults in Settings";
+                accessible-action-default => {
+                    root.active-popover = ActivePopover.None;
+                    root.open-settings(SettingsCategory.Playback);
+                }
+                TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => {
+                        root.active-popover = ActivePopover.None;
+                        root.open-settings(SettingsCategory.Playback);
+                    }
+                }
+            }
         }
     }
 
     // 7. Top-Right Application Menu Popover (Media Info & Keyboard Shortcuts)
-    if root.active-popover == ActivePopover.AppMenu : Rectangle {
+    if root.active-popover == ActivePopover.AppMenu || root.held == ActivePopover.AppMenu : PopoverSurface {
+        open: root.active-popover == ActivePopover.AppMenu;
+        anchor-x: self.width - 22px;
         width: 280px;
-        height: 296px;
+        height: app-menu-layout.preferred-height;
         x: max(16px, parent.width - self.width - 16px);
-        y: 54px - (1.0 - root.open-progress) * 6px;
-        background: Theme.popover-bg;
-        border-width: 1px;
-        border-color: Theme.popover-border;
-        border-radius: Theme.popover-radius;
-        opacity: root.open-progress;
+        y: Theme.rail-bottom + 6px + self.drift;
 
         TouchArea {}
 
-        VerticalLayout {
+        app-menu-layout := VerticalLayout {
             padding: 12px;
             spacing: 6px;
+
+            PopoverMenuItem {
+                label: "Settings…";
+                sublabel: root.open-settings-hint;
+                has-icon: true;
+                icon: @image-url("../assets/icons/settings.svg");
+                clicked => {
+                    root.active-popover = ActivePopover.None;
+                    root.open-settings(SettingsCategory.Overview);
+                }
+            }
 
             Text {
                 text: "MEDIA INFO";
@@ -625,31 +747,64 @@ export component PopoverLayer inherits Rectangle {
                 color: Theme.text-muted;
             }
 
-            for sc in [
-                { k: "Space / K", d: "Play / Pause" },
-                { k: "Left / Right", d: "Seek -5s / +5s" },
-                { k: "Up / Down", d: "Volume +5% / -5%" },
-                { k: "M", d: "Toggle Mute" },
-                { k: "L", d: "Cycle A/B Loop" },
-                { k: "C", d: "Cycle Subtitles" },
-                { k: "F / F11", d: "Toggle Fullscreen" },
-            ] : HorizontalLayout {
-                height: 20px;
-                alignment: space-between;
+            // Generated from the keymap, drawn with the same keycap components as Settings, so a
+            // rebinding updates this list in the same frame.
+            for sc in root.featured-shortcuts : HorizontalLayout {
+                height: 26px;
+                spacing: 8px;
 
                 Text {
-                    text: sc.d;
+                    horizontal-stretch: 1;
+                    text: sc.label;
                     font-size: 11px;
                     color: Theme.text-secondary;
                     vertical-alignment: center;
+                    overflow: elide;
                 }
 
-                Text {
-                    text: sc.k;
-                    font-size: 11px;
-                    font-weight: 600;
-                    color: Theme.text-primary;
+                if sc.chords.length == 0 : UnsetKeyChip {
+                    y: (parent.height - self.height) / 2;
+                    action-label: sc.label;
+                    activated => {
+                        root.active-popover = ActivePopover.None;
+                        root.capture-shortcut(sc.action);
+                    }
+                }
+                if sc.chords.length >= 1 : ChordCaps {
+                    y: (parent.height - 22px) / 2;
+                    height: 22px;
+                    chord: sc.chords[0];
+                }
+                if sc.chords.length >= 2 : Text {
+                    text: "or";
+                    font-size: 10px;
+                    color: Theme.text-muted;
                     vertical-alignment: center;
+                    accessible-role: none;
+                }
+                if sc.chords.length >= 2 : ChordCaps {
+                    y: (parent.height - 22px) / 2;
+                    height: 22px;
+                    chord: sc.chords[1];
+                }
+            }
+
+            Text {
+                text: "All keybinds…";
+                font-size: 11px;
+                color: Theme.icon-accent;
+                accessible-role: button;
+                accessible-label: "All keybinds";
+                accessible-action-default => {
+                    root.active-popover = ActivePopover.None;
+                    root.open-settings(SettingsCategory.Keybinds);
+                }
+                TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => {
+                        root.active-popover = ActivePopover.None;
+                        root.open-settings(SettingsCategory.Keybinds);
+                    }
                 }
             }
         }

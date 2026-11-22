@@ -10,24 +10,46 @@ import {
 import { PickerSidebar } from "sidebar.slint";
 import { VideoCard } from "video-card.slint";
 import { ShelfRow } from "shelf-row.slint";
+import { HeroStage } from "hero-stage.slint";
+import { Breadcrumbs } from "../breadcrumbs.slint";
+import { PopoverSurface } from "../popover-surface.slint";
 
+// Library (docs/video-picker-ui-spec.md, restyled by docs/glass-visual-language-ui-spec.md).
 export component VideoPicker inherits Rectangle {
     in property <bool> sidebar-open: true;
     in property <PickerNavKind> active-nav-kind: PickerNavKind.Home;
     in property <[FolderNode]> folders: [];
     in property <[string]> breadcrumbs: [];
+    in property <string> breadcrumb-label: "";
+    in property <bool> library-root-missing: false;
     in property <[VideoEntry]> continue-watching: [];
     in property <[VideoGridRow]> direct-video-rows: [];
+    // Column count C++ chunked the rows with. Card width derives from this (§10.7 G1).
     in property <int> grid-columns: 4;
     in property <[ShelfSection]> shelves: [];
     in property <bool> scanning: false;
     in property <string> search-query: "";
     // Extra bottom padding so content can scroll clear of the mini player (not animated).
     in property <length> bottom-inset: 0px;
+    // Hero stage (§9): 0 or 1 entry; the still is 2.39:1 with its feather baked in.
+    in property <[VideoEntry]> hero: [];
+    in property <image> hero-still;
+    in property <bool> has-hero-still: false;
+    // Keyboard focus (§11.2): (section, id). Sections: "hero", "cw", "grid", or a shelf path.
+    in property <string> focused-section: "";
+    in property <string> focused-id: "";
+    in property <VideoEntry> focused-entry;
+    in property <int> grid-scroll-row: -1;      // grid section: row to bring into view
+    in property <int> grid-scroll-serial: 0;
+    // Ambient sources (§6.3) and the morph freeze.
+    in property <image> now-playing-bleed;
+    in property <bool> now-playing-has-bleed: false;
+    in property <bool> ambient-frozen: false;
 
     callback nav-selected(PickerNavKind, string /* path */);
     callback folder-toggled(string /* path */);
     callback breadcrumb-clicked(int /* index */);
+    callback open-library-settings();  // empty state link when the library folder is missing
     callback video-clicked(string /* path */, bool /* resume */);
     callback mark-watched(string /* path */, bool /* watched */);
     callback reveal-in-file-manager(string /* path */);
@@ -35,152 +57,464 @@ export component VideoPicker inherits Rectangle {
     callback grid-columns-changed(int /* columns */);
     callback open-file-clicked();
     callback open-folder-clicked();
+    callback shelf-first-visible-changed(string /* section key */, int /* index */);
+    callback sidebar-dismiss-requested();   // overlay sidebar: click outside (§10.7 G3)
+
+    // The bleed currently shown, so Settings can sit on the same backdrop (one surface system).
+    out property <image> current-bleed: root.show-b ? root.bleed-b : root.bleed-a;
+    out property <bool> current-has-bleed: root.show-b ? root.b-has : root.a-has;
 
     property <bool> context-menu-open: false;
+    // Keeps the menu mounted for its pop-out (glass spec §19.5). Raised while the menu is open,
+    // lowered only by the timer, so the async `changed` can never let the `if` drop it early.
+    property <bool> context-menu-held: false;
+    changed context-menu-open => {
+        if (root.context-menu-open) {
+            context-exit.running = false;
+            root.context-menu-held = true;
+        } else {
+            context-exit.running = true;
+        }
+    }
+    context-exit := Timer {
+        interval: Theme.motion-fast + 40ms;   // PopoverSurface exit + slack
+        running: false;
+        triggered => {
+            self.running = false;
+            root.context-menu-held = false;
+        }
+    }
     property <VideoEntry> context-entry;
     property <length> context-x: 0px;
     property <length> context-y: 0px;
+    property <length> focus-anchor-x: 0px;
+    property <length> focus-anchor-y: 0px;
 
-    background: Theme.picker-bg;
+    // Opens the context menu for the keyboard-focused card (Shift+F10 / Menu).
+    public function open-focused-menu() {
+        if (root.focused-id == "") {
+            return;
+        }
+        root.context-entry = root.focused-entry;
+        root.context-x = root.focus-anchor-x + 8px;
+        root.context-y = root.focus-anchor-y + 38px;
+        root.context-menu-open = true;
+    }
+
+    background: Theme.canvas-bg;
     clip: true;
 
-    HorizontalLayout {
-        padding-top: Theme.top-bar-content-height + 4px;
-        padding-left: 12px;
-        padding-right: 12px;
-        padding-bottom: 12px;
-        spacing: root.sidebar-open ? 14px : 0px;
+    // ------------------------------------------------------------------ geometry (§7.2, §10.7)
+    property <length> inset: Theme.chrome-inset;
+    property <length> content-top: Theme.rail-bottom + Theme.chrome-inset;
+    property <bool> overlay-sidebar: root.width - 2 * root.inset < Theme.sidebar-overlay-below;
+    property <bool> sidebar-settled: sidebar.width == (root.sidebar-open ? Theme.sidebar-width : 0px);
+    property <length> pane-x: root.overlay-sidebar ? 0px
+        : root.inset + sidebar.width + (sidebar.width > 1px ? 14px : 0px);
+    property <length> pad-l: root.overlay-sidebar ? root.inset + 8px : 8px;
+    property <length> pad-r: root.inset + 8px;
+    out property <length> avail: max(0px, root.width - root.pane-x - root.pad-l - root.pad-r);
+    // Home is already named by the sidebar selection: no "videos" header above the stage.
+    property <bool> show-crumbs: root.breadcrumbs.length > 0 && root.active-nav-kind != PickerNavKind.Home;
+    property <length> crumbs-h: root.show-crumbs ? 44px : 0px;
 
-        // Left: Raised, Rounded Sidebar
-        PickerSidebar {
-            open: root.sidebar-open;
-            active-nav-kind: root.active-nav-kind;
-            folders: root.folders;
+    // Grid model: Slint requests, C++ acknowledges (§10.7 G1/G4/G5).
+    out property <int> requested-cols: 0;
+    property <int> cols: max(1, root.grid-columns);
+    out property <length> card-w: Theme.card-width(root.avail, root.cols);
+    property <length> row-h: Theme.card-height(root.card-w) + Theme.card-gap;
 
-            nav-selected(kind, path) => { root.nav-selected(kind, path); }
-            folder-toggled(path) => { root.folder-toggled(path); }
-            open-file-clicked => { root.open-file-clicked(); }
-            open-folder-clicked => { root.open-folder-clicked(); }
+    function cols-threshold(n: int) -> length {
+        return n * (Theme.card-min-w + Theme.card-gap) - Theme.card-gap;
+    }
+    // Hysteresis (G4): change only once avail is 12px past the threshold. Frozen while the
+    // sidebar animates (G5): cards stretch, one re-chunk happens at settle.
+    function settle-cols() {
+        if (!root.sidebar-settled || root.avail <= 0px) {
+            return;
         }
+        if (root.requested-cols == 0) {
+            root.requested-cols = Theme.grid-cols(root.avail);
+        } else if (Theme.grid-cols(root.avail) > root.requested-cols) {
+            if (root.avail >= root.cols-threshold(Theme.grid-cols(root.avail)) + 12px) {
+                root.requested-cols = Theme.grid-cols(root.avail);
+            } else if (Theme.grid-cols(root.avail) - 1 > root.requested-cols) {
+                root.requested-cols = Theme.grid-cols(root.avail) - 1;
+            }
+        } else if (Theme.grid-cols(root.avail) < root.requested-cols) {
+            if (root.avail <= root.cols-threshold(root.requested-cols) - 12px) {
+                root.requested-cols = Theme.grid-cols(root.avail);
+            }
+        }
+    }
+    changed avail => { root.settle-cols(); }
+    changed sidebar-settled => { root.settle-cols(); }
+    changed requested-cols => { root.grid-columns-changed(root.requested-cols); }
 
-        // Right: Main Content Pane
-        main-pane := Rectangle {
-            horizontal-stretch: 1;
-            clip: true;
+    // ------------------------------------------------------------------ view modes (§14 E18)
+    property <bool> hero-visible: root.hero.length > 0 && root.active-nav-kind == PickerNavKind.Home
+        && root.search-query == "";
+    property <bool> show-cw: root.active-nav-kind == PickerNavKind.Home && root.continue-watching.length > 0;
+    property <bool> mixed-mode: root.shelves.length > 0 || root.show-cw || root.hero-visible;
+    property <bool> grid-mode: !root.mixed-mode && root.direct-video-rows.length > 0;
+    property <bool> empty: !root.scanning && !root.mixed-mode && root.direct-video-rows.length == 0;
 
-            property <int> computed-cols: clamp(Math.floor((self.width - 16px) / 236px), 2, 8);
-            property <length> dynamic-card-width: max(180px, (self.width - 24px - (self.computed-cols - 1) * 16px) / self.computed-cols);
+    // ------------------------------------------------------------------ spatial bleed (§6)
+    // YouTube-style ambient: a 32×18 blurred, vibrancy-lifted copy of the frame, upscaled by the
+    // GPU sampler behind the stage, rail and sidebar. Two layers crossfade (opacity on plain
+    // Images: cheap); held still while the mini player morphs.
+    property <bool> pending-active: false;
+    property <string> pending-id: "";
+    property <image> pending-bleed;
+    property <bool> pending-has: false;
+    property <bool> hovered-active: false;
+    property <string> hovered-id: "";
+    property <image> hovered-bleed;
+    property <bool> hovered-has: false;
 
-            changed computed-cols => {
-                root.grid-columns-changed(self.computed-cols);
+    // 150 ms dwell: sweeping the pointer across a row does not flicker the bleed (§6.3).
+    dwell := Timer {
+        interval: 150ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.hovered-active = root.pending-active;
+            root.hovered-id = root.pending-id;
+            root.hovered-bleed = root.pending-bleed;
+            root.hovered-has = root.pending-has;
+        }
+    }
+    function on-hover(e: VideoEntry, h: bool) {
+        if (h) {
+            root.pending-active = true;
+            root.pending-id = e.id;
+            root.pending-bleed = e.bleed;
+            root.pending-has = e.has-bleed;
+        } else {
+            root.pending-active = false;
+        }
+        dwell.running = false;
+        dwell.running = true;
+    }
+    // Scrolling destroys hovered cards without a hover-exit (§14 E9).
+    function clear-hover() {
+        root.pending-active = false;
+        root.hovered-active = false;
+        dwell.running = false;
+    }
+
+    // Priority: focused > hovered > now playing > hero > none (§6.3). The key detects changes.
+    property <string> bleed-key: root.focused-id != "" && root.focused-entry.has-bleed ? "f:" + root.focused-id
+        : root.hovered-active && root.hovered-has ? "h:" + root.hovered-id
+        : root.now-playing-has-bleed ? "n"
+        : root.hero-visible && root.hero[0].has-bleed ? "s:" + root.hero[0].id
+        : "";
+    property <image> bleed-target: root.focused-id != "" && root.focused-entry.has-bleed ? root.focused-entry.bleed
+        : root.hovered-active && root.hovered-has ? root.hovered-bleed
+        : root.now-playing-has-bleed ? root.now-playing-bleed
+        : root.hero[0].bleed;
+    property <image> bleed-a;
+    property <image> bleed-b;
+    property <bool> a-has: false;
+    property <bool> b-has: false;
+    property <bool> show-b: false;
+    property <float> b-mix: root.show-b ? 1.0 : 0.0;
+    animate b-mix { duration: Theme.motion-ambient; easing: ease-in-out; }
+    function apply-bleed() {
+        if (root.show-b) {
+            root.bleed-a = root.bleed-target;
+            root.a-has = root.bleed-key != "";
+            root.show-b = false;
+        } else {
+            root.bleed-b = root.bleed-target;
+            root.b-has = root.bleed-key != "";
+            root.show-b = true;
+        }
+    }
+    changed bleed-key => {
+        if (!root.ambient-frozen) {
+            root.apply-bleed();
+        }
+    }
+    changed ambient-frozen => {
+        if (!root.ambient-frozen) {
+            root.apply-bleed();
+        }
+    }
+    init => {
+        root.apply-bleed();
+        root.settle-cols();
+    }
+
+    // Region: full width, from above the window top (behind the rail) to well below the stage.
+    property <length> hero-h: clamp(root.width - root.pane-x, 1px, 100000px) / Theme.hero-aspect;
+    property <length> stage-h: clamp(root.hero-h, 380px, root.height * 0.62);
+    out property <length> bleed-h: root.hero-visible ? root.stage-h * 1.55 : root.height * 0.7;
+    out property <length> bleed-y: -root.bleed-h * 0.12;
+
+    if Theme.ambient-enabled : Image {
+        y: root.bleed-y;
+        width: root.width;
+        height: root.bleed-h;
+        source: root.bleed-a;
+        image-fit: fill;
+        image-rendering: smooth;
+        opacity: root.a-has ? (1.0 - root.b-mix) * Theme.bleed-strength : 0.0;
+    }
+    if Theme.ambient-enabled : Image {
+        y: root.bleed-y;
+        width: root.width;
+        height: root.bleed-h;
+        source: root.bleed-b;
+        image-fit: fill;
+        image-rendering: smooth;
+        opacity: root.b-has ? root.b-mix * Theme.bleed-strength : 0.0;
+    }
+    // Dissolve the bleed into the canvas (bottom only: the other edges are the window's).
+    if Theme.ambient-enabled : Rectangle {
+        // Lower 53% of the bleed image, ending exactly where the image ends.
+        y: root.bleed-y + root.bleed-h * 0.47;
+        width: root.width;
+        height: root.bleed-h * 0.53 + 2px;
+        background: @linear-gradient(180deg, Theme.canvas-bg.transparentize(1.0) 0%, Theme.canvas-bg 100%);
+    }
+
+    // ------------------------------------------------------------------ main pane
+    // Spans the full height: content scrolls beneath the floating rail (§7.2).
+    main-pane := Rectangle {
+        x: root.pane-x;
+        y: 0px;
+        width: root.width - root.pane-x;
+        height: root.height;
+        clip: true;
+
+        // Empty State
+        if root.empty : VerticalLayout {
+            y: root.content-top;
+            height: parent.height - root.content-top;
+            alignment: center;
+            spacing: 10px;
+
+            Image {
+                source: @image-url("../../assets/icons/film.svg");
+                width: 36px;
+                height: 36px;
+                x: (parent.width - self.width) / 2;
+                colorize: Theme.icon-disabled;
             }
 
-            VerticalLayout {
-                spacing: 14px;
-                padding-left: 8px;
-                padding-right: 8px;
+            Text {
+                text: root.library-root-missing && root.search-query == "" ? "Library folder not found"
+                    : root.search-query != "" ? "No matching videos found" : "No videos in this folder";
+                font-size: 15px;
+                font-weight: 600;
+                color: Theme.text-primary;
+                horizontal-alignment: center;
+            }
 
-                // Breadcrumb Bar
-                if root.breadcrumbs.length > 0 : HorizontalLayout {
-                    height: 28px;
-                    spacing: 4px;
+            Text {
+                text: root.library-root-missing && root.search-query == "" ? "The library folder was moved or removed."
+                    : root.search-query != "" ? "Try clearing the search filter" : "Open a file or choose another folder from the sidebar";
+                font-size: 12px;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+            }
+
+            if root.library-root-missing && root.search-query == "" : Text {
+                text: "Choose a folder in Settings…";
+                font-size: 12px;
+                color: Theme.accent;
+                horizontal-alignment: center;
+                accessible-role: button;
+                accessible-label: "Choose a library folder in Settings";
+                accessible-action-default => { root.open-library-settings(); }
+                TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.open-library-settings(); }
+                }
+            }
+        }
+
+        // Virtualized grid for 1,000+ direct videos (ContinueWatching / Recent / leaf Folder).
+        if root.grid-mode : ListView {
+            width: 100%;
+            height: 100%;
+            changed content-y => { root.clear-hover(); }
+
+            // Scroll anchoring across a re-chunk (§10.7 G7): keep the first visible item.
+            property <int> cols-seen: root.cols;
+            property <int> prev-cols: root.cols;
+            property <length> prev-row-h: root.row-h;
+            property <length> row-h-seen: root.row-h;
+            changed cols-seen => {
+                if (self.prev-cols > 0 && self.prev-row-h > 0px) {
+                    self.content-y = -1 * Math.floor(Math.floor(max(0px, -self.content-y) / self.prev-row-h) * self.prev-cols / root.cols) * root.row-h;
+                }
+                self.prev-cols = root.cols;
+                self.prev-row-h = root.row-h;
+            }
+            changed row-h-seen => {
+                if (self.cols-seen == self.prev-cols) {
+                    self.prev-row-h = root.row-h;
+                }
+            }
+            // Keyboard focus in the grid: bring the row into view (§11.2).
+            property <int> scroll-serial: root.grid-scroll-serial;
+            changed scroll-serial => {
+                if (root.grid-scroll-row >= 0) {
+                    if (root.content-top + root.crumbs-h + root.grid-scroll-row * root.row-h + self.content-y < root.content-top) {
+                        self.content-y = -1 * (root.crumbs-h + root.grid-scroll-row * root.row-h);
+                    } else if (root.content-top + root.crumbs-h + (root.grid-scroll-row + 1) * root.row-h + self.content-y > self.height) {
+                        self.content-y = self.height - root.content-top - root.crumbs-h - (root.grid-scroll-row + 1) * root.row-h;
+                    }
+                }
+            }
+
+            for grid-row in root.direct-video-rows : Rectangle {
+                // Row 0 carries the rail clearance and breadcrumbs; the last row the mini inset.
+                height: (grid-row.row-index == 0 ? root.content-top + root.crumbs-h : 0px) + root.row-h
+                    + (grid-row.row-index == root.direct-video-rows.length - 1 ? root.bottom-inset : 0px);
+
+                if grid-row.row-index == 0 && root.show-crumbs : Breadcrumbs {
+                    x: root.pad-l;
+                    y: root.content-top;
+                    width: root.avail;
+                    crumbs: root.breadcrumbs;
+                    location-label: root.breadcrumb-label;
+                    crumb-clicked(idx) => { root.breadcrumb-clicked(idx); }
+                }
+
+                HorizontalLayout {
+                    x: root.pad-l;
+                    y: (grid-row.row-index == 0 ? root.content-top + root.crumbs-h : 0px) + 4px;
+                    width: root.avail;
+                    height: Theme.card-height(root.card-w);
+                    spacing: Theme.card-gap;
                     alignment: start;
 
-                    for crumb[idx] in root.breadcrumbs : HorizontalLayout {
-                        spacing: 4px;
-
-                        if idx > 0 : Image {
-                            source: @image-url("../../assets/icons/chevron-right.svg");
-                            width: 14px;
-                            height: 14px;
-                            y: (parent.height - self.height) / 2;
-                            colorize: Theme.icon-muted;
+                    for item in grid-row.items : VideoCard {
+                        entry: item;
+                        card-width: root.card-w;
+                        focused: root.focused-section == "grid" && root.focused-id == item.id;
+                        clicked(path, resume) => { root.video-clicked(path, resume); }
+                        request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
+                        hover-changed(e, h) => { root.on-hover(e, h); }
+                        focus-scroll-request(ax, ay, w, h) => {
+                            root.focus-anchor-x = ax;
+                            root.focus-anchor-y = ay;
                         }
-
-                        Rectangle {
-                            width: crumb-txt.preferred-width + 12px;
-                            height: 26px;
-                            border-radius: 6px;
-                            background: crumb-touch.has-hover ? Theme.popover-item-hover : transparent;
-                            animate background { duration: 120ms; easing: ease-out; }
-
-                            crumb-txt := Text {
-                                text: crumb;
-                                font-size: 13px;
-                                font-weight: idx == root.breadcrumbs.length - 1 ? 600 : 500;
-                                color: idx == root.breadcrumbs.length - 1 ? Theme.text-primary : Theme.text-muted;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-
-                            crumb-touch := TouchArea {
-                                mouse-cursor: MouseCursor.pointer;
-                                clicked => { root.breadcrumb-clicked(idx); }
-                            }
+                        context-menu-requested(e, cx, cy) => {
+                            root.context-entry = e;
+                            root.context-x = cx;
+                            root.context-y = cy;
+                            root.context-menu-open = true;
                         }
                     }
                 }
+            }
+        }
 
-                // Empty State
-                if !root.scanning
-                    && root.continue-watching.length == 0
-                    && root.direct-video-rows.length == 0
-                    && root.shelves.length == 0 : Rectangle {
-                    vertical-stretch: 1;
+        // Home / subfolder: hero, Continue Watching, direct grid, subcategory shelves.
+        if root.mixed-mode : mixed-flick := Flickable {
+            width: 100%;
+            height: 100%;
+            content-width: self.width;
+            content-height: mixed-col.preferred-height;
+            changed content-y => { root.clear-hover(); }
 
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 10px;
+            // Keep a focused card or the hero fully visible below the rail (§11.2).
+            function reveal(ax: length, ay: length, h: length) {
+                root.focus-anchor-x = ax;
+                root.focus-anchor-y = ay;
+                if (ay - self.absolute-position.y < root.content-top) {
+                    self.content-y += root.content-top - (ay - self.absolute-position.y);
+                } else if (ay - self.absolute-position.y + h > self.height - 12px) {
+                    self.content-y -= (ay - self.absolute-position.y + h) - (self.height - 12px);
+                }
+                self.content-y = clamp(self.content-y, min(0px, self.height - self.content-height), 0px);
+            }
 
-                        Image {
-                            source: @image-url("../../assets/icons/film.svg");
-                            width: 36px;
-                            height: 36px;
-                            x: (parent.width - self.width) / 2;
-                            colorize: Theme.icon-disabled;
-                        }
+            // Full-bleed stage (§9): from the top of the window (behind the rail) to the right
+            // edge, scrolling with the content.
+            if root.hero-visible : HeroStage {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: root.stage-h;
+                text-x: root.pad-l + 24px;
+                text-bottom: 24px;
+                entry: root.hero[0];
+                still: root.hero-still;
+                has-still: root.has-hero-still;
+                focused: root.focused-section == "hero";
+                play(path, resume) => { root.video-clicked(path, resume); }
+                hover-changed(e, h) => { root.on-hover(e, h); }
+                focus-scroll-request(ax, ay, w, h) => { mixed-flick.reveal(ax, ay, h); }
+            }
 
-                        Text {
-                            text: root.search-query != "" ? "No matching videos found" : "No videos in this folder";
-                            font-size: 15px;
-                            font-weight: 600;
-                            color: Theme.text-primary;
-                            horizontal-alignment: center;
-                        }
+            mixed-col := VerticalLayout {
+                x: root.pad-l;
+                width: root.avail;
+                padding-top: root.hero-visible ? root.stage-h + 4px : root.content-top;
+                padding-bottom: root.bottom-inset + root.inset;
+                spacing: 24px;
+                alignment: start;
 
-                        Text {
-                            text: root.search-query != "" ? "Try clearing the search filter" : "Open a file or choose another folder from the sidebar";
-                            font-size: 12px;
-                            color: Theme.text-muted;
-                            horizontal-alignment: center;
-                        }
+                if root.show-crumbs : Breadcrumbs {
+                    crumbs: root.breadcrumbs;
+                    location-label: root.breadcrumb-label;
+                    crumb-clicked(idx) => { root.breadcrumb-clicked(idx); }
+                }
+
+                // Continue Watching Shelf (Home mode)
+                if root.show-cw : ShelfRow {
+                    section: {
+                        folder-path: "",
+                        title: "Continue Watching",
+                        total-count: root.continue-watching.length,
+                        items: root.continue-watching,
+                    };
+                    section-key: "cw";
+                    focused-section: root.focused-section;
+                    focused-id: root.focused-id;
+                    show-see-all: false;
+                    card-width: root.card-w;
+                    video-clicked(path, resume) => { root.video-clicked(path, resume); }
+                    request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
+                    hover-changed(e, h) => { root.on-hover(e, h); }
+                    scrolled => { root.clear-hover(); }
+                    focus-scroll-request(ax, ay, w, h) => { mixed-flick.reveal(ax, ay, h); }
+                    first-visible-changed(key, idx) => { root.shelf-first-visible-changed(key, idx); }
+                    context-menu-requested(e, cx, cy) => {
+                        root.context-entry = e;
+                        root.context-x = cx;
+                        root.context-y = cy;
+                        root.context-menu-open = true;
                     }
                 }
 
-                // Virtualized ListView for 1,000+ direct videos (ContinueWatching / Recent / leaf Folder)
-                if root.direct-video-rows.length > 0
-                    && root.shelves.length == 0
-                    && !(root.active-nav-kind == PickerNavKind.Home && root.continue-watching.length > 0) : ListView {
-                    vertical-stretch: 1;
+                // Direct Videos in Current Folder
+                if root.direct-video-rows.length > 0 : VerticalLayout {
+                    spacing: Theme.card-gap - 8px;
 
                     for grid-row in root.direct-video-rows : Rectangle {
-                        // The last row carries the mini player inset so it can scroll clear of the tile.
-                        height: main-pane.dynamic-card-width * 9 / 16 + 70px
-                            + (grid-row.row-index == root.direct-video-rows.length - 1 ? root.bottom-inset : 0px);
+                        height: Theme.card-height(root.card-w) + 8px;
 
                         HorizontalLayout {
-                            x: 0px;
-                            y: 0px;
+                            y: 4px;
                             width: 100%;
-                            height: main-pane.dynamic-card-width * 9 / 16 + 70px;
-                            spacing: 16px;
+                            height: Theme.card-height(root.card-w);
+                            spacing: Theme.card-gap;
                             alignment: start;
 
                             for item in grid-row.items : VideoCard {
                                 entry: item;
-                                card-width: main-pane.dynamic-card-width;
+                                card-width: root.card-w;
+                                focused: root.focused-section == "grid" && root.focused-id == item.id;
                                 clicked(path, resume) => { root.video-clicked(path, resume); }
                                 request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
+                                hover-changed(e, h) => { root.on-hover(e, h); }
+                                focus-scroll-request(ax, ay, w, h) => { mixed-flick.reveal(ax, ay, h); }
                                 context-menu-requested(e, cx, cy) => {
                                     root.context-entry = e;
                                     root.context-x = cx;
@@ -192,100 +526,65 @@ export component VideoPicker inherits Rectangle {
                     }
                 }
 
-                // Mixed Home / Subfolder Shelves View (Continue Watching + Direct Grid + Subcategory Shelves)
-                if root.shelves.length > 0
-                    || (root.active-nav-kind == PickerNavKind.Home && root.continue-watching.length > 0) : Flickable {
-                    vertical-stretch: 1;
-                    content-width: self.width;
-                    content-height: mixed-col.preferred-height + root.bottom-inset;
-
-                    mixed-col := VerticalLayout {
-                        x: 0px;
-                        y: 0px;
-                        width: parent.width;
-                        spacing: 20px;
-                        alignment: start;
-
-                        // Continue Watching Shelf (Home mode)
-                        if root.active-nav-kind == PickerNavKind.Home && root.continue-watching.length > 0 : ShelfRow {
-                            section: {
-                                folder-path: "",
-                                title: "Continue Watching",
-                                total-count: root.continue-watching.length,
-                                items: root.continue-watching,
-                            };
-                            show-see-all: false;
-                            card-width: main-pane.dynamic-card-width;
-                            video-clicked(path, resume) => { root.video-clicked(path, resume); }
-                            request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
-                            context-menu-requested(e, cx, cy) => {
-                                root.context-entry = e;
-                                root.context-x = cx;
-                                root.context-y = cy;
-                                root.context-menu-open = true;
-                            }
-                        }
-
-                        // Direct Videos in Current Folder
-                        for grid-row in root.direct-video-rows : Rectangle {
-                            height: main-pane.dynamic-card-width * 9 / 16 + 70px;
-
-                            HorizontalLayout {
-                                x: 0px;
-                                y: 0px;
-                                width: 100%;
-                                spacing: 16px;
-                                alignment: start;
-
-                                for item in grid-row.items : VideoCard {
-                                    entry: item;
-                                    card-width: main-pane.dynamic-card-width;
-                                    clicked(path, resume) => { root.video-clicked(path, resume); }
-                                    request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
-                                    context-menu-requested(e, cx, cy) => {
-                                        root.context-entry = e;
-                                        root.context-x = cx;
-                                        root.context-y = cy;
-                                        root.context-menu-open = true;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Subcategory Shelves
-                        for shelf in root.shelves : ShelfRow {
-                            section: shelf;
-                            card-width: main-pane.dynamic-card-width;
-                            see-all-clicked(fp) => { root.nav-selected(PickerNavKind.Folder, fp); }
-                            video-clicked(path, resume) => { root.video-clicked(path, resume); }
-                            request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
-                            context-menu-requested(e, cx, cy) => {
-                                root.context-entry = e;
-                                root.context-x = cx;
-                                root.context-y = cy;
-                                root.context-menu-open = true;
-                            }
-                        }
+                // Subcategory Shelves
+                for shelf in root.shelves : ShelfRow {
+                    section: shelf;
+                    focused-section: root.focused-section;
+                    focused-id: root.focused-id;
+                    card-width: root.card-w;
+                    see-all-clicked(fp) => { root.nav-selected(PickerNavKind.Folder, fp); }
+                    video-clicked(path, resume) => { root.video-clicked(path, resume); }
+                    request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
+                    hover-changed(e, h) => { root.on-hover(e, h); }
+                    scrolled => { root.clear-hover(); }
+                    focus-scroll-request(ax, ay, w, h) => { mixed-flick.reveal(ax, ay, h); }
+                    first-visible-changed(key, idx) => { root.shelf-first-visible-changed(key, idx); }
+                    context-menu-requested(e, cx, cy) => {
+                        root.context-entry = e;
+                        root.context-x = cx;
+                        root.context-y = cy;
+                        root.context-menu-open = true;
                     }
                 }
             }
         }
     }
 
-    // Context Menu Backdrop & Popover
+    // ------------------------------------------------------------------ sidebar
+    // Narrow windows: the sidebar floats over the grid; a click outside dismisses it (G3).
+    if root.overlay-sidebar && root.sidebar-open : TouchArea {
+        y: root.content-top;
+        height: root.height - root.content-top;
+        clicked => { root.sidebar-dismiss-requested(); }
+    }
+
+    sidebar := PickerSidebar {
+        x: root.inset;
+        y: root.content-top;
+        height: root.height - root.content-top - root.inset;
+        open: root.sidebar-open;
+        active-nav-kind: root.active-nav-kind;
+        folders: root.folders;
+
+        nav-selected(kind, path) => { root.nav-selected(kind, path); }
+        folder-toggled(path) => { root.folder-toggled(path); }
+        open-file-clicked => { root.open-file-clicked(); }
+        open-folder-clicked => { root.open-folder-clicked(); }
+    }
+
+    // ------------------------------------------------------------------ context menu
     if root.context-menu-open : TouchArea {
         clicked => { root.context-menu-open = false; }
     }
 
-    if root.context-menu-open : Rectangle {
+    if root.context-menu-open || root.context-menu-held : PopoverSurface {
+        open: root.context-menu-open;
+        // Unfolds from the click point (its top-left corner, unless clamped to the edge).
+        anchor-x: clamp(root.context-x - self.x, 0px, self.width);
         x: clamp(root.context-x, 12px, root.width - self.width - 12px);
-        y: clamp(root.context-y, Theme.top-bar-content-height + 8px, root.height - self.height - 12px);
+        y: clamp(root.context-y, Theme.rail-bottom + 8px, root.height - self.height - 12px) + self.drift;
         width: 200px;
         height: 118px;
-        border-radius: Theme.popover-radius;
-        background: Theme.popover-bg;
-        border-width: 1px;
-        border-color: Theme.popover-border;
 
         VerticalLayout {
             padding: 6px;
@@ -294,7 +593,7 @@ export component VideoPicker inherits Rectangle {
             // Play from beginning
             Rectangle {
                 height: 34px;
-                border-radius: 6px;
+                border-radius: 8px;
                 background: ctx-play-touch.has-hover ? Theme.popover-item-hover : transparent;
                 Text {
                     x: 10px;
@@ -315,7 +614,7 @@ export component VideoPicker inherits Rectangle {
             // Mark as watched / Reset progress
             Rectangle {
                 height: 34px;
-                border-radius: 6px;
+                border-radius: 8px;
                 background: ctx-watch-touch.has-hover ? Theme.popover-item-hover : transparent;
                 Text {
                     x: 10px;
@@ -336,7 +635,7 @@ export component VideoPicker inherits Rectangle {
             // Reveal in file manager
             Rectangle {
                 height: 34px;
-                border-radius: 6px;
+                border-radius: 8px;
                 background: ctx-reveal-touch.has-hover ? Theme.popover-item-hover : transparent;
                 Text {
                     x: 10px;

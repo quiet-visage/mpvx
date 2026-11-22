@@ -1,9 +1,13 @@
 #include "app-window.h"
 #include "app/config_bridge.hpp"
 #include "app/key_controller.hpp"
+#include "app/renderer_policy.hpp"
+#include "app/settings_controller.hpp"
+#include "fs_util.hpp"
 #include "mpvx/config.hpp"
 #include "mpvx/core.hpp"
 #include "mpvx/library.hpp"
+#include "mpvx/media_meta.hpp"
 #include "mpvx/player.hpp"
 #include "mpvx/reflect.hpp"
 #include "mpvx/renderer.hpp"
@@ -21,11 +25,15 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
 
-// GUI-thread-only controller managing persistent nested VectorModels and O(1) cell updates
+// GUI-thread-only controller managing persistent nested VectorModels and O(1) cell updates.
+// Glass library additions (docs/glass-visual-language-ui-spec.md): card metadata (§10.4),
+// ambient color (§6), the hero candidate and still (§9), the grid model (§10.7 G6) and keyboard
+// focus by (section, id) (§11.2, §14 E5/E8).
 class PickerUiController {
 public:
     explicit PickerUiController(slint::ComponentHandle<MainWindow> ui)
@@ -35,18 +43,29 @@ public:
         , continue_model_(std::make_shared<slint::VectorModel<VideoEntry>>())
         , direct_rows_model_(std::make_shared<slint::VectorModel<VideoGridRow>>())
         , shelves_model_(std::make_shared<slint::VectorModel<ShelfSection>>())
+        , hero_model_(std::make_shared<slint::VectorModel<VideoEntry>>())
     {
         ui_->set_picker_folders(folders_model_);
         ui_->set_picker_breadcrumbs(breadcrumbs_model_);
         ui_->set_picker_continue_watching(continue_model_);
         ui_->set_picker_direct_video_rows(direct_rows_model_);
         ui_->set_picker_shelves(shelves_model_);
+        ui_->set_picker_hero(hero_model_);
     }
+
+    void set_library(std::shared_ptr<mpvx::LibraryService> library) { library_ = std::move(library); }
+    void set_active_media_path(std::shared_ptr<const std::string> p) { active_media_path_ = std::move(p); }
 
     void apply_snapshot(const std::shared_ptr<const mpvx::LibraryViewSnapshot>& snap) {
         if (!snap) return;
+        const bool nav_changed = !last_snapshot_ || last_snapshot_->nav_kind != snap->nav_kind ||
+            snap->arena.view(snap->current_folder_path) != last_snapshot_->arena.view(last_snapshot_->current_folder_path);
         last_snapshot_ = snap;
         key_to_cells_.clear();
+        if (nav_changed) {
+            focus_ = {};
+            hero_pinned_key_ = 0;  // the hero is pinned per Home visit (§14 E7)
+        }
 
         ui_->set_active_nav_kind(mpvx::enum_cast<PickerNavKind>(snap->nav_kind));
         ui_->set_current_folder_path(slint::SharedString(snap->arena.view(snap->current_folder_path)));
@@ -70,18 +89,51 @@ public:
         // Breadcrumbs
         std::vector<slint::SharedString> crumbs;
         crumbs.reserve(snap->breadcrumbs.size());
+        std::string location;  // "Location: Videos, Anime" for screen readers (spec §3.3)
         for (const auto& bc : snap->breadcrumbs) {
-            crumbs.emplace_back(snap->arena.view(bc));
+            const auto name = snap->arena.view(bc);
+            if (!location.empty()) location += ", ";
+            location += name;
+            crumbs.emplace_back(name);
         }
         breadcrumbs_model_->set_vector(std::move(crumbs));
+        ui_->set_picker_breadcrumb_label(slint::SharedString(location));
 
-        // Continue Watching
+        // Hero candidate (§9.1): chosen before Continue Watching is filled so the candidate can
+        // be left out of it and cell indices stay correct (§14 E6).
+        const mpvx::ScannedVideoItem* hero = choose_hero(*snap);
+        const uint64_t hero_key = hero ? hero->cache_key : 0;
+        if (hero_key != hero_key_) {
+            hero_key_ = hero_key;
+            hero_still_is_full_ = false;
+            ui_->set_picker_has_hero_still(false);
+            // Instant fallback from an already-loaded thumbnail: no new thumbnail update will
+            // arrive for it, so build the cropped still here (§9.2).
+            if (auto it = cached_images_.find(hero_key); hero && it != cached_images_.end()) {
+                if (auto px = it->second.to_rgba8(); px && px->width() > 0 && px->height() > 0) {
+                    ui_->set_picker_hero_still(slint::Image(mpvx::make_hero_still(*px, 640, 268)));
+                    ui_->set_picker_has_hero_still(true);
+                }
+            }
+            if (hero && library_) {
+                library_->request_hero_still(hero->cache_key, std::string(snap->arena.view(hero->id_hex)),
+                                             std::string(snap->arena.view(hero->path)));
+            }
+        }
+        if (hero) {
+            hero_model_->set_vector({to_video_entry(*hero, snap->arena)});
+            key_to_cells_[hero->cache_key].push_back(ModelCellRef{hero_model_, 0});
+        } else {
+            hero_model_->set_vector({});
+        }
+
+        // Continue Watching (minus the hero)
         std::vector<VideoEntry> cw_items;
         cw_items.reserve(snap->continue_watching.size());
-        for (size_t i = 0; i < snap->continue_watching.size(); ++i) {
-            const auto& item = snap->continue_watching[i];
+        for (const auto& item : snap->continue_watching) {
+            if (hero && item.cache_key == hero->cache_key) continue;
+            key_to_cells_[item.cache_key].push_back(ModelCellRef{continue_model_, cw_items.size()});
             cw_items.push_back(to_video_entry(item, snap->arena));
-            key_to_cells_[item.cache_key].push_back(ModelCellRef{continue_model_, i});
         }
         continue_model_->set_vector(std::move(cw_items));
 
@@ -91,6 +143,7 @@ public:
         // Subcategory Shelves (each backed by a persistent inner VectorModel<VideoEntry>)
         std::vector<ShelfSection> shelf_sections;
         shelf_sections.reserve(snap->shelves.size());
+        shelf_models_.clear();
         for (const auto& sh : snap->shelves) {
             auto inner_model = std::make_shared<slint::VectorModel<VideoEntry>>();
             std::vector<VideoEntry> items;
@@ -101,6 +154,7 @@ public:
                 key_to_cells_[item.cache_key].push_back(ModelCellRef{inner_model, i});
             }
             inner_model->set_vector(std::move(items));
+            shelf_models_.push_back(inner_model);
             shelf_sections.push_back(ShelfSection{
                 slint::SharedString(snap->arena.view(sh.folder_path)),
                 slint::SharedString(snap->arena.view(sh.title)),
@@ -109,6 +163,10 @@ public:
             });
         }
         shelves_model_->set_vector(std::move(shelf_sections));
+
+        refresh_now_playing();
+        rebuild_sections();
+        resolve_focus();  // §14 E8: re-resolve by (section, id) after every rebuild
     }
 
     void apply_thumbnail_updates(std::vector<mpvx::ThumbnailUpdate> updates) {
@@ -117,6 +175,20 @@ public:
             if (u.has_pixels && u.pixels.width() > 0 && u.pixels.height() > 0) {
                 img = slint::Image(u.pixels);
                 cached_images_[u.cache_key] = img;
+                // Instant hero fallback: the thumbnail, cropped to 2.39:1, until the full-size
+                // still arrives (§9.2).
+                if (u.cache_key == hero_key_ && !hero_still_is_full_) {
+                    ui_->set_picker_hero_still(slint::Image(mpvx::make_hero_still(u.pixels, 640, 268)));
+                    ui_->set_picker_has_hero_still(true);
+                }
+            }
+            if (mpvx::ambient_state(u.ambient_rgba) != mpvx::kAmbientNotComputed) {
+                ambient_by_key_[u.cache_key] = u.ambient_rgba;
+            }
+            slint::Image bleed_img;
+            if (u.has_bleed && u.bleed.width() > 0) {
+                bleed_img = slint::Image(u.bleed);
+                bleed_by_key_[u.cache_key] = bleed_img;
             }
             auto it = key_to_cells_.find(u.cache_key);
             if (it == key_to_cells_.end()) continue;
@@ -134,19 +206,52 @@ public:
                     entry.duration_sec = static_cast<float>(u.duration_sec);
                     entry.duration_text = slint::SharedString(u.duration_text);
                 }
+                if (auto r = mpvx::resolution_label(u.width, u.height); !r.empty()) entry.res_label = slint::SharedString(r);
+                if (auto c = mpvx::codec_label(u.codec); !c.empty()) entry.codec_label = slint::SharedString(c);
+                set_ambient(entry, u.ambient_rgba);
+                if (u.has_bleed) {
+                    entry.bleed = bleed_img;
+                    entry.has_bleed = true;
+                }
                 cell.model->set_row_data(cell.row_index, entry);
             }
         }
+        refresh_focused_entry();
+        refresh_now_playing();
     }
 
+    // Forget the current hero so the next snapshot requests its still again (thumbnails
+    // re-enabled in Settings).
+    void invalidate_hero() {
+        hero_key_ = 0;
+        hero_still_is_full_ = false;
+    }
+
+    // Full-size hero still from the library worker (§9.2), cropped to 2.39:1.
+    void apply_hero_still(uint64_t cache_key, slint::SharedPixelBuffer<slint::Rgba8Pixel> pixels) {
+        if (cache_key != hero_key_ || pixels.width() == 0) return;
+        hero_still_is_full_ = true;
+        ui_->set_picker_hero_still(slint::Image(pixels));
+        ui_->set_picker_has_hero_still(true);
+    }
+
+    // Column change: only the direct-video rows depend on it (§10.7 G6). Continue Watching and
+    // shelves keep their models, so shelf scroll positions and card instances survive.
     void set_grid_columns(int cols) {
-        const int clamped = std::clamp(cols, 2, 8);
+        const int clamped = std::clamp(cols, 1, 8);
         if (clamped == grid_columns_) return;
         grid_columns_ = clamped;
-        ui_->set_picker_grid_columns(grid_columns_);
         if (last_snapshot_) {
-            apply_snapshot(last_snapshot_);
+            // Drop the old row cells from the update index, then re-chunk.
+            for (auto& [key, cells] : key_to_cells_) {
+                std::erase_if(cells, [this](const ModelCellRef& c) { return row_models_.contains(c.model.get()); });
+            }
+            rebuild_direct_rows(*last_snapshot_);
+            rebuild_sections();
+            resolve_focus();
         }
+        // Acknowledge after the rows exist: Slint sizes cards from this value (G1).
+        ui_->set_picker_grid_columns(grid_columns_);
     }
 
     [[nodiscard]] std::optional<std::string> breadcrumb_path_at(int index) const {
@@ -157,11 +262,92 @@ public:
         return std::string(last_snapshot_->arena.view(last_snapshot_->breadcrumb_paths[index]));
     }
 
+    // ---------------------------------------------------------------- keyboard focus (§11)
+    void clear_focus() {
+        focus_ = {};
+        publish_focus(false);
+    }
+
+    void set_shelf_first_visible(std::string key, int index) { first_visible_[std::move(key)] = std::max(0, index); }
+
+    // 0 left, 1 right, 2 up, 3 down
+    void focus_move(int dir) {
+        if (sections_.empty()) return;
+        int si = -1;
+        int idx = -1;
+        locate_focus(si, idx);
+        if (si < 0) {
+            set_focus(0, 0, true);
+            return;
+        }
+        const Section& s = sections_[static_cast<size_t>(si)];
+        const int n = static_cast<int>(s.cells.size());
+        const int cols = std::max(1, grid_columns_);
+        switch (dir) {
+        case 0:
+            if (idx > 0) set_focus(si, idx - 1, true);
+            break;
+        case 1:
+            if (idx + 1 < n) set_focus(si, idx + 1, true);
+            break;
+        case 2:
+            if (s.kind == SectionKind::Grid && idx >= cols) {
+                set_focus(si, idx - cols, true);
+            } else if (si > 0) {
+                enter_section(si - 1, visual_column(s, idx), /*from_above=*/false);
+            }
+            break;
+        case 3:
+            if (s.kind == SectionKind::Grid && idx / cols < (n - 1) / cols) {
+                set_focus(si, std::min(n - 1, idx + cols), true);
+            } else if (si + 1 < static_cast<int>(sections_.size())) {
+                enter_section(si + 1, visual_column(s, idx), /*from_above=*/true);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    void focus_hero() {
+        if (sections_.empty()) return;
+        set_focus(0, 0, true);
+    }
+
+    // Enter on the focused card: same as a click (the resume rule is unchanged).
+    void focus_activate() {
+        auto entry = focused_entry();
+        if (!entry) return;
+        const bool resume = entry->progress >= 0.05f && entry->progress < 0.95f && !entry->watched;
+        ui_->invoke_picker_video_clicked(entry->path, resume);
+    }
+
 private:
     struct ModelCellRef {
         std::shared_ptr<slint::VectorModel<VideoEntry>> model;
         size_t row_index;
     };
+    enum class SectionKind : uint8_t { Hero, Shelf, Grid };
+    struct Section {
+        std::string key;   // "hero", "cw", "grid", or the shelf's folder path
+        SectionKind kind;
+        std::vector<ModelCellRef> cells;
+        std::vector<std::string> ids;
+    };
+    struct Focus {
+        std::string section;
+        std::string id;
+        int index = -1;  // fallback when the id disappears (§14 E8)
+    };
+
+    static void set_ambient(VideoEntry& ve, uint32_t packed) {
+        if (mpvx::ambient_state(packed) == mpvx::kAmbientValid) {
+            ve.ambient = slint::Color::from_rgb_uint8(packed & 0xFF, (packed >> 8) & 0xFF, (packed >> 16) & 0xFF);
+            ve.has_ambient = true;
+        } else if (mpvx::ambient_state(packed) == mpvx::kAmbientNeutral) {
+            ve.has_ambient = false;
+        }
+    }
 
     [[nodiscard]] VideoEntry to_video_entry(
         const mpvx::ScannedVideoItem& item,
@@ -177,6 +363,18 @@ private:
         ve.position_sec = static_cast<float>(item.position_sec);
         ve.progress = item.progress;
         ve.watched = item.watched;
+        ve.episode_line = slint::SharedString(arena.view(item.episode_line));
+        ve.episode_code = slint::SharedString(arena.view(item.episode_code));
+        ve.raw_name = slint::SharedString(arena.view(item.raw_name));
+        ve.res_label = slint::SharedString(arena.view(item.res_label));
+        ve.codec_label = slint::SharedString(arena.view(item.codec_label));
+        uint32_t ambient = item.ambient_rgba;
+        if (auto a = ambient_by_key_.find(item.cache_key); a != ambient_by_key_.end()) ambient = a->second;
+        set_ambient(ve, ambient);
+        if (auto b = bleed_by_key_.find(item.cache_key); b != bleed_by_key_.end()) {
+            ve.bleed = b->second;
+            ve.has_bleed = true;
+        }
         if (auto it = cached_images_.find(item.cache_key); it != cached_images_.end()) {
             ve.thumbnail = it->second;
             ve.has_thumbnail = true;
@@ -192,6 +390,9 @@ private:
         const size_t total = snap.direct_videos.size();
         const size_t num_rows = (total + cols - 1) / cols;
         rows.reserve(num_rows);
+        row_models_.clear();
+        grid_cells_.clear();
+        grid_cells_.reserve(total);
 
         for (size_t r = 0; r < num_rows; ++r) {
             auto row_model = std::make_shared<slint::VectorModel<VideoEntry>>();
@@ -203,24 +404,241 @@ private:
                 const auto& item = snap.direct_videos[i];
                 row_items.push_back(to_video_entry(item, snap.arena));
                 key_to_cells_[item.cache_key].push_back(ModelCellRef{row_model, i - start});
+                grid_cells_.push_back(ModelCellRef{row_model, i - start});
             }
             row_model->set_vector(std::move(row_items));
+            row_models_.insert(row_model.get());
             rows.push_back(VideoGridRow{static_cast<int>(r), row_model});
         }
         direct_rows_model_->set_vector(std::move(rows));
     }
 
+    // Up Next (§9.1): pinned per Home visit; otherwise the most recently watched in-progress
+    // video, else the newest direct video. Only on Home without a search.
+    const mpvx::ScannedVideoItem* choose_hero(const mpvx::LibraryViewSnapshot& snap) {
+        if (snap.nav_kind != mpvx::LibraryNavKind::Home || !ui_->get_picker_search_query().empty()) {
+            hero_pinned_key_ = 0;
+            return nullptr;
+        }
+        auto find = [&](uint64_t key) -> const mpvx::ScannedVideoItem* {
+            for (const auto& i : snap.continue_watching) if (i.cache_key == key) return &i;
+            for (const auto& i : snap.direct_videos) if (i.cache_key == key) return &i;
+            for (const auto& sh : snap.shelves) for (const auto& i : sh.items) if (i.cache_key == key) return &i;
+            return nullptr;
+        };
+        if (hero_pinned_key_ != 0) {
+            const auto* pinned = find(hero_pinned_key_);
+            if (pinned && !pinned->watched && pinned->progress < 0.95f) return pinned;
+        }
+        const mpvx::ScannedVideoItem* pick = nullptr;
+        if (!snap.continue_watching.empty()) {
+            pick = &snap.continue_watching.front();
+        } else {
+            for (const auto& i : snap.direct_videos) {
+                if (!pick || i.mtime_ns > pick->mtime_ns) pick = &i;
+            }
+        }
+        hero_pinned_key_ = pick ? pick->cache_key : 0;
+        return pick;
+    }
+
+    // Visual order, as VideoPicker lays it out (hero, Continue Watching, grid, shelves).
+    void rebuild_sections() {
+        sections_.clear();
+        if (!last_snapshot_) return;
+        const auto& snap = *last_snapshot_;
+        auto ids_of = [](const std::vector<ModelCellRef>& cells) {
+            std::vector<std::string> ids;
+            ids.reserve(cells.size());
+            for (const auto& c : cells) {
+                auto e = c.model->row_data(c.row_index);
+                ids.emplace_back(e ? std::string(e->id) : std::string());
+            }
+            return ids;
+        };
+        if (hero_model_->row_count() > 0) {
+            Section s{"hero", SectionKind::Hero, {ModelCellRef{hero_model_, 0}}, {}};
+            s.ids = ids_of(s.cells);
+            sections_.push_back(std::move(s));
+        }
+        if (snap.nav_kind == mpvx::LibraryNavKind::Home && continue_model_->row_count() > 0) {
+            Section s{"cw", SectionKind::Shelf, {}, {}};
+            for (size_t i = 0; i < continue_model_->row_count(); ++i) s.cells.push_back({continue_model_, i});
+            s.ids = ids_of(s.cells);
+            sections_.push_back(std::move(s));
+        }
+        if (!grid_cells_.empty()) {
+            Section s{"grid", SectionKind::Grid, grid_cells_, {}};
+            s.ids = ids_of(s.cells);
+            sections_.push_back(std::move(s));
+        }
+        for (size_t k = 0; k < snap.shelves.size() && k < shelf_models_.size(); ++k) {
+            Section s{std::string(snap.arena.view(snap.shelves[k].folder_path)), SectionKind::Shelf, {}, {}};
+            for (size_t i = 0; i < shelf_models_[k]->row_count(); ++i) s.cells.push_back({shelf_models_[k], i});
+            if (s.cells.empty()) continue;
+            s.ids = ids_of(s.cells);
+            sections_.push_back(std::move(s));
+        }
+    }
+
+    void locate_focus(int& si, int& idx) const {
+        si = -1;
+        idx = -1;
+        if (focus_.section.empty()) return;
+        for (size_t k = 0; k < sections_.size(); ++k) {
+            if (sections_[k].key != focus_.section) continue;
+            const auto& ids = sections_[k].ids;
+            for (size_t i = 0; i < ids.size(); ++i) {
+                if (ids[i] == focus_.id) {
+                    si = static_cast<int>(k);
+                    idx = static_cast<int>(i);
+                    return;
+                }
+            }
+        }
+    }
+
+    // After a rebuild: same (section, id), else the same index in the same section, else none.
+    void resolve_focus() {
+        if (focus_.section.empty()) {
+            publish_focus(false);
+            return;
+        }
+        int si = -1;
+        int idx = -1;
+        locate_focus(si, idx);
+        if (si >= 0) {
+            set_focus(si, idx, false);
+            return;
+        }
+        for (size_t k = 0; k < sections_.size(); ++k) {
+            if (sections_[k].key == focus_.section && !sections_[k].cells.empty()) {
+                set_focus(static_cast<int>(k), std::clamp(focus_.index, 0, static_cast<int>(sections_[k].cells.size()) - 1), false);
+                return;
+            }
+        }
+        clear_focus();
+    }
+
+    [[nodiscard]] int visual_column(const Section& s, int idx) const {
+        switch (s.kind) {
+        case SectionKind::Hero: return 0;
+        case SectionKind::Grid: return idx % std::max(1, grid_columns_);
+        case SectionKind::Shelf: {
+            const auto it = first_visible_.find(s.key);
+            return std::max(0, idx - (it != first_visible_.end() ? it->second : 0));
+        }
+        }
+        return 0;
+    }
+
+    void enter_section(int si, int col, bool from_above) {
+        const Section& t = sections_[static_cast<size_t>(si)];
+        const int n = static_cast<int>(t.cells.size());
+        if (n == 0) return;
+        int idx = 0;
+        switch (t.kind) {
+        case SectionKind::Hero: idx = 0; break;
+        case SectionKind::Grid: {
+            const int cols = std::max(1, grid_columns_);
+            if (from_above) {
+                idx = std::min(col, n - 1);
+            } else {
+                const int last_row_start = ((n - 1) / cols) * cols;
+                idx = std::min(last_row_start + col, n - 1);
+            }
+            break;
+        }
+        case SectionKind::Shelf: {
+            const auto it = first_visible_.find(t.key);
+            idx = std::min(n - 1, (it != first_visible_.end() ? it->second : 0) + col);
+            break;
+        }
+        }
+        set_focus(si, idx, true);
+    }
+
+    void set_focus(int si, int idx, bool scroll) {
+        const Section& s = sections_[static_cast<size_t>(si)];
+        focus_.section = s.key;
+        focus_.id = s.ids[static_cast<size_t>(idx)];
+        focus_.index = idx;
+        publish_focus(scroll);
+    }
+
+    [[nodiscard]] std::optional<VideoEntry> focused_entry() const {
+        int si = -1;
+        int idx = -1;
+        locate_focus(si, idx);
+        if (si < 0) return std::nullopt;
+        const auto& c = sections_[static_cast<size_t>(si)].cells[static_cast<size_t>(idx)];
+        return c.model->row_data(c.row_index);
+    }
+
+    void refresh_focused_entry() {
+        if (auto e = focused_entry()) ui_->set_picker_focused_entry(*e);
+    }
+
+    void publish_focus(bool scroll) {
+        ui_->set_picker_focused_section(slint::SharedString(focus_.section));
+        ui_->set_picker_focused_id(slint::SharedString(focus_.id));
+        if (auto e = focused_entry()) ui_->set_picker_focused_entry(*e);
+        if (scroll && focus_.section == "grid" && focus_.index >= 0) {
+            ui_->set_picker_grid_scroll_row(focus_.index / std::max(1, grid_columns_));
+            ui_->set_picker_grid_scroll_serial(++grid_scroll_serial_);
+        }
+    }
+
+    // Bleed of the playing video, behind the library while the mini player runs (§6.3).
+    void refresh_now_playing() {
+        const std::string playing = active_media_path_ ? *active_media_path_ : std::string();
+        uint64_t key = 0;
+        if (!playing.empty() && last_snapshot_) {
+            const auto& snap = *last_snapshot_;
+            auto check = [&](const mpvx::ScannedVideoItem& i) {
+                if (snap.arena.view(i.path) != playing) return false;
+                key = i.cache_key;
+                return true;
+            };
+            bool found = false;
+            for (const auto& i : snap.continue_watching) if (!found) found = check(i);
+            for (const auto& i : snap.direct_videos) if (!found) found = check(i);
+            for (const auto& sh : snap.shelves) for (const auto& i : sh.items) if (!found) found = check(i);
+        }
+        const auto it = key != 0 ? bleed_by_key_.find(key) : bleed_by_key_.end();
+        const bool has = it != bleed_by_key_.end();
+        ui_->set_picker_now_playing_has_bleed(has);
+        if (has) ui_->set_picker_now_playing_bleed(it->second);
+    }
+
     slint::ComponentHandle<MainWindow> ui_;
+    std::shared_ptr<mpvx::LibraryService> library_;
+    std::shared_ptr<const std::string> active_media_path_;
     std::shared_ptr<slint::VectorModel<FolderNode>> folders_model_;
     std::shared_ptr<slint::VectorModel<slint::SharedString>> breadcrumbs_model_;
     std::shared_ptr<slint::VectorModel<VideoEntry>> continue_model_;
     std::shared_ptr<slint::VectorModel<VideoGridRow>> direct_rows_model_;
     std::shared_ptr<slint::VectorModel<ShelfSection>> shelves_model_;
+    std::shared_ptr<slint::VectorModel<VideoEntry>> hero_model_;
+    std::vector<std::shared_ptr<slint::VectorModel<VideoEntry>>> shelf_models_;
+    std::unordered_set<const void*> row_models_;
+    std::vector<ModelCellRef> grid_cells_;
 
     int grid_columns_{4};
     std::shared_ptr<const mpvx::LibraryViewSnapshot> last_snapshot_;
     std::unordered_map<uint64_t, std::vector<ModelCellRef>> key_to_cells_;
     std::unordered_map<uint64_t, slint::Image> cached_images_;
+    std::unordered_map<uint64_t, uint32_t> ambient_by_key_;
+    std::unordered_map<uint64_t, slint::Image> bleed_by_key_;
+
+    uint64_t hero_key_{0};
+    uint64_t hero_pinned_key_{0};
+    bool hero_still_is_full_{false};
+
+    std::vector<Section> sections_;
+    Focus focus_;
+    std::unordered_map<std::string, int> first_visible_;
+    int grid_scroll_serial_{0};
 };
 
 // Render-target state of the mini player (docs/mini-player-ui-spec.md §5.2).
@@ -508,6 +926,16 @@ private:
     bool fps_cap_{false};
 };
 
+// A file or folder picker could not be shown at all (no portal, zenity or kdialog). Callable
+// from the dialog thread: the toast is posted to the GUI thread.
+void show_no_picker_toast(std::weak_ptr<mpvx::app::SettingsController> settings_weak) {
+    slint::invoke_from_event_loop([settings_weak = std::move(settings_weak)]() {
+        if (auto s = settings_weak.lock()) {
+            s->show_notice("No file picker is available. Install xdg-desktop-portal, zenity or kdialog.");
+        }
+    });
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -529,6 +957,10 @@ int main(int argc, char* argv[]) {
     }
     const mpvx::Config& cfg = config_store->config();
 
+    // Renderer policy (docs/glass-visual-language-ui-spec.md §3.2): must run before any Slint
+    // object exists, because select_backend() only works before the first window.
+    auto renderer_boot = mpvx::app::RendererBoot::start(state_path, initial_state, argv);
+
     auto main_window = MainWindow::create();
     auto ui_weak = slint::ComponentWeakHandle(main_window);
 
@@ -537,6 +969,8 @@ int main(int argc, char* argv[]) {
     auto library = std::make_shared<mpvx::LibraryService>();
     auto picker_ui = std::make_shared<PickerUiController>(main_window);
     auto active_media_path = std::make_shared<std::string>();
+    picker_ui->set_library(library);
+    picker_ui->set_active_media_path(active_media_path);
 
     auto init_res = player->initialize(mpvx::app::player_options(cfg, initial_state));
     if (!init_res.has_value()) {
@@ -552,6 +986,12 @@ int main(int argc, char* argv[]) {
     lib_callbacks.on_thumbnail_updates = [picker_ui](std::vector<mpvx::ThumbnailUpdate> updates) {
         picker_ui->apply_thumbnail_updates(std::move(updates));
     };
+    // Hero still (glass spec §9.2): produced on the thumbnail worker, applied on the GUI thread.
+    lib_callbacks.on_hero_still = [picker_ui](uint64_t key, slint::SharedPixelBuffer<slint::Rgba8Pixel> pixels) {
+        slint::invoke_from_event_loop([picker_ui, key, pixels = std::move(pixels)]() mutable {
+            picker_ui->apply_hero_still(key, std::move(pixels));
+        });
+    };
     std::weak_ptr<mpvx::LibraryService> lib_weak = library;
     lib_callbacks.on_schedule_ui_flush = [lib_weak]() {
         slint::invoke_from_event_loop([lib_weak]() {
@@ -560,6 +1000,8 @@ int main(int argc, char* argv[]) {
             }
         });
     };
+    // Before the first scan: a disabled thumbnails setting must hold from the first frame.
+    if (!cfg.library.thumbnails) library->set_thumbnails_enabled(false);
     library->initialize(std::move(lib_callbacks),
                         cfg.library.root.empty() ? std::nullopt : std::optional(cfg.library.root));
     (void)player->set_loop_mode(mpvx::enum_cast<mpvx::LoopMode>(cfg.playback.loop_mode));
@@ -567,18 +1009,103 @@ int main(int argc, char* argv[]) {
     auto config_persistence = std::make_shared<mpvx::app::ConfigPersistence>(config_store, library);
     config_store->on_dirty = [config_persistence]() { config_persistence->schedule(); };
 
+    // Settings view (spec §3, §5): every side effect that needs the player, library or
+    // renderer goes through this runtime table.
+    mpvx::app::SettingsRuntime settings_runtime{
+        .set_mpv_property = [player](std::string_view name, std::string value) {
+            (void)player->set_property_async(name, value);
+        },
+        .set_loop_mode = [player](mpvx::LoopModeSetting m) {
+            (void)player->set_loop_mode(mpvx::enum_cast<mpvx::LoopMode>(m));
+        },
+        .set_library_root =
+            [library, ui_weak](const std::filesystem::path& root) {
+                library->set_root(root);
+                std::error_code ec;
+                if (auto ui = ui_weak.lock()) (*ui)->set_library_root_missing(!std::filesystem::is_directory(root, ec));
+            },
+        .default_library_root = []() { return mpvx::resolve_xdg_videos_dir(); },
+        .set_thumbnails_enabled =
+            [library, picker_ui](bool on) {
+                // Re-enabled: the refreshed snapshot must ask for the hero still again.
+                if (on) picker_ui->invalidate_hero();
+                library->set_thumbnails_enabled(on);
+            },
+        .clear_watch_history = [library]() { library->clear_watch_history(); },
+        .clear_thumbnail_cache = [library]() { library->clear_thumbnail_cache(); },
+        .query_thumbnail_cache_size =
+            [library](std::function<void(uint64_t)> done) {
+                library->request_thumbnail_cache_size([done = std::move(done)](uint64_t bytes) {
+                    slint::invoke_from_event_loop([done, bytes]() { done(bytes); });
+                });
+            },
+        .pick_folder =
+            [library](std::function<void(mpvx::DialogResult)> done) {
+                library->open_external_folder_dialog([done = std::move(done)](mpvx::DialogResult result) {
+                    slint::invoke_from_event_loop([done, result = std::move(result)]() { done(result); });
+                });
+            },
+        .open_config_file =
+            [library](const std::filesystem::path& path, std::string content) {
+                // On T3, in order with the debounced config save: create if missing, then xdg-open.
+                library->open_file_creating(path, std::move(content));
+            },
+        .set_video_handoff_paused =
+            [renderer](bool paused) {
+                renderer->set_handoff_paused(paused);
+                if (!paused) renderer->request_redraw();
+            },
+        .retry_gpu_renderer = [renderer_boot]() { renderer_boot->reset_to_gpu(); },
+    };
+    auto settings = mpvx::app::SettingsController::install(main_window, config_store, config_persistence,
+                                                           std::move(settings_runtime));
+
     // Keyboard: the C++ keymap replaces the former Slint if-chain (spec §8.7).
+    std::weak_ptr<mpvx::app::SettingsController> settings_weak = settings;
     auto keys = mpvx::app::KeyController::install(
         main_window, cfg.keybinds,
         {.default_speed = [config_store]() { return config_store->config().playback.speed; },
-         .open_settings = {},
-         .back_in_settings = {}});
-    config_store->on_keymap_changed = [keys, config_store]() { keys->set_keymap(config_store->config().keybinds); };
+         .open_settings =
+             [settings_weak]() {
+                 if (auto s = settings_weak.lock()) s->open(mpvx::SettingsPage::Overview);
+             },
+         .back_in_settings =
+             [settings_weak]() {
+                 auto s = settings_weak.lock();
+                 if (s) s->close();
+                 return s != nullptr;
+             }});
+    // Every surface that shows a shortcut follows the keymap: the dispatcher, the Keybinds
+    // rows, the App Menu list and the tooltip hints (§6.8).
+    config_store->on_keymap_changed = [keys, settings_weak, config_store]() {
+        keys->set_keymap(config_store->config().keybinds);
+        if (auto s = settings_weak.lock()) s->on_keymap_changed();
+    };
     main_window->on_refresh_library_clicked([library]() { library->request_refresh(); });
 
     mpvx::app::apply_preferences(*main_window, cfg);
     mpvx::app::apply_session_defaults(*main_window, cfg);
     mpvx::app::apply_state(*main_window, cfg, initial_state);
+    settings->show_startup_problems();
+
+    // Render tier (§3.2): chrome stays solid until the first frame confirms the renderer.
+    renderer_boot->persist = [library, state_path, initial_state](const mpvx::RendererState& r) {
+        mpvx::State st = initial_state;
+        st.renderer = r;
+        library->write_file(state_path, mpvx::serialize_state(st));
+    };
+    renderer_boot->attach(*main_window, [ui_weak](mpvx::app::RenderTier tier, std::string label, bool demoted) {
+        auto ui = ui_weak.lock();
+        if (!ui) return;
+        (*ui)->global<Theme>().set_render_tier(static_cast<int>(tier));
+        (*ui)->set_about_renderer(slint::SharedString(label));
+        (*ui)->set_about_renderer_demoted(demoted);
+    });
+    {
+        // A missing library root shows the picker's empty state plus a Settings link (§10).
+        std::error_code ec;
+        main_window->set_library_root_missing(!std::filesystem::is_directory(library->videos_root(), ec));
+    }
 
 
     // Mini player state machine; also owns render-target sizing (largest video-aspect
@@ -927,21 +1454,26 @@ int main(int argc, char* argv[]) {
         (void)player->set_subtitle_track(sid);
     });
 
-    main_window->on_load_external_subtitle_clicked([player, library, ui_weak]() {
-        library->open_media_file_dialog("Select External Subtitle File", [player, ui_weak](std::optional<std::string> chosen) {
-            if (chosen.has_value()) {
-                std::string path = std::move(*chosen);
-                slint::invoke_from_event_loop([player, path = std::move(path)]() {
+    main_window->on_load_external_subtitle_clicked([player, library, active_media_path, settings_weak]() {
+        // Subtitles usually sit next to the video, so start the picker in its folder.
+        mpvx::DialogRequest request{
+            .title = "Select External Subtitle File",
+            .directory = false,
+            .start_dir = mpvx::picker_start_dir_for(*active_media_path),
+            .filters = mpvx::subtitle_file_filters(),
+        };
+        library->open_media_file_dialog(std::move(request), [player, settings_weak](mpvx::DialogResult result) {
+                if (result.status == mpvx::DialogStatus::Unavailable) {
+                    show_no_picker_toast(settings_weak);
+                    return;
+                }
+                if (result.status != mpvx::DialogStatus::Selected) {
+                    return;
+                }
+                slint::invoke_from_event_loop([player, path = std::move(result.path)]() {
                     (void)player->add_subtitle_file(path);
                 });
-            } else {
-                slint::invoke_from_event_loop([ui_weak]() {
-                    if (auto ui_opt = ui_weak.lock()) {
-                        (*ui_opt)->set_active_popover(ActivePopover::OpenUrlModal);
-                    }
-                });
-            }
-        });
+            });
     });
 
     main_window->on_audio_track_selected([player](int aid) {
@@ -986,9 +1518,14 @@ int main(int argc, char* argv[]) {
     });
 
     main_window->on_open_file_clicked([player, library, ui_weak, mini, active_media_path]() {
-        library->open_media_file_dialog("Open Media File", [player, library, ui_weak, mini, active_media_path](std::optional<std::string> chosen) {
-            if (chosen.has_value()) {
-                std::string path = std::move(*chosen);
+        mpvx::DialogRequest request{
+            .title = "Open Media File", .directory = false, .start_dir = {}, .filters = mpvx::video_file_filters()};
+        library->open_media_file_dialog(std::move(request), [player, library, ui_weak, mini, active_media_path](mpvx::DialogResult result) {
+            if (result.status == mpvx::DialogStatus::Cancelled) {
+                return;
+            }
+            if (result.status == mpvx::DialogStatus::Selected) {
+                std::string path = std::move(result.path);
                 slint::invoke_from_event_loop([player, library, ui_weak, mini, active_media_path, path = std::move(path)]() {
                     mini->leave_for_load();
                     if (!active_media_path->empty()) {
@@ -1086,18 +1623,32 @@ int main(int argc, char* argv[]) {
     main_window->on_picker_grid_columns_changed([picker_ui](int cols) {
         picker_ui->set_grid_columns(cols);
     });
+    // Keyboard focus in the library (glass spec §11).
+    main_window->on_picker_focus_move([picker_ui](int dir) { picker_ui->focus_move(dir); });
+    main_window->on_picker_focus_activate([picker_ui]() { picker_ui->focus_activate(); });
+    main_window->on_picker_focus_hero([picker_ui]() { picker_ui->focus_hero(); });
+    main_window->on_picker_shelf_first_visible_changed([picker_ui](slint::SharedString key, int idx) {
+        picker_ui->set_shelf_first_visible(std::string(key), idx);
+    });
 
-    main_window->on_picker_search_changed([library](slint::SharedString query) {
+    main_window->on_picker_search_changed([library, picker_ui](slint::SharedString query) {
+        picker_ui->clear_focus();
         library->set_search_query(std::string(query));
     });
 
-    main_window->on_picker_sort_changed([library](PickerSortMode mode) {
+    main_window->on_picker_sort_changed([library, picker_ui](PickerSortMode mode) {
+        picker_ui->clear_focus();
         library->set_sort_mode(mpvx::enum_cast<mpvx::LibrarySortMode>(mode));
     });
 
-    main_window->on_picker_open_external_folder([library]() {
-        library->open_external_folder_dialog([library](std::string dir) {
-            slint::invoke_from_event_loop([library, dir = std::move(dir)]() {
+    main_window->on_picker_open_external_folder([library, settings_weak]() {
+        library->open_external_folder_dialog([library, settings_weak](mpvx::DialogResult result) {
+            if (result.status == mpvx::DialogStatus::Unavailable) {
+                show_no_picker_toast(settings_weak);
+                return;
+            }
+            if (result.status != mpvx::DialogStatus::Selected) return;
+            slint::invoke_from_event_loop([library, dir = std::move(result.path)]() {
                 library->navigate(mpvx::LibraryNavKind::Folder, dir);
             });
         });
@@ -1173,6 +1724,50 @@ int main(int argc, char* argv[]) {
         main_window->set_view_mode(AppViewMode::Picker);
     }
 
+#ifndef NDEBUG
+    // Debug-only visual check (docs/glass-visual-language-ui-spec.md §17): writes a PPM of the
+    // window after MPVX_DEBUG_SNAPSHOT_MS (default 3000), then quits if MPVX_DEBUG_SNAPSHOT_QUIT.
+    // MPVX_DEBUG_RETURN_MS: return to the library after N ms (shows the mini player when a
+    // video was passed on the command line).
+    if (const char* settings_page = std::getenv("MPVX_DEBUG_SETTINGS")) {
+        const auto page = std::string_view(settings_page) == "overview" ? SettingsCategory::Overview
+                                                                        : SettingsCategory::General;
+        slint::Timer::single_shot(std::chrono::milliseconds(1500), [ui_weak, page]() {
+            if (auto ui = ui_weak.lock()) (*ui)->invoke_settings_opened(page);
+        });
+    }
+    if (const char* ret_ms = std::getenv("MPVX_DEBUG_RETURN_MS")) {
+        slint::Timer::single_shot(std::chrono::milliseconds(std::atoi(ret_ms)), [ui_weak]() {
+            if (auto ui = ui_weak.lock()) (*ui)->invoke_return_to_picker_clicked();
+        });
+    }
+    if (const char* snap_path = std::getenv("MPVX_DEBUG_SNAPSHOT"); snap_path != nullptr && snap_path[0] != '\0') {
+        const char* ms_env = std::getenv("MPVX_DEBUG_SNAPSHOT_MS");
+        const int ms = ms_env ? std::atoi(ms_env) : 3000;
+        const bool quit = std::getenv("MPVX_DEBUG_SNAPSHOT_QUIT") != nullptr;
+        slint::Timer::single_shot(std::chrono::milliseconds(ms), [ui_weak, path = std::string(snap_path), quit]() {
+            auto ui = ui_weak.lock();
+            if (!ui) return;
+            auto snap = (*ui)->window().take_snapshot();
+            if (!snap) std::println(stderr, "[mpvx] debug snapshot: take_snapshot() returned nothing");
+            if (snap) {
+                if (FILE* f = std::fopen(path.c_str(), "wb")) {
+                    std::fprintf(f, "P6 %u %u 255\n", snap->width(), snap->height());
+                    for (auto p = snap->begin(); p != snap->end(); ++p) {
+                        const unsigned char rgb[3]{p->r, p->g, p->b};
+                        std::fwrite(rgb, 1, 3, f);
+                    }
+                    std::fclose(f);
+                    std::println(stderr, "[mpvx] debug snapshot: wrote {} ({}x{})", path, snap->width(), snap->height());
+                } else {
+                    std::println(stderr, "[mpvx] debug snapshot: cannot open {}", path);
+                }
+            }
+            if (quit) (*ui)->hide();
+        });
+    }
+#endif
+
     std::println("[mpvx] Launching GUI event loop...");
     main_window->run();
 
@@ -1182,7 +1777,10 @@ int main(int argc, char* argv[]) {
     }
     // A pending debounce and the remembered state go out before T3's own shutdown flush.
     config_persistence->flush();
-    library->write_file(state_path, mpvx::serialize_state(mpvx::app::capture_state(*main_window, *player, initial_state)));
+    mpvx::State final_state = mpvx::app::capture_state(*main_window, *player, initial_state);
+    renderer_boot->finish_clean();
+    final_state.renderer = renderer_boot->state();
+    library->write_file(state_path, mpvx::serialize_state(final_state));
     library->shutdown();
     const auto render_stats = renderer->stats();
     std::println("[mpvx] Renderer: {} frames rendered, {} pixel-buffer allocations",

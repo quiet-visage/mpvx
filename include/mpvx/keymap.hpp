@@ -339,6 +339,15 @@ enum class Action : uint16_t {
     OpenFile       [[=cfg::label("Open file"), =Group::Library, =Ctx::Global]],
     OpenFolder     [[=cfg::label("Open folder"), =Group::Library, =Ctx::Picker]],
     OpenUrl        [[=cfg::label("Open URL"), =Group::Library, =Ctx::Global]],
+    // Keyboard focus in the library grid (docs/glass-visual-language-ui-spec.md §11.1).
+    // Arrows are free in Picker: the player binds them only in Ctx::Player.
+    FocusLeft       [[=cfg::label("Focus left"), =Group::Library, =Ctx::Picker, =Repeat::Allow, =bind("Left")]],
+    FocusRight      [[=cfg::label("Focus right"), =Group::Library, =Ctx::Picker, =Repeat::Allow, =bind("Right")]],
+    FocusUp         [[=cfg::label("Focus up"), =Group::Library, =Ctx::Picker, =Repeat::Allow, =bind("Up")]],
+    FocusDown       [[=cfg::label("Focus down"), =Group::Library, =Ctx::Picker, =Repeat::Allow, =bind("Down")]],
+    ActivateFocused [[=cfg::label("Play focused video"), =Group::Library, =Ctx::Picker, =bind("Enter")]],
+    FocusedMenu     [[=cfg::label("Focused video menu"), =Group::Library, =Ctx::Picker, =bind("Shift+F10")]],
+    FocusUpNext     [[=cfg::label("Focus Up Next"), =Group::Library, =Ctx::Picker, =bind("Home")]],
     // Mini Player
     MiniPlayPause    [[=cfg::label("Play / Pause (mini)"), =Group::MiniPlayer, =Ctx::Mini, =bind("Space")]],
     PauseAndMinimize [[=cfg::label("Pause and minimize"), =Group::MiniPlayer, =Ctx::Mini, =bind("Ctrl+W")]],

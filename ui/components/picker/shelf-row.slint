@@ -5,13 +5,25 @@ export component ShelfRow inherits Rectangle {
     in property <ShelfSection> section;
     in property <bool> show-see-all: true;
     in property <length> card-width: 224px;
+    // Keyboard focus (docs/glass-visual-language-ui-spec.md §11.2): this shelf's section key and
+    // the focused (section, id).
+    in property <string> section-key: root.section.folder-path;
+    in property <string> focused-section: "";
+    in property <string> focused-id: "";
 
     callback see-all-clicked(string /* folder_path */);
     callback video-clicked(string /* path */, bool /* resume */);
     callback request-thumbnail(string /* id */, string /* path */);
     callback context-menu-requested(VideoEntry, length, length);
+    callback hover-changed(VideoEntry, bool);
+    callback focus-scroll-request(length, length, length, length);
+    // First fully visible card index; fires only when it changes (§11.2 Up/Down mapping).
+    callback first-visible-changed(string /* section key */, int);
+    callback scrolled();
 
-    height: root.section.items.length > 0 ? (root.card-width * 9 / 16 + 106px) : 44px;
+    property <length> stride: root.card-width + Theme.card-gap;
+
+    height: root.section.items.length > 0 ? (40px + Theme.card-height(root.card-width) + 8px) : 44px;
 
     VerticalLayout {
         spacing: 12px;
@@ -19,8 +31,8 @@ export component ShelfRow inherits Rectangle {
         // Shelf Header
         HorizontalLayout {
             height: 28px;
-            padding-left: 4px;
-            padding-right: 4px;
+            padding-left: 2px;
+            padding-right: 0px;
             alignment: space-between;
 
             HorizontalLayout {
@@ -29,8 +41,8 @@ export component ShelfRow inherits Rectangle {
 
                 Text {
                     text: root.section.title;
-                    font-size: 15px;
-                    font-weight: 600;
+                    font-size: 17px;
+                    font-weight: 650;
                     color: Theme.text-primary;
                     vertical-alignment: center;
                 }
@@ -47,16 +59,19 @@ export component ShelfRow inherits Rectangle {
             if root.show-see-all : Rectangle {
                 width: see-all-layout.preferred-width + 12px;
                 height: 28px;
-                border-radius: 6px;
-                background: see-all-touch.has-hover ? Theme.popover-item-hover : transparent;
-                animate background { duration: 120ms; easing: ease-out; }
+                border-radius: 14px;
+                background: see-all-touch.has-hover ? Theme.glass-hover : transparent;
+                animate background { duration: Theme.motion-fast; easing: ease-out; }
+                accessible-role: button;
+                accessible-label: "See all " + root.section.title;
+                accessible-action-default => { root.see-all-clicked(root.section.folder-path); }
 
                 see-all-layout := HorizontalLayout {
-                    padding-left: 6px;
+                    padding-left: 8px;
                     padding-right: 6px;
                     spacing: see-all-touch.has-hover ? 4px : 2px;
                     alignment: center;
-                    animate spacing { duration: 120ms; easing: ease-out; }
+                    animate spacing { duration: Theme.motion-fast; easing: ease-out; }
 
                     Text {
                         text: "See all";
@@ -71,7 +86,7 @@ export component ShelfRow inherits Rectangle {
                         width: 14px;
                         height: 14px;
                         y: (parent.height - self.height) / 2;
-                        colorize: see-all-touch.has-hover ? Theme.text-primary : Theme.text-muted;
+                        colorize: see-all-touch.has-hover ? Theme.icon-primary : Theme.icon-muted;
                     }
                 }
 
@@ -84,27 +99,45 @@ export component ShelfRow inherits Rectangle {
             }
         }
 
-        // Horizontal Scrollable Shelf Cards
+        // Horizontal Scrollable Shelf Cards. Extra vertical room lets the hover lift (−2px) and
+        // the focus ring (3px) draw without being clipped.
         if root.section.items.length > 0 : Rectangle {
-            height: root.card-width * 9 / 16 + 58px;
+            height: Theme.card-height(root.card-width) + 8px;
             clip: true;
 
             shelf-flick := Flickable {
                 width: 100%;
                 height: 100%;
-                content-width: max(self.width, root.section.items.length * (root.card-width + 16px));
+                // n cards and n − 1 gaps: the last card ends flush with the grid (§10.7 G8).
+                content-width: max(self.width, root.section.items.length * root.stride - Theme.card-gap);
                 content-height: self.height;
+                changed content-x => { root.scrolled(); }
+                property <int> first-visible: self.content-x >= 0px ? 0 : Math.ceil(-self.content-x / root.stride);
+                changed first-visible => { root.first-visible-changed(root.section-key, self.first-visible); }
 
                 HorizontalLayout {
-                    spacing: 16px;
+                    y: 4px;
+                    height: Theme.card-height(root.card-width);
+                    spacing: Theme.card-gap;
                     alignment: start;
 
                     for item in root.section.items : VideoCard {
                         entry: item;
                         card-width: root.card-width;
+                        focused: root.focused-section == root.section-key && root.focused-id == item.id;
                         clicked(path, resume) => { root.video-clicked(path, resume); }
                         request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
                         context-menu-requested(e, x, y) => { root.context-menu-requested(e, x, y); }
+                        hover-changed(e, h) => { root.hover-changed(e, h); }
+                        focus-scroll-request(ax, ay, w, h) => {
+                            // Horizontal: bring the focused card fully into the shelf.
+                            if (ax < shelf-flick.absolute-position.x) {
+                                shelf-flick.content-x += shelf-flick.absolute-position.x - ax;
+                            } else if (ax + w > shelf-flick.absolute-position.x + shelf-flick.width) {
+                                shelf-flick.content-x -= ax + w - (shelf-flick.absolute-position.x + shelf-flick.width);
+                            }
+                            root.focus-scroll-request(ax, ay, w, h);
+                        }
                     }
                 }
             }

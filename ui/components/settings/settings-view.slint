@@ -1,0 +1,635 @@
+import { GlassSurface, GlassLevel } from "../glass-surface.slint";
+import {
+    Theme,
+    SettingsCategory,
+    SettingRow,
+    CategoryCard,
+    ConfigProblem,
+    KeyInput,
+    KeybindRow,
+    CaptureView,
+    CaptureState,
+} from "../../theme.slint";
+import { Breadcrumbs } from "../breadcrumbs.slint";
+import { SettingsRail } from "settings-rail.slint";
+import { OverviewPage } from "overview-page.slint";
+import { SettingRowView } from "setting-row.slint";
+import { Banner } from "banner.slint";
+import { SecondaryButton, ConfirmButton } from "buttons.slint";
+import { PageHeader } from "page-header.slint";
+import { KeybindsPage } from "keybinds-page.slint";
+
+// Settings layer root (docs/configuration-ui-spec.md §3, §5): rail + breadcrumbs + page
+// switch, and the FocusScope that owns Settings' fixed keys (§3.9). Instantiated only while
+// Settings is open (`if root.settings-open`), so it costs nothing when closed.
+
+// A group of settings rows on a glass card, the same surface as the library cards
+// (docs/glass-visual-language-ui-spec.md §5, one surface system). Rows hover at radius 8,
+// concentric with the card (14) at 6px padding.
+component RowList inherits Rectangle {
+    in property <[SettingRow]> rows;
+    in property <bool> show-category: false;
+    in property <int> flash-id: -1;
+    in property <int> flash-serial: 0;
+    callback bool-changed(int, bool);
+    callback number-changed(int, float);
+    callback choice-changed(int, int);
+    callback text-committed(int, string);
+    callback reset(int);
+    callback action(int);
+    callback reveal(int);
+
+    height: root.rows.length > 0 ? list.preferred-height + 2 * Theme.card-pad : 0px;
+
+    if root.rows.length > 0 : GlassSurface {
+        width: 100%;
+        height: 100%;
+        level: GlassLevel.Card;
+        radius: Theme.card-radius-outer;
+    }
+
+    list := VerticalLayout {
+        x: Theme.card-pad;
+        y: Theme.card-pad;
+        width: parent.width - 2 * Theme.card-pad;
+        height: self.preferred-height;
+        spacing: 2px;
+        for row in root.rows : SettingRowView {
+            model: row;
+            show-category: root.show-category;
+            flash-serial: row.id == root.flash-id ? root.flash-serial : 0;
+            bool-changed(v) => { root.bool-changed(row.id, v); }
+            number-changed(v) => { root.number-changed(row.id, v); }
+            choice-changed(i) => { root.choice-changed(row.id, i); }
+            text-committed(t) => { root.text-committed(row.id, t); }
+            reset => { root.reset(row.id); }
+            action => { root.action(row.id); }
+            reveal => { root.reveal(row.id); }
+        }
+    }
+}
+
+export component SettingsView inherits Rectangle {
+    in property <SettingsCategory> category: SettingsCategory.General;
+    in property <[string]> breadcrumbs: [];
+    in property <string> location-label: "";
+    in property <[SettingRow]> rows: [];
+    in property <[CategoryCard]> cards: [];
+    in property <string> search-query: "";
+    in property <[ConfigProblem]> problems: [];
+    in property <int> problem-count: 0;
+    in-out property <bool> problems-expanded: false;
+    in property <string> readonly-reason: "";
+    in property <string> config-path: "";
+    in property <string> about-build: "";
+    in property <string> about-renderer: "";
+    // The library's spatial bleed, positioned in this view's coordinates so it continues the
+    // backdrop seen behind the rail (one surface system, glass spec §6).
+    in property <image> bleed;
+    in property <bool> has-bleed: false;
+    in property <length> bleed-y: 0px;
+    in property <length> bleed-h: 0px;
+    in property <bool> about-renderer-demoted: false;
+    in property <int> flash-id: -1;
+    in property <int> flash-serial: 0;
+    in property <length> window-width: 1280px;
+    // Keybinds page (§3.5)
+    in property <[KeybindRow]> keybind-rows: [];
+    in property <CaptureView> capture;
+    in property <int> scroll-serial: 0;        // changes on navigation: scroll to the top
+    in property <int> keybind-scroll-row: -1;
+    in property <int> keybind-scroll-row-serial: 0;
+    in property <int> focus-serial: 0;         // changes: focus returns to the page
+    // The rail collapses below 880px; the Toggle sidebar binding flips this (as in the picker).
+    in-out property <bool> rail-override: false;
+
+    callback category-selected(SettingsCategory);
+    callback breadcrumb-clicked(int);
+    callback close-requested();
+    callback clear-search();
+    callback focus-search();
+    callback setting-bool-changed(int, bool);
+    callback setting-number-changed(int, float);
+    callback setting-choice-changed(int, int);
+    callback setting-text-committed(int, string);
+    callback setting-reset(int);
+    callback setting-action(int);
+    callback setting-reveal(int);
+    callback command(string);              // About page and banner buttons
+    callback key-forward(KeyInput) -> bool; // keys Settings does not own go to the dispatcher
+    callback capture-started(int /* action */, int /* slot */);
+    callback capture-input(KeyInput) -> bool;
+    callback capture-cancelled();
+    callback conflict-resolved(bool /* replace */);
+    callback keybind-removed(int /* action */, int /* slot */);
+    callback keybind-reset(int /* action */);
+    callback keybinds-reset-all();
+    callback group-scrolled(string);
+
+    property <bool> rail-collapsed: (root.window-width < Theme.settings-rail-collapse-width) != root.rail-override;
+    property <length> content-width: min(Theme.settings-content-max-width,
+        root.window-width - 38px - (root.rail-collapsed ? Theme.settings-rail-collapsed-width : Theme.sidebar-width)) - 16px;
+
+    background: Theme.canvas-bg;
+    accessible-role: groupbox;
+    accessible-label: "Settings";
+
+    if Theme.ambient-enabled && root.has-bleed : Image {
+        y: root.bleed-y;
+        width: root.width;
+        height: root.bleed-h;
+        source: root.bleed;
+        image-fit: fill;
+        image-rendering: smooth;
+        opacity: Theme.bleed-strength;
+    }
+    if Theme.ambient-enabled && root.has-bleed : Rectangle {
+        y: root.bleed-y + root.bleed-h * 0.47;
+        width: root.width;
+        height: root.bleed-h * 0.53 + 2px;
+        background: @linear-gradient(180deg, Theme.canvas-bg.transparentize(1.0) 0%, Theme.canvas-bg 100%);
+    }
+
+    // Open / close motion (docs/glass-visual-language-ui-spec.md §19.4): the whole layer
+    // cross-fades over the library (both share the canvas and the spatial bleed, and the rail
+    // sits where the picker sidebar is, so the fade reads as one surface changing) while the
+    // content column settles 12px -> 0. Closing is the exact inverse: content clears first,
+    // then after `motion-fast` the layer fades out and the column sinks 0 -> 12px, with the
+    // same durations and time-reversed easing curves. The window keeps the layer mounted until
+    // the fade ends (`open` false). The layer is only translucent during the transition, so
+    // the offscreen-layer cost of §5.1 is paid only while it runs, not every frame.
+    in property <bool> open: true;
+    property <bool> shown: false;
+    // True from the open entrance until `motion-fast` after close: on close the layer waits for
+    // the content to start clearing, mirroring how the content waits for the layer on open. It
+    // is set while open, not in reaction to the close (`changed` runs asynchronously), so no
+    // frame sees `open` false with the layer already released.
+    property <bool> layer-held: false;
+    property <bool> revealed: root.shown && (root.open || root.layer-held);
+    property <length> slide: root.revealed ? 0px : 12px;
+    // (0.2, 0, 0, 1) on open; its time reversal (1, 0, 0.8, 1) on close.
+    animate slide {
+        duration: Theme.motion-view;
+        easing: root.revealed ? cubic-bezier(0.2, 0.0, 0.0, 1.0) : cubic-bezier(1.0, 0.0, 0.8, 1.0);
+    }
+    opacity: root.revealed ? 1.0 : 0.0;
+    animate opacity { duration: Theme.motion-view; easing: root.revealed ? ease-out : ease-in; }
+    changed open => {
+        if (root.open) {
+            layer-release.running = false;
+            root.layer-held = true;
+        } else {
+            layer-release.running = true;
+        }
+    }
+    layer-release := Timer {
+        interval: Theme.motion-fast;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.layer-held = false;
+        }
+    }
+
+    // Page transition (§19.3): on a category change the incoming page cuts to transparent and
+    // `rise` below its rest position, then eases in. The cut is a 0ms step (the duration is
+    // chosen by the target), and a one-frame timer starts the ease so it is a separate change.
+    property <bool> page-in: false;
+    // Content is sequenced after the surface: it arrives once the layer has mostly covered the
+    // library (content-in, motion-fast after open) and clears first on close, so the two
+    // views' text never overlaps mid-fade.
+    property <bool> content-in: false;
+    property <bool> page-visible: root.page-in && root.open;
+    property <float> page-opacity: root.page-visible ? 1.0 : 0.0;
+    // On close the page sinks back by `motion-rise` while it fades: the inverse of its arrival.
+    property <length> page-rise: root.page-visible ? 0px : Theme.motion-rise;
+    // A category change cuts (0ms, `open` still true); arrival and close both run `motion-view`.
+    animate page-opacity {
+        duration: root.page-visible || !root.open ? Theme.motion-view : 0ms;
+        easing: root.page-visible ? ease-out : ease-in;
+    }
+    animate page-rise {
+        duration: root.page-visible || !root.open ? Theme.motion-view : 0ms;
+        easing: root.page-visible ? cubic-bezier(0.2, 0.0, 0.0, 1.0) : cubic-bezier(1.0, 0.0, 0.8, 1.0);
+    }
+    changed category => {
+        if (root.content-in) {   // the open sequence already brings the first page in
+            root.page-in = false;
+            page-start.running = true;
+        }
+    }
+    page-start := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.page-in = true;
+        }
+    }
+
+    // Settings is opaque to the pointer as well: without this, clicks, double-clicks and wheel
+    // events on empty areas fall through to the video or picker underneath.
+    // While closing, the fading layer stops taking input so the library is live at once.
+    TouchArea {
+        enabled: root.open;
+        scroll-event(event) => { return accept; }
+    }
+
+    // Entrances start one frame after creation: a value set in `init` is already in place at
+    // the first evaluation, so Slint would never animate it.
+    init => {
+        keys.focus();
+        open-start.running = true;
+        content-start.running = true;
+    }
+    open-start := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.shown = true;
+            root.layer-held = root.open;
+        }
+    }
+    content-start := Timer {
+        interval: Theme.motion-fast;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.content-in = true;
+            root.page-in = true;
+        }
+    }
+
+    public function focus-content() {
+        keys.focus();
+    }
+
+    property <bool> capturing: root.capture.state != CaptureState.Idle;
+    // Capture needs the key events: take focus back from e.g. the TopBar search field.
+    changed capturing => {
+        if (root.capturing) {
+            keys.focus();
+        }
+    }
+    changed focus-serial => { keys.focus(); }
+
+    function key-input-of(event: KeyEvent) -> KeyInput {
+        return {
+            text: event.text,
+            ctrl: event.modifiers.control,
+            alt: event.modifiers.alt,
+            shift: event.modifiers.shift,
+            meta: event.modifiers.meta,
+            repeat: event.repeat,
+        };
+    }
+
+    public function up-one-level() {
+        if (root.breadcrumbs.length > 1) {
+            root.breadcrumb-clicked(root.breadcrumbs.length - 2);
+        }
+    }
+
+    // Fixed keys (§3.9): not rebindable, so a user can never lock themselves out of the
+    // screen used to fix bindings.
+    keys := FocusScope {
+        // Capture (§4.5) intercepts every key before children and before the fixed keys and
+        // the global dispatcher, so Ctrl+, or Esc cannot trigger their normal actions.
+        capture-key-pressed(event) => {
+            if (!root.capturing) {
+                return reject;
+            }
+            return root.capture-input(root.key-input-of(event)) ? accept : reject;
+        }
+        // Window loses focus, or focus moves elsewhere (e.g. a click into the search field).
+        focus-lost(reason) => {
+            if (root.capturing) {
+                root.capture-cancelled();
+            }
+        }
+        key-pressed(event) => {
+            if (root.capturing) {
+                return root.capture-input(root.key-input-of(event)) ? accept : reject;
+            }
+            if (event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift) {
+                if (root.search-query != "") {
+                    root.clear-search();
+                } else {
+                    root.close-requested();
+                }
+                return accept;
+            }
+            if (event.text == Key.Backspace && !event.modifiers.control && !event.modifiers.alt) {
+                root.up-one-level();
+                return accept;
+            }
+            if (event.text == "/" || (event.modifiers.control && (event.text == "f" || event.text == "F"))) {
+                root.focus-search();
+                return accept;
+            }
+            return root.key-forward(root.key-input-of(event)) ? accept : reject;
+        }
+
+        HorizontalLayout {
+            padding-top: 4px;
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 12px;
+            spacing: 14px;
+
+            SettingsRail {
+                active: root.category;
+                collapsed: root.rail-collapsed;
+                content-shown: root.content-in && root.open;
+                selected(c) => { root.category-selected(c); }
+            }
+
+            pane := Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+                opacity: root.page-opacity;
+
+                column := VerticalLayout {
+                    x: max(0px, (pane.width - self.width) / 2);
+                    y: root.slide + root.page-rise;
+                    width: min(pane.width, Theme.settings-content-max-width);
+                    height: pane.height;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 14px;
+
+                    Breadcrumbs {
+                        crumbs: root.breadcrumbs;
+                        location-label: root.location-label;
+                        crumb-clicked(i) => { root.breadcrumb-clicked(i); }
+                    }
+
+                    if root.readonly-reason != "" : Banner {
+                        text: "Changes apply to this session only: " + root.readonly-reason + ".";
+                    }
+
+                    if root.category == SettingsCategory.Keybinds : KeybindsPage {
+                        vertical-stretch: 1;
+                        rows: root.keybind-rows;
+                        capture: root.capture;
+                        filter: root.search-query;
+                        scroll-serial: root.scroll-serial;
+                        scroll-row: root.keybind-scroll-row;
+                        scroll-row-serial: root.keybind-scroll-row-serial;
+                        capture-started(a, s) => { root.capture-started(a, s); }
+                        capture-cancelled => { root.capture-cancelled(); }
+                        conflict-resolved(r) => { root.conflict-resolved(r); }
+                        removed(a, s) => { root.keybind-removed(a, s); }
+                        reset(a) => { root.keybind-reset(a); }
+                        reset-all => { root.keybinds-reset-all(); }
+                        group-scrolled(g) => { root.group-scrolled(g); }
+                    }
+
+                    if root.category != SettingsCategory.Keybinds : flick := Flickable {
+                        vertical-stretch: 1;
+                        content-height: page.preferred-height + 24px;
+                        // Content scroll resets to the top on every navigation (§3.3).
+                        property <int> serial: root.scroll-serial;
+                        changed serial => { self.content-y = 0px; }
+
+                        page := VerticalLayout {
+                            width: flick.width;
+                            spacing: 14px;
+                            alignment: start;
+
+                            // --- Search results ---
+                            if root.search-query != "" && root.category != SettingsCategory.Keybinds : VerticalLayout {
+                                spacing: 14px;
+                                PageHeader {
+                                    title: "Search";
+                                    help: root.rows.length == 0
+                                        ? "No settings match \"" + root.search-query + "\""
+                                        : root.rows.length + (root.rows.length == 1 ? " setting matches" : " settings match") + " \"" + root.search-query + "\". Esc clears the search.";
+                                }
+                                RowList {
+                                    rows: root.rows;
+                                    show-category: true;
+                                    flash-id: root.flash-id;
+                                    flash-serial: root.flash-serial;
+                                    bool-changed(id, v) => { root.setting-bool-changed(id, v); }
+                                    number-changed(id, v) => { root.setting-number-changed(id, v); }
+                                    choice-changed(id, i) => { root.setting-choice-changed(id, i); }
+                                    text-committed(id, t) => { root.setting-text-committed(id, t); }
+                                    reset(id) => { root.setting-reset(id); }
+                                    action(id) => { root.setting-action(id); }
+                                    reveal(id) => { root.setting-reveal(id); }
+                                }
+                            }
+
+                            // --- Overview ---
+                            if root.search-query == "" && root.category == SettingsCategory.Overview : VerticalLayout {
+                                spacing: 14px;
+                                PageHeader {
+                                    title: "Settings";
+                                    help: "Changes apply immediately and are saved automatically.";
+                                }
+                                OverviewPage {
+                                    entered: root.page-in;
+                                    cards: root.cards;
+                                    available-width: root.content-width;
+                                    card-clicked(card) => { root.category-selected(card.category); }
+                                }
+                            }
+
+                            // --- Category pages ---
+                            if root.search-query == "" && root.category != SettingsCategory.Overview
+                                && root.category != SettingsCategory.About
+                                && root.category != SettingsCategory.Keybinds : VerticalLayout {
+                                spacing: 14px;
+                                PageHeader {
+                                    title: root.breadcrumbs.length > 1 ? root.breadcrumbs[1] : "";
+                                    help: root.category == SettingsCategory.General ? "How the interface behaves."
+                                        : root.category == SettingsCategory.Playback ? "Defaults each playback session starts from."
+                                        : root.category == SettingsCategory.Video ? "Decoding and picture defaults."
+                                        : root.category == SettingsCategory.Audio ? "Audio track selection."
+                                        : root.category == SettingsCategory.Subtitles ? "Subtitle track selection and display."
+                                        : root.category == SettingsCategory.Library ? "Where videos come from, and what mpvx remembers about them."
+                                        : root.category == SettingsCategory.MiniPlayer ? "The floating player shown while you browse."
+                                        : "";
+                                }
+                                RowList {
+                                    rows: root.rows;
+                                    flash-id: root.flash-id;
+                                    flash-serial: root.flash-serial;
+                                    bool-changed(id, v) => { root.setting-bool-changed(id, v); }
+                                    number-changed(id, v) => { root.setting-number-changed(id, v); }
+                                    choice-changed(id, i) => { root.setting-choice-changed(id, i); }
+                                    text-committed(id, t) => { root.setting-text-committed(id, t); }
+                                    reset(id) => { root.setting-reset(id); }
+                                    action(id) => { root.setting-action(id); }
+                                }
+                            }
+
+                            // --- About ---
+                            if root.search-query == "" && root.category == SettingsCategory.About : VerticalLayout {
+                                spacing: 18px;
+                                PageHeader {
+                                    title: "About";
+                                    help: root.about-build;
+                                }
+
+                                if root.problem-count > 0 : Banner {
+                                    text: "config.toml had " + root.problem-count + (root.problem-count == 1 ? " problem" : " problems")
+                                        + " when it was loaded. Defaults were used for those values.";
+                                    if root.problems-expanded : VerticalLayout {
+                                        spacing: 4px;
+                                        for p in root.problems : HorizontalLayout {
+                                            spacing: 10px;
+                                            Text {
+                                                width: 56px;
+                                                text: p.line + ":" + p.column;
+                                                font-size: 11px;
+                                                color: Theme.text-muted;
+                                            }
+                                            Text {
+                                                width: 170px;
+                                                text: p.key;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: Theme.text-secondary;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: p.message;
+                                                font-size: 11px;
+                                                color: p.severity == "error" ? Theme.danger : Theme.banner-warn-text;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        SecondaryButton {
+                                            text: root.problems-expanded ? "Hide details" : "Show details";
+                                            clicked => { root.problems-expanded = !root.problems-expanded; }
+                                        }
+                                        SecondaryButton {
+                                            text: "Open file";
+                                            clicked => { root.command("open-file"); }
+                                        }
+                                        SecondaryButton {
+                                            text: "Reload from disk";
+                                            clicked => { root.command("reload"); }
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "CONFIGURATION FILE";
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        color: Theme.text-muted;
+                                    }
+                                    Rectangle {
+                                        height: 32px;
+                                        border-radius: 6px;
+                                        background: Theme.subtle-fill;
+                                        border-width: 1px;
+                                        border-color: Theme.sidebar-border;
+                                        // Read-only field: Copy path uses its select-all() + copy().
+                                        path-field := TextInput {
+                                            x: 10px;
+                                            width: parent.width - 20px;
+                                            height: parent.height;
+                                            text: root.config-path;
+                                            read-only: true;
+                                            font-size: 12px;
+                                            color: Theme.text-secondary;
+                                            vertical-alignment: center;
+                                            accessible-label: "Configuration file path";
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        SecondaryButton {
+                                            text: "Copy path";
+                                            clicked => {
+                                                path-field.select-all();
+                                                path-field.copy();
+                                                path-field.clear-selection();
+                                                root.focus-content();
+                                            }
+                                        }
+                                        SecondaryButton {
+                                            text: "Open in editor";
+                                            clicked => { root.command("open-file"); }
+                                        }
+                                        SecondaryButton {
+                                            text: "Reload from disk";
+                                            clicked => { root.command("reload"); }
+                                        }
+                                    }
+                                }
+
+                                // Renderer diagnostics (docs/glass-visual-language-ui-spec.md §3.2)
+                                if root.about-renderer != "" : VerticalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "RENDERER";
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        color: Theme.text-muted;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: root.about-renderer-demoted
+                                                ? root.about-renderer + ". The GPU renderer did not start on an earlier launch."
+                                                : root.about-renderer;
+                                            font-size: 12px;
+                                            color: Theme.text-secondary;
+                                            vertical-alignment: center;
+                                            wrap: word-wrap;
+                                            accessible-label: "Renderer: " + self.text;
+                                        }
+                                        if root.about-renderer-demoted : SecondaryButton {
+                                            text: "Retry GPU renderer";
+                                            clicked => { root.command("retry-gpu-renderer"); }
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "RESET";
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        color: Theme.text-muted;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: "Restore every setting to its default. Keybinds are kept.";
+                                            font-size: 12px;
+                                            color: Theme.text-secondary;
+                                            vertical-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                        ConfirmButton {
+                                            text: "Reset all settings";
+                                            confirmed => { root.command("reset-all-settings"); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

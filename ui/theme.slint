@@ -1,3 +1,5 @@
+import { Palette } from "std-widgets.slint";
+
 export enum LoopMode {
     Off,
     File,
@@ -81,6 +83,16 @@ export struct VideoEntry {
     watched: bool,
     thumbnail: image,
     has-thumbnail: bool,
+    // Glass library metadata (docs/glass-visual-language-ui-spec.md §6, §10.3, §10.4)
+    episode-line: string,   // hero: "S02E05 · Home", or ""
+    episode-code: string,   // card subline: "S02E05", or ""
+    raw-name: string,       // original filename (tooltip / accessible description)
+    res-label: string,      // "4K", "1080p", ...
+    codec-label: string,    // "HEVC", "H.264", ...
+    ambient: color,         // sampled from the thumbnail
+    has-ambient: bool,
+    bleed: image,           // 32×18 spatial ambient bleed (glass spec §6)
+    has-bleed: bool,
 }
 
 export struct FolderNode {
@@ -122,61 +134,268 @@ export struct KeyContext {
     settings-open: bool,
 }
 
+// --- Settings (docs/configuration-ui-spec.md §5.2) ---
+// SettingsCategory and SettingKind mirror mpvx::SettingsPage / mpvx::SettingKind by name.
+export enum SettingsCategory { Overview, General, Playback, Video, Audio, Subtitles, Library, MiniPlayer, Keybinds, About }
+export enum SettingKind { Toggle, Segmented, Dropdown, Slider, LanguageList, Folder, Button }
+
+export struct SettingRow {
+    id: int,                 // FieldId: index into the reflected field table
+    kind: SettingKind,
+    label: string,
+    help: string,
+    category: SettingsCategory,
+    category-label: string,  // shown only in search results: "Playback"
+    bool-value: bool,
+    number-value: float,
+    min: float,
+    max: float,
+    step: float,
+    unit: string,
+    value-text: string,      // formatted value ("10 s"), path, joined list, or button text
+    choices: [string],
+    choice-index: int,
+    modified: bool,
+    default-text: string,    // for the reset tooltip
+    danger: bool,
+    error: string,           // inline validation message, "" when valid
+}
+
+export struct CategoryCard {
+    category: SettingsCategory,
+    label: string,
+    summary: string,
+    changed: int,
+}
+
+export struct KeyCapView { label: string, a11y: string, wide: bool }
+export struct ChordView { caps: [KeyCapView], a11y: string, text: string }
+export struct KeybindRow {
+    is-header: bool,         // flattened list: headers are rows too (§3.5.4)
+    group: string,
+    action: int,             // ActionId; -1 for headers
+    label: string,
+    chords: [ChordView],     // 0..2; empty => SET chip
+    modified: bool,
+    default-text: string,    // reset tooltip: "Space or K", "none"
+    ctx-label: string,       // "Player", "Library", ... (conflict messages)
+}
+
+export enum CaptureState { Idle, Listening, Conflict, Rejected }
+export struct CaptureView {
+    action: int,
+    slot: int,               // 0 or 1
+    state: CaptureState,
+    preview: ChordView,
+    message: string,         // rejection hint or conflict text
+}
+
+export struct ShortcutHints {     // tooltips that mention a shortcut (§6.8)
+    toggle-sidebar: string,
+    return-to-library: string,
+    focus-search: string,
+    open-settings: string,
+    fullscreen: string,
+    back: string,
+}
+
+export struct ConfigProblem { line: int, column: int, key: string, message: string, severity: string }
+
 export global Theme {
-    // --- Color & Gradient Tokens ---
-    out property <color> canvas-bg: #000000;
-    out property <color> window-border: #ffffff1a;
+    // =========================================================================================
+    // Glass visual language tokens (docs/glass-visual-language-ui-spec.md §4).
+    // Every color is a binding on `dark`, so an appearance change applies live. Chrome drawn over
+    // video or thumbnails uses the media-* group, which never flips (§4.3).
+    // =========================================================================================
+
+    // --- Inputs (set by C++) ---
+    // Render tier (§3.2): 0 unknown (before the first confirmed frame), 1 gpu, 2 cpu-skia, 3 software.
+    in property <int> render-tier: 0;
+    // Phase 0 measurement gate: allow backdrop blur on Skia's CPU raster.
+    in property <bool> cpu-blur-allowed: false;
+    // Appearance (§4.1): 0 system, 1 dark, 2 light (mirrors mpvx::Appearance).
+    in property <int> appearance: 0;
+    in property <bool> reduce-transparency: false;
+    in property <bool> ambient-enabled: true;
+    // True for one frame during an appearance switch: motion tokens drop to 0 so every surface
+    // cuts at once instead of fading one by one (§14 E15).
+    in-out property <bool> switching: false;
+    // Window size, kept current by MainWindow. A MenuSheet popup covers the whole window so it
+    // can animate its own close (glass spec §19.5).
+    in-out property <length> window-width: 1280px;
+    in-out property <length> window-height: 800px;
+
+    // --- Derived mode ---
+    out property <bool> dark: root.appearance == 1
+        || (root.appearance == 0 && Palette.color-scheme != ColorScheme.light);
+    out property <bool> glass: !root.reduce-transparency
+        && (root.render-tier == 1 || (root.render-tier == 2 && root.cpu-blur-allowed));
+    out property <bool> animate-ambient: root.render-tier == 1 && !root.switching;
+    out property <length> glass-blur: root.glass ? 24px : 0px;
+
+    // --- Surfaces (§4.2) ---
+    out property <color> canvas-bg: root.dark ? #07080b : #f5f2ec;
+    // Light chrome is whiter and more opaque than the paper, so floating bars read as objects.
+    // Neutral (canvas-hued), translucent chrome: the spatial bleed tints the sidebar, rail,
+    // popovers and settings identically instead of each surface carrying its own cast.
+    out property <color> glass-chrome: root.dark ? #0e0f1380 : #ffffffc7;
+    out property <color> glass-chrome-solid: root.dark ? #101115f2 : #fffffffa;
+    // No blur (software renderer, CPU raster without permission, a surface mid-resize): still
+    // translucent, so the bleed tints every surface alike. Only Reduce transparency is solid.
+    out property <color> glass-chrome-noblur: root.dark ? #0e0f13b8 : #ffffffd9;
+    out property <color> chrome-fill: root.glass ? root.glass-chrome
+        : root.reduce-transparency ? root.glass-chrome-solid : root.glass-chrome-noblur;
+    out property <color> glass-card: root.dark ? #ffffff08 : #ffffff99;
+    out property <color> glass-card-raised: root.dark ? #ffffff12 : #ffffffd9;
+    out property <color> glass-raised: root.dark ? #ffffff14 : #ffffffe6;
+    out property <color> glass-hover: root.dark ? #ffffff0d : #1c19170a;
+    out property <color> hairline: root.dark ? #ffffff14 : #1c19171f;
+    out property <color> hairline-strong: root.dark ? #ffffff33 : #1c191733;
+    out property <color> specular: root.dark ? #ffffff1f : #ffffffe6;
+    out property <color> specular-strong: root.dark ? #ffffff38 : #ffffff;
+    out property <color> field-bg: root.dark ? #ffffff10 : #1c19170a;
+    out property <color> field-bg-hover: root.dark ? #ffffff1a : #1c191712;
+    out property <color> field-bg-pressed: root.dark ? #ffffff26 : #1c19171f;
+    out property <color> field-bg-disabled: root.dark ? #ffffff08 : #1c191705;
+    out property <color> subtle-fill: root.dark ? #ffffff0a : #1c191708;
+    out property <color> knob: #ffffff;
+    out property <color> lift-shadow: root.dark ? #00000073 : #1c191726;
+    out property <color> shadow-strong: root.dark ? #000000cc : #1c191766;
+    out property <color> shadow-soft: root.dark ? #00000099 : #1c191740;
+    out property <color> rail-shadow: root.dark ? #00000066 : #1c19171f;
+    // Opacity of the spatial bleed over the canvas (§6): rich in dark, a watercolor tint in light.
+    out property <float> bleed-strength: root.dark ? 0.62 : 0.20;
+
+    // --- Text, icons, accent ---
+    out property <color> text-primary: root.dark ? #f5f5f4 : #1c1917;
+    out property <color> text-secondary: root.dark ? #d6d3d1 : #44403c;
+    out property <color> text-muted: root.dark ? #a8a29e : #6b645e;
+    out property <color> icon-primary: root.text-primary;
+    out property <color> icon-muted: root.dark ? #ffffff99 : #1c191799;
+    out property <color> icon-disabled: root.dark ? #ffffff40 : #1c191740;
+    // Accent is reserved for focus rings, toggles, links and key capture (§8.3).
+    out property <color> accent: root.dark ? #818cf8 : #4f46e5;
+    out property <color> icon-accent: root.accent;
+    out property <color> focus-ring: root.accent;
+
+    // --- Media chrome: always dark, over video and thumbnails (§4.3) ---
+    out property <color> media-canvas: #000000;
+    out property <color> media-text: #f8fafc;
+    out property <color> media-text-secondary: #e2e8f0;
+    out property <color> media-text-muted: #94a3b8;
+    out property <color> media-icon: #ffffff;
+    out property <color> media-icon-muted: #ffffff99;
+    out property <color> media-icon-disabled: #ffffff40;
+    out property <color> media-btn-hover: #ffffff26;
+    out property <color> media-btn-pressed: #ffffff40;
+    out property <color> media-btn-active: #ffffff33;
+    out property <color> media-scrim: #00000066;
+    out property <color> media-chip: #0a0b0eb3;
+    out property <color> media-chip-hover: #000000cc;
+    out property <color> media-hairline: #ffffff24;
+    out property <color> media-hairline-strong: #ffffff40;
+    out property <color> media-disc: #00000099;
+    out property <color> media-track: #ffffff38;
+    out property <color> media-fill: #ffffff;
+    out property <color> media-idle-fill: #ffffff12;
+    out property <color> media-spinner-track: #ffffff26;
+    out property <color> media-grip: #ffffff66;
+    out property <color> media-specular: #ffffff1f;
+    out property <color> media-specular-strong: #ffffff38;
+    out property <color> media-accent: #818cf8;
     out property <brush> hud-gradient-top: @linear-gradient(180deg, #000000bf 0%, #00000059 55%, #00000000 100%);
     out property <brush> hud-gradient-bottom: @linear-gradient(0deg, #000000d9 0%, #00000073 55%, #00000000 100%);
 
-    out property <color> popover-bg: #12141ae6;
-    out property <color> popover-border: #ffffff1f;
-    out property <color> popover-item-hover: #ffffff14;
-    out property <color> popover-item-active: #818cf826;
-
-    out property <color> btn-circle-idle: #ffffff00;
-    out property <color> btn-circle-hover: #ffffff26;
-    out property <color> btn-circle-pressed: #ffffff40;
-    out property <color> btn-circle-active: #ffffff33;
-
-    out property <color> icon-primary: #ffffff;
-    out property <color> icon-muted: #ffffff99;
-    out property <color> icon-disabled: #ffffff40;
-    out property <color> icon-accent: #818cf8;
-
-    out property <color> text-primary: #f8fafc;
-    out property <color> text-secondary: #e2e8f0;
-    out property <color> text-muted: #94a3b8;
-
-    out property <color> seek-track: #ffffff38;
-    out property <color> seek-fill: #ffffff;
+    // --- Legacy names, kept as aliases so existing components follow the new system ---
+    out property <color> window-border: root.hairline;
+    out property <color> popover-bg: root.chrome-fill;
+    out property <color> popover-border: root.hairline;
+    out property <color> popover-item-hover: root.glass-hover;
+    out property <color> popover-item-active: root.glass-raised;   // elevation, not indigo (§8.1)
+    out property <color> btn-circle-idle: transparent;
+    out property <color> btn-circle-hover: root.dark ? #ffffff1f : #1c191714;
+    out property <color> btn-circle-pressed: root.dark ? #ffffff33 : #1c191724;
+    out property <color> btn-circle-active: root.glass-raised;
+    out property <color> seek-track: root.media-track;
+    out property <color> seek-fill: root.media-fill;
     out property <color> seek-ab-fill: #818cf84d;
+    out property <color> picker-bg: root.canvas-bg;
+    out property <color> sidebar-bg: root.chrome-fill;
+    out property <color> sidebar-border: root.hairline;
+    out property <color> card-bg: root.dark ? #0f1117 : #ebe7e0;     // thumbnail placeholder
+    out property <color> card-border: root.hairline;
+    out property <color> card-border-hover: root.hairline-strong;
+    out property <color> progress-track: root.media-track;
+    out property <color> progress-fill: root.media-fill;              // white, like the seek bar
+    out property <color> pill-bg: root.media-chip;
+    out property <color> mini-scrim: root.media-scrim;
+    out property <color> settings-row-hover: root.glass-hover;
+    out property <color> settings-flash: root.dark ? #818cf833 : #4f46e529;
+    out property <color> toggle-track-off: root.dark ? #ffffff26 : #1c191726;
+    out property <color> toggle-track-on: root.accent;
+    out property <color> danger: root.dark ? #f87171 : #dc2626;
+    out property <color> danger-bg: root.dark ? #f8717126 : #dc26261a;
+    out property <color> danger-hover-bg: root.dark ? #f8717140 : #dc262633;
+    out property <color> danger-border: root.dark ? #f8717166 : #dc262666;
+    out property <color> banner-warn-bg: root.dark ? #fbbf241f : #f59e0b1f;
+    out property <color> banner-warn-border: root.dark ? #fbbf2466 : #d9770666;
+    out property <color> banner-warn-text: root.dark ? #fcd34d : #92400e;
 
-    // --- Geometry Tokens ---
+    // --- Motion (§4.4); durations drop to 0 for the one-frame appearance cut ---
+    out property <duration> motion-press: root.switching ? 0ms : 80ms;
+    out property <duration> motion-fast: root.switching ? 0ms : 120ms;
+    out property <duration> motion-base: root.switching ? 0ms : 160ms;
+    out property <duration> motion-view: root.switching ? 0ms : 220ms;
+    // Delay between consecutive items of an entrance (cards cascade in, §19.3).
+    out property <duration> motion-stagger: root.switching ? 0ms : 28ms;
+    // Entrance travel: content rises this far while it fades in.
+    out property <length> motion-rise: 8px;
+    out property <duration> motion-ambient: root.animate-ambient ? 600ms : 0ms;
+
+    // --- Geometry (§4.4, §10) ---
     out property <length> window-radius: 12px;
-    out property <length> top-gradient-height: 64px;
-    out property <length> top-bar-content-height: 56px;
+    out property <length> top-gradient-height: 64px;      // Player layout HUD (unchanged)
+    out property <length> top-bar-content-height: 56px;   // Player layout HUD (unchanged)
     out property <length> bottom-gradient-height: 104px;
     out property <length> bottom-bar-content-height: 96px;
     out property <length> icon-btn-size: 34px;
     out property <length> icon-btn-radius: 17px;
     out property <length> icon-glyph-size: 18px;
-    out property <length> popover-radius: 10px;
-
-    // --- Video Picker Tokens ---
-    out property <color> picker-bg: #090a0f;
-    out property <color> sidebar-bg: #12141ae6;
-    out property <color> sidebar-border: #ffffff1f;
-    out property <length> sidebar-radius: 12px;
+    out property <length> popover-radius: 12px;
+    out property <length> chrome-inset: 8px;
+    out property <length> rail-height: 44px;
+    out property <length> rail-radius: 22px;              // capsule; concentric with 32px controls at 6px
+    out property <length> rail-control-height: 32px;
+    out property <length> rail-bottom: root.chrome-inset + root.rail-height;
+    out property <length> sidebar-radius: 16px;
     out property <length> sidebar-width: 240px;
+    out property <length> card-pad: 6px;
+    out property <length> card-radius-outer: 14px;
+    out property <length> card-radius-inner: root.card-radius-outer - root.card-pad;  // concentric rule
+    out property <length> card-radius: root.card-radius-outer;
+    out property <length> card-gap: 20px;
+    out property <length> card-min-w: 240px;
+    out property <int> grid-max-cols: 5;                  // cinematic artwork on wide screens
+    out property <length> card-meta-height: 48px;         // gap 8 + title 17 + 2 + subline 14 + 7
+    out property <length> badge-height: 18px;
+    out property <length> badge-radius: 5px;
+    out property <length> sidebar-overlay-below: 760px;   // grid area narrower than this: sidebar overlays (§10.7 G3)
+    out property <float> hero-aspect: 2.39;
 
-    out property <color> card-bg: #0f1117;
-    out property <color> card-border: #ffffff14;
-    out property <color> card-border-hover: #ffffff40;
-    out property <length> card-radius: 10px;
-    out property <color> progress-track: #ffffff38;
-    out property <color> progress-fill: #818cf8;
-    out property <color> pill-bg: #000000b3;
+    // Card and grid geometry, shared by the grid, shelves and C++ (§10.1, §10.7 G2).
+    public pure function card-height(w: length) -> length {
+        return 2 * root.card-pad + (w - 2 * root.card-pad) * 9 / 16 + root.card-meta-height;
+    }
+    public pure function grid-cols(avail: length) -> int {
+        return clamp(Math.floor((avail + root.card-gap) / (root.card-min-w + root.card-gap)), 1, root.grid-max-cols);
+    }
+    // Technical metadata is unboxed text joined by middle dots (empty parts are skipped).
+    public pure function dot-join(a: string, b: string) -> string {
+        return a == "" ? b : (b == "" ? a : a + " · " + b);
+    }
+    public pure function card-width(avail: length, cols: int) -> length {
+        return (avail - (max(cols, 1) - 1) * root.card-gap) / max(cols, 1);
+    }
 
     // --- Mini Player Tokens (docs/mini-player-ui-spec.md §6.1) ---
     // The durations are read by C++ (settle timers), so the two sides cannot drift.
@@ -189,19 +408,45 @@ export global Theme {
     // of a double-click on the tile neither toggles pause nor fullscreen (§3.3).
     out property <duration> mini-expand-click-guard: 500ms;
     out property <length> mini-margin: 16px;
-    out property <length> mini-top-margin: 72px; // top-bar-content-height (56px) + mini-margin (16px)
+    // Below the floating header rail (glass spec §4.4): rail-bottom + mini-margin.
+    out property <length> mini-top-margin: root.rail-bottom + root.mini-margin;
     out property <length> mini-drag-threshold: 6px;
     out property <length> mini-drag-edge-pad: 8px;
-    out property <length> mini-top-drag-edge-pad: 64px; // clears TopBar gradient height (64px)
+    out property <length> mini-top-drag-edge-pad: root.rail-bottom + 4px;
     out property <length> mini-min-width: 280px;
     out property <length> mini-max-width: 480px;
     out property <float> mini-width-ratio: 0.26;
     out property <length> mini-portrait-min-height: 220px;
     out property <length> mini-portrait-max-height: 420px;
     out property <float> mini-portrait-height-ratio: 0.40;
-    out property <color> mini-scrim: #00000066;
     out property <length> mini-pill-height: 40px;
     out property <length> mini-pill-min-width: 200px;
     out property <length> mini-pill-max-width: 320px;
     out property <length> mini-pill-radius: 20px;
+
+    // --- Settings Tokens (docs/configuration-ui-spec.md §5.6) ---
+    out property <length> settings-content-max-width: 760px;
+    out property <length> settings-rail-collapse-width: 880px;
+    out property <length> settings-rail-collapsed-width: 56px;
+    out property <length> settings-row-height: 52px;
+    out property <length> settings-rail-item-height: 36px;
+    out property <length> keybind-row-height: 48px;
+    out property <length> settings-group-gap: 28px;
+    out property <duration> settings-open-duration: 160ms;
+    out property <duration> settings-flash-duration: 900ms;
+
+    // --- Keycap Tokens (§4.1) ---
+    out property <length> keycap-height: 22px;
+    out property <length> keycap-min-width: 22px;
+    out property <length> keycap-pad-x: 7px;
+    out property <length> keycap-radius: 5px;
+    out property <length> keycap-gap: 3px;
+    out property <color> keycap-bg: root.dark ? #ffffff0f : #ffffffb3;
+    out property <color> keycap-border: root.dark ? #ffffff26 : #1c19172e;
+    out property <color> keycap-shade: root.dark ? #00000080 : #1c191726;
+    out property <length> keycap-font-size: 11px;
+    out property <color> keycap-unset-stroke: root.dark ? #ffffff4d : #1c19174d;
+    out property <color> keycap-capture-bg: root.dark ? #818cf81a : #4f46e514;
+    out property <color> keycap-unset-hover-bg: root.dark ? #818cf814 : #4f46e50f;
+    out property <color> keycap-badge-bg: root.dark ? #3a3a44 : #d6d3d1;
 }

@@ -77,9 +77,25 @@ enum class Corner : uint8_t {
     TopLeft     [[=cfg::name("top-left"),     =cfg::label("Top left")]],
 };
 
+// Same order as Theme.appearance in ui/theme.slint (docs/glass-visual-language-ui-spec.md §4.1).
+enum class Appearance : uint8_t {
+    System [[=cfg::name("system"), =cfg::label("Match system")]],
+    Dark   [[=cfg::name("dark"),   =cfg::label("Dark")]],
+    Light  [[=cfg::name("light"),  =cfg::label("Light")]],
+};
+
 // --- config.toml sections ------------------------------------------------------------------
 
 struct InterfaceConfig {
+    [[=cfg::label("Appearance"), =cfg::help("Dark obsidian or light alabaster. Match system follows your desktop.")]]
+    Appearance appearance = Appearance::System;
+
+    [[=cfg::label("Ambient glow"), =cfg::help("Tint the library background with colors from the video you're looking at.")]]
+    bool ambient_glow = true;
+
+    [[=cfg::label("Reduce transparency"), =cfg::help("Use solid panels instead of frosted glass.")]]
+    bool reduce_transparency = false;
+
     [[=cfg::label("Hide controls after"), =cfg::help("Player controls fade out after this much pointer inactivity."),
       =cfg::range{1000, 10000, 500}, =cfg::unit("ms")]]
     int hud_hide_delay_ms = 2500;
@@ -205,7 +221,6 @@ struct PlayerState {
 };
 struct InterfaceState {
     bool sidebar_open = true;
-    SettingsPage last_settings_page = SettingsPage::General;
     friend bool operator==(const InterfaceState&, const InterfaceState&) = default;
 };
 struct MiniPlayerState {

@@ -1,0 +1,36 @@
+import { Theme } from "../../theme.slint";
+
+// Amber banner for config problems and the read-only notice (§3.6). Children (buttons, the
+// problem list) go below the message.
+export component Banner inherits Rectangle {
+    in property <string> text;
+    background: Theme.banner-warn-bg;
+    border-width: 1px;
+    border-color: Theme.banner-warn-border;
+    border-radius: 8px;
+    // The message Text below is the banner's only accessibility node (no duplicate label).
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 10px;
+            Image {
+                width: 16px;
+                height: 16px;
+                source: @image-url("../../assets/icons/triangle-alert.svg");
+                colorize: Theme.banner-warn-text;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.text;
+                font-size: 12px;
+                font-weight: 500;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+        }
+        @children
+    }
+}

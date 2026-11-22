@@ -1,0 +1,117 @@
+import { Theme } from "../../theme.slint";
+
+// Secondary and danger buttons used by Settings rows, banners and the About page.
+export component SecondaryButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    out property <bool> focused: focus.has-focus;
+
+    width: label.preferred-width + 24px;
+    height: 28px;
+    border-radius: 6px;
+    transform-scale: touch.pressed ? 0.97 : 1.0;
+    animate transform-scale { duration: touch.pressed ? Theme.motion-press : Theme.motion-base; easing: ease-out; }
+    background: !root.enabled ? Theme.field-bg-disabled
+              : root.danger ? (touch.has-hover ? Theme.danger-hover-bg : Theme.danger-bg)
+              : touch.pressed ? Theme.field-bg-pressed
+              : touch.has-hover ? Theme.field-bg-hover
+              : Theme.field-bg;
+    border-width: 1px;
+    border-color: root.danger ? Theme.danger-border : Theme.sidebar-border;
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    label := Text {
+        text: root.text;
+        accessible-role: none;  // the button itself carries the label
+        font-size: 12px;
+        font-weight: 500;
+        color: !root.enabled ? Theme.text-muted : root.danger ? Theme.danger : Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    if focus.has-focus : Rectangle {
+        border-radius: parent.border-radius;
+        border-width: 2px;
+        border-color: Theme.focus-ring;
+    }
+}
+
+// Inline two-step confirm for destructive actions (§3.6): the button turns into
+// [Cancel] [<confirm>] and reverts after 4 s without action. No modal dialogs.
+export component ConfirmButton inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> confirm-text: "Reset";
+    in property <bool> danger: true;
+    callback confirmed();
+
+    property <bool> confirming: false;
+    spacing: 6px;
+    alignment: end;
+
+    if !root.confirming : SecondaryButton {
+        text: root.text;
+        clicked => {
+            if (root.danger) {
+                root.confirming = true;
+                revert.running = true;
+            } else {
+                root.confirmed();
+            }
+        }
+    }
+    if root.confirming : SecondaryButton {
+        text: "Cancel";
+        clicked => {
+            root.confirming = false;
+            revert.running = false;
+        }
+    }
+    if root.confirming : SecondaryButton {
+        text: root.confirm-text;
+        danger: true;
+        clicked => {
+            root.confirming = false;
+            revert.running = false;
+            root.confirmed();
+        }
+    }
+
+    revert := Timer {
+        interval: 4s;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.confirming = false;
+        }
+    }
+}

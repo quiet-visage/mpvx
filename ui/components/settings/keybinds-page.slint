@@ -1,0 +1,303 @@
+import { Theme, KeybindRow, CaptureView, CaptureState } from "../../theme.slint";
+import { IconButton } from "../icon-button.slint";
+import { KeyChord, UnsetKeyChip, CaptureChip } from "keycap.slint";
+import { SecondaryButton, ConfirmButton } from "buttons.slint";
+import { PageHeader } from "page-header.slint";
+
+// Keybinds page (docs/configuration-ui-spec.md §3.5): one flattened list in which group
+// headers are rows too and every row is 48px, so the scroll-spy group is O(1).
+
+component KeybindRowView inherits Rectangle {
+    in property <KeybindRow> model;
+    in property <CaptureView> capture;
+    callback capture-started(int /* slot */);
+    callback capture-cancelled();
+    callback removed(int /* slot */);
+    callback reset();
+
+    property <bool> capturing: root.capture.state != CaptureState.Idle && root.capture.action == root.model.action;
+    property <int> capture-slot: root.capturing ? root.capture.slot : -1;
+    property <int> n: root.model.chords.length;
+    // Trailing slot (§3.5.1): ✕ while capturing; with exactly one chord, + on hover (on chord
+    // hover when the row is also modified, so ↺ stays reachable from the label).
+    property <bool> show-cancel: root.capturing;
+    property <bool> show-add: !root.capturing && root.n == 1
+        && (root.model.modified ? cluster-touch.has-hover : hover.has-hover);
+    property <bool> show-reset: !root.capturing && !root.show-add && root.model.modified;
+
+    height: Theme.keybind-row-height;
+    border-radius: 8px;
+    background: hover.has-hover ? Theme.settings-row-hover : transparent;
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+    // Controls are children of the hover area, so hovering a chord keeps the row hovered.
+    hover := TouchArea {
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 6px;
+            spacing: 10px;
+
+            Rectangle {
+                width: 6px;
+                if root.model.modified : Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.icon-accent;
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.model.label;
+                font-size: 13px;
+                font-weight: 500;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            // Rejection hint ("Tab is reserved for keyboard navigation"), left of the chip.
+            if root.capturing && root.capture.state == CaptureState.Rejected : Text {
+                text: root.capture.message;
+                font-size: 11px;
+                color: Theme.danger;
+                vertical-alignment: center;
+            }
+
+            // Shortcut cluster: right-aligned, never shrinks below its content.
+            cluster-touch := TouchArea {
+                width: cluster.preferred-width;
+                cluster := HorizontalLayout {
+                    height: parent.height;
+                    alignment: end;
+
+                    if root.n == 0 && !root.capturing : UnsetKeyChip {
+                        y: (parent.height - self.height) / 2;
+                        action-label: root.model.label;
+                        activated => { root.capture-started(0); }
+                    }
+                    if root.capture-slot == 0 : CaptureChip {
+                        y: (parent.height - self.height) / 2;
+                        capture: root.capture;
+                        action-label: root.model.label;
+                    }
+                    if root.n >= 1 && root.capture-slot != 0 : KeyChord {
+                        y: (parent.height - self.height) / 2;
+                        chord: root.model.chords[0];
+                        activated => { root.capture-started(0); }
+                        removed => { root.removed(0); }
+                    }
+                    if root.n >= 2 || (root.n == 1 && root.capture-slot == 1) : Text {
+                        text: "or";
+                        font-size: 10px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                        width: self.preferred-width + 16px;
+                        accessible-role: none;
+                    }
+                    if root.n >= 2 && root.capture-slot != 1 : KeyChord {
+                        y: (parent.height - self.height) / 2;
+                        chord: root.model.chords[1];
+                        activated => { root.capture-started(1); }
+                        removed => { root.removed(1); }
+                    }
+                    if root.capture-slot == 1 : CaptureChip {
+                        y: (parent.height - self.height) / 2;
+                        capture: root.capture;
+                        action-label: root.model.label;
+                    }
+                }
+            }
+
+            // Trailing icon slot: always reserved, so chords never shift.
+            Rectangle {
+                width: 28px;
+                if root.show-cancel : IconButton {
+                    y: (parent.height - self.height) / 2;
+                    width: 28px;
+                    height: 28px;
+                    icon: @image-url("../../assets/icons/x.svg");
+                    tooltip: "Cancel (Esc)";
+                    clicked => { root.capture-cancelled(); }
+                }
+                if root.show-add : IconButton {
+                    y: (parent.height - self.height) / 2;
+                    width: 28px;
+                    height: 28px;
+                    icon: @image-url("../../assets/icons/plus.svg");
+                    tooltip: "Add another shortcut for " + root.model.label;
+                    clicked => { root.capture-started(1); }
+                }
+                // In the accessibility tree whenever modified; visible on hover.
+                if root.show-reset : IconButton {
+                    y: (parent.height - self.height) / 2;
+                    width: 28px;
+                    height: 28px;
+                    opacity: hover.has-hover ? 1 : 0;
+                    animate opacity { duration: Theme.motion-fast; }
+                    icon: @image-url("../../assets/icons/rotate-ccw.svg");
+                    tooltip: "Reset " + root.model.label + " to default (" + root.model.default-text + ")";
+                    clicked => { root.reset(); }
+                }
+            }
+        }
+    }
+}
+
+component GroupHeader inherits Rectangle {
+    in property <string> text;
+    height: Theme.keybind-row-height;
+    Text {
+        x: 10px;
+        y: parent.height - self.height - 8px;
+        text: root.text;
+        font-size: 10px;
+        font-weight: 700;
+        color: Theme.text-muted;
+    }
+}
+
+export component KeybindsPage inherits VerticalLayout {
+    in property <[KeybindRow]> rows;
+    in property <CaptureView> capture;
+    in property <string> filter;
+    in property <int> scroll-serial;         // changes: scroll to the top
+    in property <int> scroll-row: -1;        // row to bring into view (App Menu SET chip)
+    in property <int> scroll-row-serial;
+    callback capture-started(int /* action */, int /* slot */);
+    callback capture-cancelled();
+    callback conflict-resolved(bool /* replace */);
+    callback removed(int /* action */, int /* slot */);
+    callback reset(int /* action */);
+    callback reset-all();
+    callback group-scrolled(string);
+
+    spacing: 14px;
+
+    PageHeader {
+        title: "Keybinds";
+        help: "Click a shortcut to change it. Esc cancels.";
+        ConfirmButton {
+            text: "Reset all";
+            confirmed => { root.reset-all(); }
+        }
+    }
+
+    pane := Rectangle {
+        vertical-stretch: 1;
+        clip: true;
+
+        flick := Flickable {
+            width: parent.width;
+            height: parent.height;
+            content-height: max(self.height, list.preferred-height + 24px);
+
+            list := VerticalLayout {
+                width: flick.width;
+                alignment: start;
+                for row in root.rows : Rectangle {
+                    height: Theme.keybind-row-height;
+                    if row.is-header : GroupHeader {
+                        width: 100%;
+                        text: row.label;
+                    }
+                    if !row.is-header : KeybindRowView {
+                        width: 100%;
+                        model: row;
+                        capture: root.capture;
+                        capture-started(slot) => { root.capture-started(row.action, slot); }
+                        capture-cancelled => { root.capture-cancelled(); }
+                        removed(slot) => { root.removed(row.action, slot); }
+                        reset => { root.reset(row.action); }
+                    }
+                }
+            }
+        }
+
+        if root.rows.length == 0 && root.filter != "" : Text {
+            y: 24px;
+            width: parent.width;
+            text: "No keybinds match \"" + root.filter + "\"";
+            font-size: 12px;
+            color: Theme.text-muted;
+            horizontal-alignment: center;
+        }
+
+        // Clicking anywhere else in the list cancels capture (§4.5). The conflict strip sits
+        // above this layer.
+        if root.capture.state != CaptureState.Idle : TouchArea {
+            clicked => { root.capture-cancelled(); }
+        }
+
+        // Conflict strip (§4.5): slides up from the bottom edge of the content pane.
+        strip := Rectangle {
+            property <bool> shown: root.capture.state == CaptureState.Conflict;
+            y: parent.height - (self.shown ? self.height : 0px);
+            animate y { duration: Theme.motion-base; easing: ease-out; }
+            height: 40px;
+            visible: self.shown || self.y < parent.height;
+            background: Theme.popover-bg;
+            border-radius: 8px;
+
+            TouchArea {}  // the strip itself never cancels capture
+
+            Rectangle {
+                height: 1px;
+                y: 0px;
+                background: Theme.banner-warn-border;
+            }
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 8px;
+                spacing: 10px;
+                Image {
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    source: @image-url("../../assets/icons/triangle-alert.svg");
+                    colorize: Theme.banner-warn-text;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.capture.message;
+                    font-size: 12px;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                SecondaryButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "Cancel";
+                    clicked => { root.conflict-resolved(false); }
+                }
+                SecondaryButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "Replace";
+                    danger: true;
+                    clicked => { root.conflict-resolved(true); }
+                }
+            }
+        }
+    }
+
+    // Scroll-spy (§3.5.4): every row is 48px, so the group at the top of the viewport is O(1).
+    // "" while the list is at the top, so the breadcrumb only gains a group once scrolled.
+    property <int> first-row: max(0, Math.floor(-flick.content-y / Theme.keybind-row-height));
+    property <string> active-group: flick.content-y < -1px && root.first-row < root.rows.length
+        ? root.rows[root.first-row].group : "";
+    changed active-group => { root.group-scrolled(root.active-group); }
+
+    function apply-scroll-row() {
+        if (root.scroll-row >= 0) {
+            flick.content-y = -clamp(max(0, root.scroll-row - 2) * Theme.keybind-row-height,
+                0px, max(0px, flick.content-height - flick.height));
+        }
+    }
+    changed scroll-serial => { flick.content-y = 0px; }
+    changed scroll-row-serial => { root.apply-scroll-row(); }
+    init => { root.apply-scroll-row(); }
+}

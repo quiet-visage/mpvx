@@ -1,0 +1,117 @@
+import { Theme, CategoryCard } from "../../theme.slint";
+import { GlassSurface, GlassLevel } from "../glass-surface.slint";
+import { SettingsIcons } from "settings-rail.slint";
+
+component Card inherits Rectangle {
+    in property <CategoryCard> card;
+    in property <int> index: 0;              // entrance order (cascade, §19.3)
+    callback clicked();
+
+    // Driven by the page transition (settings-view.slint page-in): cut out at 0ms, cascade in.
+    in property <bool> entered: true;
+    opacity: root.entered ? 1.0 : 0.0;
+    animate opacity { duration: root.entered ? Theme.motion-view : 0ms; delay: root.entered ? root.index * Theme.motion-stagger : 0ms; easing: ease-out; }
+
+    height: 108px;
+    // Same glass card and lift as the library cards (one surface system).
+    accessible-role: button;
+    accessible-label: root.card.label;
+    accessible-description: root.card.summary;
+    accessible-action-default => { root.clicked(); }
+
+    // Entrance rise lives on a wrapper so it never fights the hover lift's own animation.
+    lift := Rectangle {
+        y: root.entered ? 0px : Theme.motion-rise;
+        animate y { duration: root.entered ? Theme.motion-view : 0ms; delay: root.entered ? root.index * Theme.motion-stagger : 0ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+
+        GlassSurface {
+            y: touch.has-hover ? -2px : 0px;
+            width: 100%;
+            height: 100%;
+            level: GlassLevel.Card;
+            raised: touch.has-hover;
+            animate y { duration: Theme.motion-base; easing: ease-out; }
+        }
+
+        VerticalLayout {
+            y: touch.has-hover ? -2px : 0px;
+            animate y { duration: Theme.motion-base; easing: ease-out; }
+            padding: 14px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 10px;
+                Image {
+                    width: 20px;
+                    height: 20px;
+                    source: SettingsIcons.for-category(root.card.category);
+                    colorize: touch.has-hover ? Theme.icon-primary : Theme.icon-muted;
+                    animate colorize { duration: Theme.motion-base; easing: ease-out; }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.card.label;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+                if root.card.changed > 0 : Rectangle {
+                    width: badge.preferred-width + 14px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: Theme.popover-item-active;
+                    badge := Text {
+                        text: root.card.changed + " changed";
+                        font-size: 10px;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Text {
+                text: root.card.summary;
+                font-size: 12px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+                overflow: elide;
+                vertical-stretch: 1;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Overview: responsive grid of category cards (docs/configuration-ui-spec.md §3.8).
+export component OverviewPage inherits VerticalLayout {
+    in property <[CategoryCard]> cards;
+    // Passed in (from the window width) rather than read from self.width, which would make
+    // the column count part of its own layout.
+    in property <length> available-width: 700px;
+    in property <bool> entered: true;
+    callback card-clicked(CategoryCard);
+
+    property <int> columns: clamp(Math.floor(root.available-width / 220px), 2, 4);
+    property <int> rows: Math.ceil(root.cards.length / root.columns);
+    spacing: 12px;
+
+    for r in root.rows : HorizontalLayout {
+        spacing: 12px;
+        for c in root.columns : Rectangle {
+            horizontal-stretch: 1;
+            height: 108px;
+            if r * root.columns + c < root.cards.length : Card {
+                width: 100%;
+                index: r * root.columns + c;
+                entered: root.entered;
+                card: root.cards[r * root.columns + c];
+                clicked => { root.card-clicked(root.cards[r * root.columns + c]); }
+            }
+        }
+    }
+}

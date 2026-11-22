@@ -30,6 +30,16 @@ PlayerOptions player_options(const Config& cfg, const State& state) {
 }
 
 void apply_preferences(MainWindow& ui, const Config& cfg) {
+    // Appearance (docs/glass-visual-language-ui-spec.md §4.1). A mode change is a one-frame
+    // cut: Theme.switching zeroes the motion tokens so no surface fades on its own (§14 E15).
+    auto& theme = ui.global<Theme>();
+    const int appearance = static_cast<int>(cfg.interface.appearance);
+    if (theme.get_appearance() != appearance) {
+        theme.set_switching(true);
+        theme.set_appearance(appearance);  // app-window.slint clears `switching` a frame later
+    }
+    theme.set_reduce_transparency(cfg.interface.reduce_transparency);
+    theme.set_ambient_enabled(cfg.interface.ambient_glow);
     ui.set_hud_hide_delay_ms(cfg.interface.hud_hide_delay_ms);
     ui.set_seek_step(static_cast<float>(cfg.playback.seek_step_s));
     ui.set_volume_step(static_cast<float>(cfg.playback.volume_step));

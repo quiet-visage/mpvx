@@ -1,0 +1,35 @@
+import { Theme } from "../theme.slint";
+
+// Shared by the Quick Settings popover and Settings › Segmented rows (spec §3.4).
+export component SettingsPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 26px;
+    border-radius: 6px;
+    background: root.selected ? Theme.popover-item-active
+              : touch.has-hover ? Theme.popover-item-hover
+              : Theme.subtle-fill;
+    border-width: 1px;
+    border-color: root.selected ? Theme.icon-accent : transparent;
+    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    Text {
+        text: root.text;
+        font-size: 11px;
+        font-weight: root.selected ? 600 : 500;
+        color: root.selected ? Theme.text-primary : Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}

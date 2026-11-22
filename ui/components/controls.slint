@@ -11,6 +11,11 @@ export component ControlsBar inherits Rectangle {
     in property <float> volume-step: 5.0;      // playback.volume_step
     in property <bool> is-muted: false;
     in property <bool> has-subtitles-enabled: false;
+    // Window x of each button centre; its popover anchors to it (the left-cluster buttons move
+    // when the volume drawer opens).
+    out property <length> subtitles-anchor-x: sub-btn.absolute-position.x + sub-btn.width / 2;
+    out property <length> audio-anchor-x: audio-btn.absolute-position.x + audio-btn.width / 2;
+    out property <length> chapters-anchor-x: chapters-btn.absolute-position.x + chapters-btn.width / 2;
     in property <LoopMode> loop-mode: LoopMode.Off;
     in property <AbLoopState> ab-loop-state: AbLoopState.Off;
     in property <float> ab-loop-a-norm: -1.0;
@@ -85,6 +90,8 @@ export component ControlsBar inherits Rectangle {
                 alignment: start;
 
                 prev-btn := IconButton {
+
+                    media: true;
                     icon: @image-url("../assets/icons/skip-back.svg");
                     tooltip: "Previous";
                     clicked => {
@@ -94,6 +101,8 @@ export component ControlsBar inherits Rectangle {
                 }
 
                 play-btn := IconButton {
+
+                    media: true;
                     icon: root.is-playing
                         ? @image-url("../assets/icons/pause.svg")
                         : @image-url("../assets/icons/play.svg");
@@ -105,6 +114,8 @@ export component ControlsBar inherits Rectangle {
                 }
 
                 next-btn := IconButton {
+
+                    media: true;
                     icon: @image-url("../assets/icons/skip-forward.svg");
                     tooltip: "Next";
                     clicked => {
@@ -117,6 +128,8 @@ export component ControlsBar inherits Rectangle {
                 HorizontalLayout {
 
                     vol-btn := IconButton {
+
+                        media: true;
                         icon: (root.is-muted || root.volume <= 0.5)
                             ? @image-url("../assets/icons/volume-x.svg")
                             : (root.volume < 50.0)
@@ -204,6 +217,8 @@ export component ControlsBar inherits Rectangle {
                 }
 
                 sub-btn := IconButton {
+
+                    media: true;
                     icon: root.has-subtitles-enabled
                         ? @image-url("../assets/icons/captions.svg")
                         : @image-url("../assets/icons/captions-off.svg");
@@ -221,6 +236,8 @@ export component ControlsBar inherits Rectangle {
                 }
 
                 audio-btn := IconButton {
+
+                    media: true;
                     icon: @image-url("../assets/icons/audio-lines.svg");
                     tooltip: "Audio Tracks";
                     active: root.active-popover == ActivePopover.Audio;
@@ -241,6 +258,8 @@ export component ControlsBar inherits Rectangle {
                 alignment: end;
 
                 ab-btn := IconButton {
+
+                    media: true;
                     icon: @image-url("../assets/icons/ab-loop.svg");
                     tooltip: "A/B Loop";
                     active: root.ab-loop-state != AbLoopState.Off;
@@ -256,6 +275,8 @@ export component ControlsBar inherits Rectangle {
                 }
 
                 loop-btn := IconButton {
+
+                    media: true;
                     icon: root.loop-mode == LoopMode.File
                         ? @image-url("../assets/icons/repeat-1.svg")
                         : @image-url("../assets/icons/repeat.svg");
@@ -269,6 +290,8 @@ export component ControlsBar inherits Rectangle {
                 }
 
                 chapters-btn := IconButton {
+
+                    media: true;
                     icon: @image-url("../assets/icons/list-video.svg");
                     tooltip: "Chapters";
                     active: root.active-popover == ActivePopover.Chapters;
@@ -283,6 +306,8 @@ export component ControlsBar inherits Rectangle {
                 }
 
                 settings-btn := IconButton {
+
+                    media: true;
                     icon: @image-url("../assets/icons/settings.svg");
                     tooltip: "Settings";
                     active: root.active-popover == ActivePopover.Settings;
@@ -297,6 +322,8 @@ export component ControlsBar inherits Rectangle {
                 }
 
                 fs-btn := IconButton {
+
+                    media: true;
                     icon: root.is-fullscreen
                         ? @image-url("../assets/icons/minimize-2.svg")
                         : @image-url("../assets/icons/maximize-2.svg");
@@ -331,7 +358,7 @@ export component ControlsBar inherits Rectangle {
                 text: root.time-text;
                 font-size: 12px;
                 font-weight: 500;
-                color: Theme.text-secondary;
+                color: Theme.media-text-secondary;
                 vertical-alignment: center;
                 horizontal-alignment: right;
             }

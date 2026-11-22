@@ -1,0 +1,177 @@
+import { Theme, SettingsCategory } from "../../theme.slint";
+import { GlassSurface, GlassLevel } from "../glass-surface.slint";
+
+export global SettingsIcons {
+    public pure function for-category(c: SettingsCategory) -> image {
+        if (c == SettingsCategory.General) { return @image-url("../../assets/icons/sliders-horizontal.svg"); }
+        if (c == SettingsCategory.Playback) { return @image-url("../../assets/icons/play.svg"); }
+        if (c == SettingsCategory.Video) { return @image-url("../../assets/icons/monitor.svg"); }
+        if (c == SettingsCategory.Audio) { return @image-url("../../assets/icons/volume-2.svg"); }
+        if (c == SettingsCategory.Subtitles) { return @image-url("../../assets/icons/captions.svg"); }
+        if (c == SettingsCategory.Library) { return @image-url("../../assets/icons/folder.svg"); }
+        if (c == SettingsCategory.MiniPlayer) { return @image-url("../../assets/icons/picture-in-picture-2.svg"); }
+        if (c == SettingsCategory.Keybinds) { return @image-url("../../assets/icons/keyboard.svg"); }
+        if (c == SettingsCategory.About) { return @image-url("../../assets/icons/info.svg"); }
+        return @image-url("../../assets/icons/settings.svg");
+    }
+}
+
+component RailItem inherits Rectangle {
+    in property <SettingsCategory> category;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> collapsed: false;
+    in property <bool> content-shown: true;
+    callback selected();
+
+    opacity: root.content-shown ? 1.0 : 0.0;
+    // Settings close is the inverse of its open: same duration, time-reversed easing.
+    animate opacity { duration: Theme.motion-view; easing: root.content-shown ? ease-out : ease-in; }
+
+    height: Theme.settings-rail-item-height;
+    border-radius: 10px;
+    background: !root.active && touch.has-hover ? Theme.glass-hover : transparent;
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-checked: root.active;
+    accessible-action-default => { root.selected(); }
+
+    HorizontalLayout {
+        padding-left: root.collapsed ? (parent.width - 18px) / 2 : 14px;
+        padding-right: 10px;
+        spacing: 12px;
+        Image {
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            source: SettingsIcons.for-category(root.category);
+            colorize: root.active || touch.has-hover ? Theme.icon-primary : Theme.icon-muted;
+            animate colorize { duration: Theme.motion-base; easing: ease-out; }
+        }
+        if !root.collapsed : Text {
+            text: root.label;
+            font-size: 13px;
+            font-weight: root.active ? 600 : 500;
+            color: root.active ? Theme.text-primary : Theme.text-secondary;
+            animate color { duration: Theme.motion-base; easing: ease-out; }
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.selected(); }
+    }
+}
+
+// Category rail (docs/configuration-ui-spec.md §3.2): the picker's raised, rounded sidebar
+// surface; collapses to a 56px icon strip below 880px window width. Up / Down move between
+// categories while the rail has focus.
+export component SettingsRail inherits Rectangle {
+    in property <SettingsCategory> active;
+    in property <bool> collapsed: false;
+    // Items and the active indicator arrive after the rail surface (settings-view content-in).
+    in property <bool> content-shown: true;
+    callback selected(SettingsCategory);
+
+    property <int> active-index: root.active == SettingsCategory.General ? 0
+        : root.active == SettingsCategory.Playback ? 1
+        : root.active == SettingsCategory.Video ? 2
+        : root.active == SettingsCategory.Audio ? 3
+        : root.active == SettingsCategory.Subtitles ? 4
+        : root.active == SettingsCategory.Library ? 5
+        : root.active == SettingsCategory.MiniPlayer ? 6
+        : root.active == SettingsCategory.Keybinds ? 7
+        : root.active == SettingsCategory.About ? 8 : -1;
+
+    property <[{category: SettingsCategory, label: string}]> items: [
+        { category: SettingsCategory.General, label: "General" },
+        { category: SettingsCategory.Playback, label: "Playback" },
+        { category: SettingsCategory.Video, label: "Video" },
+        { category: SettingsCategory.Audio, label: "Audio" },
+        { category: SettingsCategory.Subtitles, label: "Subtitles" },
+        { category: SettingsCategory.Library, label: "Library" },
+        { category: SettingsCategory.MiniPlayer, label: "Mini Player" },
+        { category: SettingsCategory.Keybinds, label: "Keybinds" },
+        { category: SettingsCategory.About, label: "About" },
+    ];
+
+
+    width: root.collapsed ? Theme.settings-rail-collapsed-width : Theme.sidebar-width;
+    border-radius: Theme.sidebar-radius;
+    accessible-role: tab-list;
+    accessible-label: "Settings categories";
+
+    GlassSurface {
+        width: 100%;
+        height: 100%;
+        level: GlassLevel.Chrome;
+        radius: Theme.sidebar-radius;
+    }
+
+    // A click focuses the rail (so Up / Down work afterwards) but the ring is only drawn for
+    // keyboard focus (§3.9).
+    property <bool> pointer-focus: false;
+
+    focus := FocusScope {
+        focus-on-click: false;
+        focus-lost(reason) => { root.pointer-focus = false; }
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                let delta = event.text == Key.UpArrow ? -1 : 1;
+                // Overview is not in the rail; from it, Down selects the first category.
+                let cur = root.active-index;
+                let next = clamp(cur + delta, 0, root.items.length - 1);
+                root.selected(root.items[next].category);
+                return accept;
+            }
+            return reject;
+        }
+
+        // Active = elevation and contrast, not accent (docs/glass-visual-language-ui-spec.md
+        // §8.1). One raised surface glides between items instead of each item owning one, so
+        // a category change reads as movement. Overview is not in the rail: the indicator
+        // fades out in place.
+        property <int> shown-index: max(0, root.active-index);
+        indicator := GlassSurface {
+            x: 8px;
+            y: 8px + parent.shown-index * (Theme.settings-rail-item-height + 2px);
+            width: parent.width - 16px;
+            height: Theme.settings-rail-item-height;
+            level: GlassLevel.Raised;
+            raised: true;
+            radius: 10px;
+            opacity: root.active-index >= 0 && root.content-shown ? 1.0 : 0.0;
+            animate y { duration: Theme.motion-view; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+            animate opacity { duration: Theme.motion-base; easing: root.content-shown ? ease-out : ease-in; }
+        }
+
+        VerticalLayout {
+            padding: 8px;
+            spacing: 2px;
+            alignment: start;
+            for item in root.items : RailItem {
+                category: item.category;
+                label: item.label;
+                active: item.category == root.active;
+                collapsed: root.collapsed;
+                content-shown: root.content-shown;
+                selected => {
+                    if (!focus.has-focus) {
+                        root.pointer-focus = true;
+                    }
+                    focus.focus();
+                    root.selected(item.category);
+                }
+            }
+        }
+    }
+
+    if focus.has-focus && !root.pointer-focus : Rectangle {
+        border-radius: parent.border-radius;
+        border-width: 2px;
+        border-color: Theme.focus-ring;
+    }
+}
