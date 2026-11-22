@@ -9,6 +9,7 @@ add_executable(mpvx_tests
     test_config.cpp
     test_keymap.cpp
     test_renderer_policy.cpp
+    test_media_meta.cpp
     test_file_dialog.cpp
     ${MPVX_APP_SOURCES}
 )

@@ -66,6 +66,7 @@ add_library(mpvx_core
     src/library.cpp
     src/fs_util.cpp
     src/file_dialog.cpp
+    src/media_meta.cpp
     src/toml_subset.cpp
     src/config.cpp
     src/keymap.cpp
