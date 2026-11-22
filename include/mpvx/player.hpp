@@ -36,6 +36,9 @@ struct PlayerOptions {
     double speed{1.0};
     double volume{100.0};
     double volume_max{150.0};
+    // Called right after mpv_initialize with the new handle (registers gdrive://,
+    // docs/google-drive-spec.md §5.1). Keeps the core free of a cloud dependency.
+    std::function<void(mpv_handle*)> on_handle_created;
 };
 
 class Player {
@@ -69,7 +72,8 @@ public:
 
     // Track Selection & External Subtitles
     [[nodiscard]] Result<void> set_subtitle_track(int sid); // sid <= 0 sets "no"
-    [[nodiscard]] Result<void> add_subtitle_file(std::string_view path);
+    // select = false adds the track with "auto" (preferred-language selection decides).
+    [[nodiscard]] Result<void> add_subtitle_file(std::string_view path, bool select = true);
     [[nodiscard]] Result<void> set_audio_track(int aid);
     [[nodiscard]] std::vector<MediaTrack> tracks() const;
 
@@ -118,6 +122,10 @@ public:
     [[nodiscard]] bool is_idle_active() const noexcept;
     [[nodiscard]] std::string media_title() const;
     [[nodiscard]] VideoDisplaySize video_display_size() const noexcept;
+    // yt-dlp JSON from mpv's ytdl hook for the current file (user-data/mpv/ytdl/json-subprocess-result),
+    // and the ytdl-format in effect: "Save to Drive" saves exactly what is playing (§7.2, §7.3).
+    [[nodiscard]] std::string ytdl_json() const;
+    [[nodiscard]] std::string ytdl_format() const;
 
     void set_callbacks(PlayerCallbacks callbacks);
 
@@ -172,6 +180,8 @@ private:
     std::vector<MediaTrack> tracks_;
     std::vector<Chapter> chapters_;
     std::string media_title_;
+    std::string ytdl_json_;    // guarded by mutex_
+    std::string ytdl_format_;  // guarded by mutex_
 };
 
 } // namespace mpvx

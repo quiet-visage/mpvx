@@ -233,6 +233,7 @@ Result<void> Player::initialize(const PlayerOptions& options) {
         mpv_ = nullptr;
         return std::unexpected(PlayerError{status, std::format("Failed to initialize mpv: {}", err)});
     }
+    if (options.on_handle_created) options.on_handle_created(mpv_);
 
     observe_properties();
 
@@ -304,8 +305,12 @@ Result<void> Player::load_file(std::string_view path) {
     (void)mpv_set_property_async(mpv_, 0, "pause", MPV_FORMAT_FLAG, &pause_val);
 
     std::string path_str(path);
-    const char* cmd[] = {"loadfile", path_str.c_str(), "replace", nullptr};
-    int status = mpv_command_async(mpv_, 0, cmd);
+    // A stream_cb stream isn't flagged as a network stream, so cache=auto would leave the
+    // demuxer cache off for Drive files (docs/google-drive-spec.md §5.2, P0-V3). Per-file option.
+    const bool gdrive = path.starts_with("gdrive://");
+    const char* cmd_plain[] = {"loadfile", path_str.c_str(), "replace", nullptr};
+    const char* cmd_gdrive[] = {"loadfile", path_str.c_str(), "replace", "-1", "cache=yes", nullptr};
+    int status = mpv_command_async(mpv_, 0, gdrive ? cmd_gdrive : cmd_plain);
     if (status < 0) {
         opening_.store(false);
         recompute_buffering_state();
@@ -442,10 +447,10 @@ Result<void> Player::set_subtitle_track(int sid) {
     return {};
 }
 
-Result<void> Player::add_subtitle_file(std::string_view path) {
+Result<void> Player::add_subtitle_file(std::string_view path, bool select) {
     if (!mpv_) return std::unexpected(PlayerError{-1, "Player not initialized"});
     std::string path_str(path);
-    const char* cmd[] = {"sub-add", path_str.c_str(), "select", nullptr};
+    const char* cmd[] = {"sub-add", path_str.c_str(), select ? "select" : "auto", nullptr};
     int status = mpv_command_async(mpv_, 0, cmd);
     if (status < 0) return std::unexpected(PlayerError{status, mpv_error_string(status)});
     return {};
@@ -850,6 +855,21 @@ void Player::event_loop() {
     }
 }
 
+namespace {
+constexpr uint64_t kYtdlJsonReply = 0x7974646a;    // "ytdj"
+constexpr uint64_t kYtdlFormatReply = 0x79746466;  // "ytdf"
+} // namespace
+
+std::string Player::ytdl_json() const {
+    std::lock_guard lock(mutex_);
+    return ytdl_json_;
+}
+
+std::string Player::ytdl_format() const {
+    std::lock_guard lock(mutex_);
+    return ytdl_format_;
+}
+
 void Player::handle_mpv_event(void* event_ptr) {
     auto* event = static_cast<mpv_event*>(event_ptr);
     switch (event->event_id) {
@@ -1105,6 +1125,11 @@ void Player::handle_mpv_event(void* event_ptr) {
         }
 
         case MPV_EVENT_START_FILE: {
+            {
+                std::lock_guard lock(mutex_);
+                ytdl_json_.clear();
+                ytdl_format_.clear();
+            }
             file_loaded_.store(false, std::memory_order_release);
             eof_reached_.store(false, std::memory_order_release);
             paused_for_cache_.store(false);
@@ -1132,6 +1157,29 @@ void Player::handle_mpv_event(void* event_ptr) {
                 title = media_title_;
             }
             if (loaded_cb) loaded_cb(title);
+            // Read asynchronously: the ytdl hook's result and the format choice (§7.2, §7.3).
+            mpv_get_property_async(mpv_, kYtdlJsonReply, "user-data/mpv/ytdl/json-subprocess-result", MPV_FORMAT_NODE);
+            mpv_get_property_async(mpv_, kYtdlFormatReply, "ytdl-format", MPV_FORMAT_STRING);
+            break;
+        }
+
+        case MPV_EVENT_GET_PROPERTY_REPLY: {
+            auto* prop = static_cast<mpv_event_property*>(event->data);
+            if (event->error < 0 || !prop || !prop->data) break;
+            if (event->reply_userdata == kYtdlJsonReply && prop->format == MPV_FORMAT_NODE) {
+                const auto* node = static_cast<const mpv_node*>(prop->data);
+                if (node->format != MPV_FORMAT_NODE_MAP) break;
+                for (int i = 0; i < node->u.list->num; ++i) {
+                    const mpv_node& v = node->u.list->values[i];
+                    if (std::string_view(node->u.list->keys[i]) == "stdout" && v.format == MPV_FORMAT_STRING && v.u.string) {
+                        std::lock_guard lock(mutex_);
+                        ytdl_json_ = v.u.string;
+                    }
+                }
+            } else if (event->reply_userdata == kYtdlFormatReply && prop->format == MPV_FORMAT_STRING) {
+                std::lock_guard lock(mutex_);
+                ytdl_format_ = *static_cast<char**>(prop->data);
+            }
             break;
         }
 
@@ -1149,6 +1197,16 @@ void Player::handle_mpv_event(void* event_ptr) {
         }
 
         case MPV_EVENT_END_FILE: {
+            // A failed open (e.g. gdrive:// open_fn refusing) only shows up here (§5.1).
+            if (const auto* ef = static_cast<mpv_event_end_file*>(event->data);
+                ef && ef->reason == MPV_END_FILE_REASON_ERROR) {
+                std::function<void(const std::string&)> err_cb;
+                {
+                    std::lock_guard lock(mutex_);
+                    err_cb = callbacks_.on_error;
+                }
+                if (err_cb) err_cb(mpv_error_string(ef->error));
+            }
             file_loaded_.store(false, std::memory_order_release);
             eof_reached_.store(false, std::memory_order_release);
             time_pos_.store(0.0);
