@@ -713,8 +713,9 @@ Bind `VideoRenderer::resize(w, h)` to the actual window size so software frames 
 
 ### 8.4 File & URL Opening Strategy
 1. **Open File / External Subtitle Dialog:**
-   - **Option A (Zero-Dependency Portal / Native Helper):** Spawn `xdg-desktop-portal` / `zenity --file-selection` / `kdialog --getopenfilename` asynchronously on a worker thread (or integrate header-only `portable-file-dialogs` via `CPMAddPackage` in `cmake/Dependencies.cmake`), then post the selected path back via `slint::invoke_from_event_loop` → `player->load_file(path)`.
-   - **Option B (Fallback Sample Stream):** If running in a headless/sandboxed environment without a desktop file picker, fall back to opening the inline **Open Path / URL…** modal inside `MainWindow` (`ActivePopover.OpenUrlModal`).
+   - **Implemented (`src/file_dialog.cpp`):** `LibraryService` runs `run_file_dialog_blocking` on its dialog worker thread. It calls the XDG Desktop Portal (`org.freedesktop.portal.FileChooser.OpenFile`) over sd-bus when built with `libsystemd`, and otherwise spawns `zenity`, then `kdialog`. The result is posted back via `slint::invoke_from_event_loop`. Video and subtitle pickers carry file-type filters; folder pickers set the portal `directory` option.
+   - **Outcomes:** `Selected` loads the file (or adds the subtitle track); `Cancelled` does nothing; `Unavailable` (no portal, no helper tool, no display) opens the inline **Open Path / URL…** modal for Open File only. A failed subtitle picker does nothing, because the URL modal would replace the playing media.
+   - Shutdown requests stop on the worker, which closes a picker that is still open (`Request.Close`).
 2. **Open URL Modal (`ActivePopover.OpenUrlModal`):**
    - Pure Slint glassmorphic modal with a text input (`TextInput`), quick-load preset button (*Big Buck Bunny Sample*), and *Play* / *Cancel* actions invoking `root.open-url-submitted(url-input.text)`.
 
