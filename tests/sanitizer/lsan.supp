@@ -1,0 +1,12 @@
+# LeakSanitizer suppressions for `ctest --preset dev-sanitize`.
+# Only third-party allocations that live for the whole process belong here, never mpvx code.
+
+# fontconfig charsets cached by Slint's font backend (fontique) on first text layout.
+leak:FcCharSetFindLeafCreate
+leak:FcCharSetAddChar
+leak:fontique
+
+# Slint 1.19 generated PopupWindow code: callback handler closures set in a popup instance's
+# init() outlive the popup after it closes (seen with the breadcrumb overflow menu, which the
+# tests verify does close). Generated names look like Breadcrumbs_root_1_empty_23_popup_39::init.
+leak:*_popup_*::init

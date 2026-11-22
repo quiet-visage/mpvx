@@ -21,6 +21,10 @@ std::atomic<bool> g_count_allocs{false};
 std::atomic<std::size_t> g_allocs{0};
 } // namespace
 
+// Not under AddressSanitizer: ASan owns operator new/delete, and a malloc/free replacement here
+// makes every allocation that crosses a shared library look like an alloc-dealloc mismatch.
+#if !defined(__SANITIZE_ADDRESS__)
+#define MPVX_COUNTING_ALLOCATOR 1
 void* operator new(std::size_t n) {
     if (g_count_allocs.load(std::memory_order_relaxed)) g_allocs.fetch_add(1, std::memory_order_relaxed);
     if (void* p = std::malloc(n ? n : 1)) return p;
@@ -31,6 +35,7 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+#endif
 
 namespace {
 
@@ -358,6 +363,9 @@ TEST_CASE("File semantics", "[keymap][config]") {
 }
 
 TEST_CASE("Zero allocations in resolve", "[keymap]") {
+#if !defined(MPVX_COUNTING_ALLOCATOR)
+    SKIP("allocation counting is disabled under AddressSanitizer");
+#endif
     mpvx::KeyDispatcher d;
     d.rebuild(mpvx::Keymap::defaults());
     const KeyChord chords[] = {chord("Space"), chord("Ctrl+B"), chord("Left"), chord("Q"), chord("Ctrl+,")};
