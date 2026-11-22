@@ -1,5 +1,6 @@
 #include "mpvx/config.hpp"
 
+#include "mpvx/cloud_uri.hpp"
 #include "schema.hpp"
 #include "toml_subset.hpp"
 
@@ -44,10 +45,41 @@ std::optional<std::string> read_file_limited(const std::filesystem::path& path, 
     return data;
 }
 
-// [keybinds] codec (§7.2): absent key = default bindings; [] = explicitly unbound; at most
-// two chords. When the file gives one chord to two actions in overlapping contexts, the later
-// entry wins and the earlier action loses that chord.
-struct KeybindsCodec {
+std::string_view trim(std::string_view s) noexcept {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\n' || s.front() == '\r')) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\n' || s.back() == '\r')) {
+        s.remove_suffix(1);
+    }
+    return s;
+}
+
+// Local root in canonical spelling: lexically normal, no trailing slash (except "/").
+std::string normalize_local_root(std::string_view s) {
+    std::string out = std::filesystem::path(std::string(s)).lexically_normal().string();
+    while (out.size() > 1 && out.back() == '/') out.pop_back();
+    return out;
+}
+
+// True if `inner` is `outer` or lies under it.
+bool root_within(std::string_view inner, std::string_view outer) noexcept {
+    if (is_gdrive_uri(inner) || is_gdrive_uri(outer)) return inner == outer;
+    if (inner == outer) return true;
+    if (outer == "/") return inner.starts_with('/');
+    return inner.size() > outer.size() && inner.starts_with(outer) && inner[outer.size()] == '/';
+}
+
+// Custom codec for config.toml (§7.2). Claims [keybinds] and the legacy library.root key.
+//
+// [keybinds]: absent key = default bindings; [] = explicitly unbound; at most two chords. When
+// the file gives one chord to two actions in overlapping contexts, the later entry wins and the
+// earlier action loses that chord.
+//
+// library.root (docs/google-drive-spec.md §6.1): the single folder became the `roots` list. If
+// the legacy key is present and `roots` is absent, roots = [root]. cfg::was cannot express this
+// because the type changes, and because the rule depends on `roots` being absent.
+struct ConfigCodec {
     struct Explicit {
         Action action;
         Bindings chords;
@@ -61,8 +93,27 @@ struct KeybindsCodec {
         problems.push_back({pos.line, pos.column, std::format("keybinds.{}", key), std::move(message), sev});
     }
 
+    std::optional<std::string> legacy_root;
+    toml_subset::Pos legacy_pos{};
+    bool roots_seen{false};
+
     schema::CustomResult operator()(Config&, const toml_subset::Entry& e, const toml_subset::Scratch& sc,
                                     std::vector<ConfigProblem>& problems) {
+        if (e.section == "library") {
+            if (e.key == "roots") {
+                roots_seen = true;
+                return schema::CustomResult::NotMine;
+            }
+            if (e.key != "root") return schema::CustomResult::NotMine;
+            if (const auto* s = std::get_if<toml_subset::StrRef>(&e.value)) {
+                legacy_root = std::string(sc.str(*s));
+                legacy_pos = e.pos;
+            } else if (problems.size() < schema::kMaxBinderProblems) {
+                problems.push_back({e.pos.line, e.pos.column, "library.root", "expected a path string; ignored",
+                                    Severity::Error});
+            }
+            return schema::CustomResult::Handled;
+        }
         if (e.section != "keybinds") return schema::CustomResult::NotMine;
         const auto action = action_from_key(e.key);
         if (!action) return schema::CustomResult::Unknown;
@@ -99,6 +150,28 @@ struct KeybindsCodec {
         std::erase_if(entries, [&](const Explicit& x) { return x.action == *action; });
         entries.push_back({*action, chords, e.pos});
         return schema::CustomResult::Handled;
+    }
+
+    // Reported as Info, not Warning: a migration is not a problem with the file, so it must not
+    // trigger the startup toast or keep a config.toml.bak.
+    void finish_library(LibraryConfig& lib, std::vector<ConfigProblem>& problems) const {
+        if (!legacy_root) return;
+        auto note = [&](std::string message) {
+            if (problems.size() < schema::kMaxBinderProblems) {
+                problems.push_back({legacy_pos.line, legacy_pos.column, "library.root", std::move(message), Severity::Info});
+            }
+        };
+        if (roots_seen) {
+            note("library.root is ignored because library.roots is set; the old key is not written back");
+            return;
+        }
+        std::vector<std::string> roots;
+        if (!trim(*legacy_root).empty()) roots.push_back(*legacy_root);
+        std::string msg;
+        (void)normalize_library_roots(roots, msg);
+        lib.roots = std::move(roots);
+        note(msg.empty() ? std::string("moved library.root to library.roots")
+                         : std::format("moved library.root to library.roots; {}", msg));
     }
 
     void finish(Keymap& out, std::vector<ConfigProblem>& problems) {
@@ -193,6 +266,89 @@ bool is_language_code(std::string_view s) noexcept {
     return std::ranges::all_of(s, [](char ch) { return ch >= 'a' && ch <= 'z'; });
 }
 
+bool validate_ytdlp_path(std::string_view value, std::string& msg) {
+    if (value.empty()) return true;
+    if (value.front() != '/') {
+        msg = "enter an absolute path, e.g. /usr/bin/yt-dlp, or leave it empty to search PATH";
+        return false;
+    }
+    if (::access(std::string(value).c_str(), X_OK) != 0) {
+        msg = std::format("{} is not an executable file", value);
+        return false;
+    }
+    return true;
+}
+
+bool has_control_chars(std::string_view s) noexcept {
+    return std::ranges::any_of(s, [](char ch) {
+        const auto c = static_cast<unsigned char>(ch);
+        return c < 0x20 || c == 0x7f;
+    });
+}
+
+bool is_valid_library_root(std::string_view uri) noexcept {
+    if (uri.empty() || has_control_chars(uri)) return false;
+    if (is_gdrive_uri(uri)) {
+        const auto u = parse_cloud_uri(uri);
+        return u && u->is_library_root();
+    }
+    return uri.front() == '/';
+}
+
+std::optional<std::string> library_root_container(std::span<const std::string> roots, std::string_view candidate) {
+    const std::string norm = is_gdrive_uri(candidate) ? std::string(candidate) : normalize_local_root(candidate);
+    for (const std::string& r : roots) {
+        if (root_within(norm, r)) return r;
+    }
+    return std::nullopt;
+}
+
+bool normalize_library_roots(std::vector<std::string>& roots, std::string& msg) {
+    std::vector<std::string> notes;
+    std::vector<std::string> clean;
+    clean.reserve(roots.size());
+    for (const std::string& raw : roots) {
+        const std::string_view t = trim(raw);
+        if (t.empty()) {
+            notes.emplace_back("empty entry removed");
+            continue;
+        }
+        if (!is_valid_library_root(t)) {
+            notes.push_back(std::format("\"{}\" is not an absolute folder path or a gdrive:// folder; ignored", t));
+            continue;
+        }
+        // Spelling-only changes (whitespace, trailing slash, "a/../b") are silent.
+        clean.push_back(is_gdrive_uri(t) ? std::string(t) : normalize_local_root(t));
+    }
+    // Drop duplicates and roots nested inside another root (whichever order they appear in).
+    std::vector<std::string> out;
+    out.reserve(clean.size());
+    for (std::size_t i = 0; i < clean.size(); ++i) {
+        std::optional<std::string> parent;
+        for (std::size_t j = 0; j < clean.size() && !parent; ++j) {
+            if (i == j) continue;
+            const bool dup = clean[i] == clean[j];
+            if ((dup && j < i) || (!dup && root_within(clean[i], clean[j]))) parent = clean[j];
+        }
+        if (parent) {
+            notes.push_back(clean[i] == *parent ? std::format("\"{}\" is listed twice", clean[i])
+                                                : std::format("\"{}\" is already included in \"{}\"", clean[i], *parent));
+            continue;
+        }
+        out.push_back(clean[i]);  // copy: later entries still compare against clean[i]
+    }
+    if (out.size() > kMaxLibraryRoots) {
+        out.resize(kMaxLibraryRoots);
+        notes.push_back(std::format("at most {} library folders; the rest are ignored", kMaxLibraryRoots));
+    }
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+        if (i) msg += "; ";
+        msg += notes[i];
+    }
+    roots = std::move(out);
+    return true;
+}
+
 bool has_errors_or_warnings(std::span<const ConfigProblem> problems) noexcept {
     return count_errors_or_warnings(problems) > 0;
 }
@@ -209,9 +365,10 @@ LoadResult parse_config(std::string_view content) noexcept {
     toml_subset::Scratch scratch;
     std::vector<ConfigProblem> syntax;
     std::vector<ConfigProblem> semantic;
-    schema::Binder<Config, KeybindsCodec> binder{r.config, scratch, semantic, r.passthrough};
+    schema::Binder<Config, ConfigCodec> binder{r.config, scratch, semantic, r.passthrough};
     toml_subset::parse(content, scratch, binder, syntax);
     binder.custom.finish(r.config.keybinds, semantic);
+    binder.custom.finish_library(r.config.library, semantic);
     binder.finish(syntax);
     r.problems = schema::merge_problems(std::move(syntax), std::move(semantic));
     if (binder.have_schema && binder.schema_version > kConfigSchemaVersion) {

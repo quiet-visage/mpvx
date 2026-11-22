@@ -70,6 +70,7 @@ add_library(mpvx_core
     src/toml_subset.cpp
     src/config.cpp
     src/keymap.cpp
+    src/cloud_uri.cpp
 )
 
 target_include_directories(mpvx_core

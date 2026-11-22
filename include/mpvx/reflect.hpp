@@ -28,12 +28,20 @@ struct help : text { using text::text; };
 struct unit : text { using text::text; };
 struct name : text { using text::text; };  // file spelling override: AutoSafe -> "auto-safe"
 struct was : text { using text::text; };   // migration alias: old "section.key"
+struct placeholder : text { using text::text; };  // hint shown in an empty Text input
+struct group : text { using text::text; };        // sub-heading a row is listed under on its page
 struct range {
     double min;
     double max;
     double step;
 };
+// Extra check for a string field (Text kind). Returns false and sets `msg` to reject a value.
+// Function pointers are structural, so this can be an annotation value.
+struct validate {
+    bool (*fn)(std::string_view value, std::string& msg);
+};
 struct languages {};  // vector<string> of ISO 639 codes -> LanguageList
+struct roots {};      // vector<string> of library root URIs (local paths, gdrive://) -> RootList
 struct danger {};
 struct state {};      // persisted to state.toml, never shown in Settings
 struct custom {};     // section member with its own codec (e.g. [keybinds]); skipped by the field walk

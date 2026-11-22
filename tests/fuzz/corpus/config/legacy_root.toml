@@ -1,0 +1,4 @@
+# Legacy single library folder; migrated to library.roots on load.
+[library]
+root = "/home/u/Videos"
+thumbnails = false

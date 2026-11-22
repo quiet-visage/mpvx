@@ -77,11 +77,12 @@ consteval SettingKind kind_of(meta::info field) {
     }
     if (t == ^^cfg::action) return SettingKind::Button;
     if (t == ^^std::filesystem::path) return SettingKind::Folder;
+    if (t == meta::dealias(^^std::string)) return SettingKind::Text;
     if (t == ^^std::vector<std::string>) {
-        if (!has_annotation<cfg::languages>(field)) {
-            throw static_str("vector<string> member needs cfg::languages: " + name);
-        }
-        return SettingKind::LanguageList;
+        const bool langs = has_annotation<cfg::languages>(field);
+        const bool roots = has_annotation<cfg::roots>(field);
+        if (langs == roots) throw static_str("vector<string> member needs exactly one of cfg::languages, cfg::roots: " + name);
+        return roots ? SettingKind::RootList : SettingKind::LanguageList;
     }
     if (meta::is_arithmetic_type(t)) {
         if (!has_annotation<cfg::range>(field)) throw static_str("number member needs cfg::range: " + name);
@@ -126,6 +127,13 @@ consteval FieldMeta make_meta(meta::info section, meta::info field, FieldId id) 
     f.unit = u ? u->v : "";
     auto w = annotation_of<cfg::was>(field);
     f.was = w ? w->v : "";
+    auto ph = annotation_of<cfg::placeholder>(field);
+    f.placeholder = ph ? ph->v : "";
+    auto g = annotation_of<cfg::group>(field);
+    f.group = g ? g->v : "";
+    if (has_annotation<cfg::validate>(field) && t != meta::dealias(^^std::string)) {
+        throw static_str("cfg::validate is only supported on std::string members: " + key);
+    }
     if (auto r = annotation_of<cfg::range>(field)) {
         f.has_range = true;
         f.min = r->min;
@@ -272,6 +280,30 @@ struct FieldCodec {
 
     static double snap_num(double v) { return snap(v, kMeta.min, kMeta.max, kMeta.step); }
 
+    static constexpr bool kRoots = has_annotation<cfg::roots>(M);
+
+    // vector<string>: language codes or library roots.
+    static bool normalize_list(std::vector<std::string>& v, std::string& msg) {
+        if constexpr (kRoots) {
+            return normalize_library_roots(v, msg);
+        } else {
+            return normalize_languages(v, msg);
+        }
+    }
+
+    // std::string (Text): no control characters, then the field's cfg::validate, if any.
+    static bool check_text(std::string_view s, std::string& msg) {
+        if (has_control_chars(s)) {
+            msg = "control characters are not allowed";
+            return false;
+        }
+        if constexpr (has_annotation<cfg::validate>(M)) {
+            constexpr cfg::validate v = *annotation_of<cfg::validate>(M);
+            return v.fn(s, msg);
+        }
+        return true;
+    }
+
     static BindStatus store_number(Root& r, double in, std::string& msg) {
         const double out = snap_num(in);
         if constexpr (std::is_integral_v<T>) {
@@ -319,11 +351,21 @@ struct FieldCodec {
                 std::vector<std::string> out;
                 out.reserve(l->count);
                 for (uint32_t i = 0; i < l->count; ++i) out.emplace_back(sc.item(*l, i));
-                if (!normalize_languages(out, msg)) return BindStatus::Invalid;
+                if (!normalize_list(out, msg)) return BindStatus::Invalid;
                 ref(r) = std::move(out);
                 return msg.empty() ? BindStatus::Ok : BindStatus::Adjusted;
             }
-            msg = "expected a list of strings, e.g. [\"jpn\", \"eng\"]";
+            msg = kRoots ? "expected a list of folders, e.g. [\"/home/me/Videos\"]"
+                         : "expected a list of strings, e.g. [\"jpn\", \"eng\"]";
+            return BindStatus::Invalid;
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            if (const auto* s = std::get_if<toml_subset::StrRef>(&v)) {
+                const std::string_view text = sc.str(*s);
+                if (!check_text(text, msg)) return BindStatus::Invalid;
+                ref(r) = std::string(text);
+                return BindStatus::Ok;
+            }
+            msg = "expected a string";
             return BindStatus::Invalid;
         } else if constexpr (std::is_same_v<T, std::filesystem::path>) {
             if (const auto* s = std::get_if<toml_subset::StrRef>(&v)) {
@@ -356,6 +398,8 @@ struct FieldCodec {
                 toml_subset::append_basic_string(out, f[i]);
             }
             out += ']';
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            toml_subset::append_basic_string(out, f);
         } else if constexpr (std::is_same_v<T, std::filesystem::path>) {
             toml_subset::append_basic_string(out, f.string());
         }
@@ -372,6 +416,8 @@ struct FieldCodec {
         } else if constexpr (std::is_arithmetic_v<T>) {
             return static_cast<double>(f);
         } else if constexpr (std::is_same_v<T, std::vector<std::string>>) {
+            return f;
+        } else if constexpr (std::is_same_v<T, std::string>) {
             return f;
         } else if constexpr (std::is_same_v<T, std::filesystem::path>) {
             return f.string();
@@ -414,12 +460,26 @@ struct FieldCodec {
             if (!l) return wrong();
             std::vector<std::string> out = *l;
             std::string msg;
-            if (!normalize_languages(out, msg)) {
+            if (!normalize_list(out, msg)) {
                 res.status = SetStatus::Invalid;
                 res.message = std::move(msg);
                 return res;
             }
+            if (kRoots && !msg.empty()) {
+                res.status = SetStatus::Adjusted;
+                res.message = std::move(msg);
+            }
             ref(r) = std::move(out);
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            const auto* s = std::get_if<std::string>(&v);
+            if (!s) return wrong();
+            std::string msg;
+            if (!check_text(*s, msg)) {
+                res.status = SetStatus::Invalid;
+                res.message = std::move(msg);
+                return res;
+            }
+            ref(r) = *s;
         } else if constexpr (std::is_same_v<T, std::filesystem::path>) {
             const auto* s = std::get_if<std::string>(&v);
             if (!s) return wrong();
@@ -443,8 +503,17 @@ struct FieldCodec {
             const auto d = static_cast<double>(f);
             return d >= kMeta.min && d <= kMeta.max && snap_num(d) == d;
         } else if constexpr (std::is_same_v<T, std::vector<std::string>>) {
-            if (f.size() > 64) return false;
-            return std::ranges::all_of(f, [](const std::string& c) { return is_language_code(c); });
+            if constexpr (kRoots) {
+                std::vector<std::string> copy = f;
+                std::string msg;
+                return normalize_library_roots(copy, msg) && copy == f;
+            } else {
+                if (f.size() > 64) return false;
+                return std::ranges::all_of(f, [](const std::string& c) { return is_language_code(c); });
+            }
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            std::string msg;
+            return check_text(f, msg);
         } else {
             return true;
         }
@@ -471,6 +540,8 @@ struct FieldCodec {
                 s += f[i];
             }
             return s;
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            return f;
         } else if constexpr (std::is_same_v<T, std::filesystem::path>) {
             return f.string();
         } else {

@@ -26,9 +26,11 @@ namespace mpvx {
 inline constexpr int64_t kConfigSchemaVersion = 1;
 
 // Settings categories that hold fields (the rail also has Overview, Keybinds and About).
-enum class Category : uint8_t { General, Playback, Video, Audio, Subtitles, Library, MiniPlayer };
+enum class Category : uint8_t { General, Playback, Video, Audio, Subtitles, Library, Cloud, MiniPlayer };
 
-enum class SettingKind : uint8_t { Toggle, Segmented, Dropdown, Slider, LanguageList, Folder, Button };
+enum class SettingKind : uint8_t { Toggle, Segmented, Dropdown, Slider, LanguageList, Folder, Button, Text, RootList };
+
+inline constexpr std::size_t kMaxLibraryRoots = 32;
 
 // --- Enumerations stored in the file ------------------------------------------------------
 
@@ -83,6 +85,27 @@ enum class Appearance : uint8_t {
     Dark   [[=cfg::name("dark"),   =cfg::label("Dark")]],
     Light  [[=cfg::name("light"),  =cfg::label("Light")]],
 };
+
+// Google Drive save options (docs/google-drive-spec.md §8.1).
+enum class SaveContainer : uint8_t {
+    Mkv [[=cfg::name("mkv"), =cfg::label("MKV")]],
+    Mp4 [[=cfg::name("mp4"), =cfg::label("MP4")]],
+};
+
+// yt-dlp --cookies-from-browser values.
+enum class CookieBrowser : uint8_t {
+    None     [[=cfg::name("none"),     =cfg::label("None")]],
+    Firefox  [[=cfg::name("firefox"),  =cfg::label("Firefox")]],
+    Chromium [[=cfg::name("chromium"), =cfg::label("Chromium")]],
+    Chrome   [[=cfg::name("chrome"),   =cfg::label("Chrome")]],
+    Brave    [[=cfg::name("brave"),    =cfg::label("Brave")]],
+    Edge     [[=cfg::name("edge"),     =cfg::label("Edge")]],
+    Vivaldi  [[=cfg::name("vivaldi"),  =cfg::label("Vivaldi")]],
+    Opera    [[=cfg::name("opera"),    =cfg::label("Opera")]],
+};
+
+// cfg::validate checks for Text fields.
+bool validate_ytdlp_path(std::string_view value, std::string& msg);
 
 // --- config.toml sections ------------------------------------------------------------------
 
@@ -167,8 +190,12 @@ struct SubtitlesConfig {
 };
 
 struct LibraryConfig {
-    [[=cfg::label("Library folder"), =cfg::help("The folder the library scans. Empty uses your XDG Videos folder.")]]
-    std::filesystem::path root;  // empty = resolve_xdg_videos_dir()
+    // URIs: absolute local paths or gdrive://… (docs/google-drive-spec.md §6.1). Replaces the
+    // legacy single `root` key, which is migrated on load (src/config.cpp).
+    [[=cfg::label("Library folders"),
+      =cfg::help("Folders the library scans. Empty uses your XDG Videos folder."),
+      =cfg::roots{}]]
+    std::vector<std::string> roots;  // empty = resolve_xdg_videos_dir(); at most kMaxLibraryRoots
 
     [[=cfg::label("Thumbnails"), =cfg::help("Generate preview images for videos.")]]
     bool thumbnails = true;
@@ -181,6 +208,45 @@ struct LibraryConfig {
     cfg::action clear_watch_history;
 
     friend bool operator==(const LibraryConfig&, const LibraryConfig&) = default;
+};
+
+struct CloudConfig {
+    [[=cfg::label("Google Drive"), =cfg::help("Show Drive folders, play Drive videos and save to Drive.")]]
+    bool enabled = true;
+
+    [[=cfg::label("Save format"), =cfg::help("yt-dlp format for saving. Empty follows what mpv plays (bv*+ba/b)."),
+      =cfg::placeholder("bv*+ba/b"), =cfg::group("Saving")]]
+    std::string save_format;
+
+    [[=cfg::label("Container"), =cfg::help("Used when video and audio are merged."), =cfg::group("Saving")]]
+    SaveContainer save_container = SaveContainer::Mkv;
+
+    [[=cfg::label("Save subtitles"), =cfg::help("Also save subtitles in your preferred languages."), =cfg::group("Saving")]]
+    bool save_subtitles = true;
+
+    [[=cfg::label("Simultaneous transfers"), =cfg::range{1, 3, 1}, =cfg::group("Saving")]]
+    int max_active_transfers = 1;
+
+    [[=cfg::label("Resume transfers at startup"), =cfg::group("Saving")]]
+    bool resume_transfers_on_start = true;
+
+    [[=cfg::label("Staging folder"), =cfg::help("Where videos are prepared before upload. Empty uses the cache folder."),
+      =cfg::group("Saving")]]
+    std::filesystem::path staging_dir;  // empty = $XDG_CACHE_HOME/mpvx/staging
+
+    [[=cfg::label("yt-dlp"), =cfg::help("Path to yt-dlp. Empty searches PATH."), =cfg::placeholder("yt-dlp"),
+      =cfg::validate{&validate_ytdlp_path}, =cfg::group("yt-dlp")]]
+    std::string ytdlp_path;
+
+    [[=cfg::label("Browser cookies"), =cfg::help("Let yt-dlp use a browser's sign-ins for videos that require them."),
+      =cfg::group("yt-dlp")]]
+    CookieBrowser cookies_from_browser = CookieBrowser::None;
+
+    [[=cfg::label("Drive thumbnails from video frames"),
+      =cfg::help("When Drive has no preview image, grab a frame. Uses some bandwidth."), =cfg::group("Library")]]
+    bool frame_thumbnails = true;
+
+    friend bool operator==(const CloudConfig&, const CloudConfig&) = default;
 };
 
 struct MiniConfig {
@@ -203,6 +269,7 @@ struct Config {
     [[=cfg::label("Audio"), =Category::Audio]]           AudioConfig audio;
     [[=cfg::label("Subtitles"), =Category::Subtitles]]   SubtitlesConfig subtitles;
     [[=cfg::label("Library"), =Category::Library]]       LibraryConfig library;
+    [[=cfg::label("Cloud"), =Category::Cloud]]           CloudConfig cloud;
     [[=cfg::label("Mini Player"), =Category::MiniPlayer]] MiniConfig mini;
     [[=cfg::custom{}]]                                    Keymap keybinds;  // [keybinds], own codec (§7.2, §8)
 
@@ -212,7 +279,7 @@ struct Config {
 // --- state.toml: remembered UI state, never shown in Settings (spec §7.1) ------------------
 
 enum class SettingsPage : uint8_t {
-    Overview, General, Playback, Video, Audio, Subtitles, Library, MiniPlayer, Keybinds, About,
+    Overview, General, Playback, Video, Audio, Subtitles, Library, Cloud, MiniPlayer, Keybinds, About,
 };
 
 struct PlayerState {
@@ -279,6 +346,8 @@ struct FieldMeta {
     const char* help;            // "" if none
     const char* unit;            // "" if none
     const char* was;             // migration alias "old_section.old_key", or "" if none
+    const char* placeholder;     // Text: hint shown when empty, or "" if none
+    const char* group;           // sub-heading on the category page, or "" if none
     double min, max, step;       // cfg::range (0 for non-numbers)
     bool has_range;
     bool is_integer;
@@ -288,7 +357,7 @@ struct FieldMeta {
 };
 
 // monostate: Button. bool: Toggle. double: Slider. size_t: enum index. string: Folder (UTF-8
-// path). vector<string>: LanguageList.
+// path) or Text. vector<string>: LanguageList or RootList.
 using FieldValue = std::variant<std::monostate, bool, double, std::size_t, std::string, std::vector<std::string>>;
 
 enum class SetStatus : uint8_t { Ok, Adjusted, Invalid };
@@ -312,6 +381,19 @@ void reset_field(Config&, FieldId);
 [[nodiscard]] bool all_fields_valid(const Config&);
 [[nodiscard]] bool is_language_code(std::string_view) noexcept;
 [[nodiscard]] bool keymap_valid(const Keymap&);
+
+// Library roots (docs/google-drive-spec.md §6.1). normalize_library_roots trims each entry,
+// lexically normalizes local paths, drops empties, duplicates and roots nested inside another
+// root of the same kind (and account), drops entries that are neither an absolute path nor a
+// gdrive:// library-root URI, and caps the list at kMaxLibraryRoots. One bad entry never
+// discards the others, so it always returns true; `msg` describes any adjustment ("" if none).
+[[nodiscard]] bool is_valid_library_root(std::string_view uri) noexcept;
+[[nodiscard]] bool normalize_library_roots(std::vector<std::string>& roots, std::string& msg);
+// The existing root that `candidate` duplicates or is nested in, or nullopt.
+[[nodiscard]] std::optional<std::string> library_root_container(std::span<const std::string> roots,
+                                                                std::string_view candidate);
+// No ASCII control characters (Text fields).
+[[nodiscard]] bool has_control_chars(std::string_view s) noexcept;
 
 // --- Load / save (spec §7.4) ------------------------------------------------------------------
 

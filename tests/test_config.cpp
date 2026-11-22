@@ -1,5 +1,6 @@
 #include "app/config_bridge.hpp"
 #include "fs_util.hpp"
+#include "mpvx/cloud_uri.hpp"
 #include "mpvx/config.hpp"
 #include "schema.hpp"
 #include "toml_subset.hpp"
@@ -105,6 +106,13 @@ mpvx::FieldValue sample_for(const mpvx::FieldMeta& f, const mpvx::Config& defaul
             return std::vector<std::string>{"jpn", "eng"};
         case mpvx::SettingKind::Folder:
             return std::string("/tmp/mpvx \"quoted\" \\ path");
+        case mpvx::SettingKind::Text:
+            // ytdlp_path must name an executable (cfg::validate).
+            if (std::string_view(f.key) == "ytdlp_path") return std::string("/bin/sh");
+            return std::string("custom \"text\" \\ value");
+        case mpvx::SettingKind::RootList:
+            return std::vector<std::string>{"/tmp/mpvx \"quoted\" \\ path", "/srv/videos",
+                                            "gdrive://0123456789/folder/1AbC-d_E"};
         case mpvx::SettingKind::Button:
             return std::monostate{};
     }
@@ -197,7 +205,8 @@ TEST_CASE("Field table is generated from the annotations", "[config][reflect]") 
     REQUIRE(std::string_view(hw.choice_labels[0]) == "Auto (safe)");
 
     REQUIRE(mpvx::config_fields()[field("library", "clear_watch_history")].danger);
-    REQUIRE(mpvx::config_fields()[field("library", "root")].kind == mpvx::SettingKind::Folder);
+    REQUIRE(mpvx::config_fields()[field("library", "roots")].kind == mpvx::SettingKind::RootList);
+    REQUIRE_FALSE(mpvx::find_config_field("library", "root").has_value());
     REQUIRE(mpvx::config_fields()[field("audio", "languages")].kind == mpvx::SettingKind::LanguageList);
     REQUIRE_FALSE(mpvx::find_config_field("playback", "nope").has_value());
     REQUIRE_FALSE(mpvx::find_config_field("video", "seek_step_s").has_value());
@@ -543,4 +552,101 @@ TEST_CASE("Config benchmarks", "[!benchmark][config]") {
     BENCHMARK("parse_config typical 1 KB") { return mpvx::parse_config(typical); };
     BENCHMARK("parse_config worst case 250 KiB") { return mpvx::parse_config(worst); };
     BENCHMARK("serialize_config all fields non-default") { return mpvx::serialize_config(all, {}); };
+}
+
+// --- Library roots (docs/google-drive-spec.md §6.1) -------------------------------------------
+
+TEST_CASE("library.root migrates to library.roots", "[config][roots]") {
+    SECTION("legacy key alone") {
+        const auto r = mpvx::parse_config("[library]\nroot = \"/home/u/Videos/\"\n");
+        REQUIRE(r.config.library.roots == std::vector<std::string>{"/home/u/Videos"});
+        REQUIRE_FALSE(mpvx::has_errors_or_warnings(r.problems));  // Info only: no toast, no .bak
+        REQUIRE(std::ranges::any_of(r.problems, [](const auto& p) {
+            return p.key == "library.root" && p.severity == mpvx::Severity::Info &&
+                   p.message.find("moved library.root to library.roots") != std::string::npos;
+        }));
+        // The writer emits only `roots`.
+        const std::string out = mpvx::serialize_config(r.config, r.passthrough);
+        REQUIRE(out.find("roots = [\"/home/u/Videos\"]") != std::string::npos);
+        REQUIRE(out.find("\nroot =") == std::string::npos);
+    }
+    SECTION("roots wins over root, in either order") {
+        for (const char* text : {"[library]\nroot = \"/a\"\nroots = [\"/b\"]\n", "[library]\nroots = [\"/b\"]\nroot = \"/a\"\n"}) {
+            const auto r = mpvx::parse_config(text);
+            REQUIRE(r.config.library.roots == std::vector<std::string>{"/b"});
+            REQUIRE_FALSE(mpvx::has_errors_or_warnings(r.problems));
+        }
+    }
+    SECTION("empty legacy root stays the default") {
+        const auto r = mpvx::parse_config("[library]\nroot = \"\"\n");
+        REQUIRE(r.config.library.roots.empty());
+    }
+}
+
+TEST_CASE("Library roots are normalized", "[config][roots]") {
+    std::vector<std::string> roots{" /srv/videos/ ", "/srv/videos/anime", "relative/path", "",
+                                   "/srv/videos", "gdrive://123/root", "gdrive://123/root",
+                                   "gdrive://123/file/abc", "gdrive://12 3/root", "/srv/other"};
+    std::string msg;
+    REQUIRE(mpvx::normalize_library_roots(roots, msg));
+    REQUIRE(roots == std::vector<std::string>{"/srv/videos", "gdrive://123/root", "/srv/other"});
+    REQUIRE(msg.find("already included in \"/srv/videos\"") != std::string::npos);
+    REQUIRE(msg.find("\"relative/path\" is not an absolute folder path") != std::string::npos);
+    REQUIRE(msg.find("is listed twice") != std::string::npos);
+
+    // A parent listed after its child still wins.
+    std::vector<std::string> nested{"/a/b", "/a"};
+    msg.clear();
+    REQUIRE(mpvx::normalize_library_roots(nested, msg));
+    REQUIRE(nested == std::vector<std::string>{"/a"});
+
+    // Idempotent; spelling-only changes are silent.
+    std::vector<std::string> clean{"/x/y/", "/z/./w"};
+    msg.clear();
+    REQUIRE(mpvx::normalize_library_roots(clean, msg));
+    REQUIRE(clean == std::vector<std::string>{"/x/y", "/z/w"});
+    REQUIRE(msg.empty());
+
+    std::vector<std::string> many;
+    for (int i = 0; i < 40; ++i) many.push_back(std::format("/r{}", i));
+    msg.clear();
+    REQUIRE(mpvx::normalize_library_roots(many, msg));
+    REQUIRE(many.size() == mpvx::kMaxLibraryRoots);
+    REQUIRE(msg.find("at most 32") != std::string::npos);
+
+    const std::vector<std::string> existing{"/srv/videos", "gdrive://123/root"};
+    REQUIRE(mpvx::library_root_container(existing, "/srv/videos/anime/") == "/srv/videos");
+    REQUIRE(mpvx::library_root_container(existing, "/srv/videos") == "/srv/videos");
+    REQUIRE_FALSE(mpvx::library_root_container(existing, "/srv/videos2").has_value());
+    REQUIRE(mpvx::library_root_container(existing, "gdrive://123/root") == "gdrive://123/root");
+    REQUIRE_FALSE(mpvx::library_root_container(existing, "gdrive://456/root").has_value());
+}
+
+TEST_CASE("Bad library roots in the file drop only themselves", "[config][roots]") {
+    const auto r = mpvx::parse_config("[library]\nroots = [\"/ok\", \"nope\", \"/ok/sub\"]\n");
+    REQUIRE(r.config.library.roots == std::vector<std::string>{"/ok"});
+    REQUIRE(errors(r.problems) == 0);
+    REQUIRE(mpvx::has_errors_or_warnings(r.problems));  // a Warning names what was dropped
+    REQUIRE(mpvx::all_fields_valid(r.config));
+}
+
+TEST_CASE("gdrive:// URIs parse and format", "[config][roots][cloud]") {
+    using mpvx::CloudUriKind;
+    for (const char* text : {"gdrive://0123/file/1AbC_d-E", "gdrive://0123/root", "gdrive://0123/folder/F1",
+                             "gdrive://0123/drive/0AbC", "gdrive://0123/shared-with-me"}) {
+        INFO(text);
+        const auto u = mpvx::parse_cloud_uri(text);
+        REQUIRE(u.has_value());
+        REQUIRE(mpvx::format_cloud_uri(*u) == text);
+    }
+    REQUIRE(mpvx::parse_cloud_uri("gdrive://0123/file/1AbC")->kind == CloudUriKind::File);
+    REQUIRE_FALSE(mpvx::parse_cloud_uri("gdrive://0123/file/1AbC")->is_library_root());
+    for (const char* bad : {"gdrive://", "gdrive://0123", "gdrive://0123/", "gdrive://0123/file/",
+                            "gdrive://0123/file/a/b", "gdrive://0123/file/a?b", "gdrive://01 23/root",
+                            "gdrive://0123/folder/../x", "gdrive://0123/other/x", "http://0123/root",
+                            "gdrive://0123/root/"}) {
+        INFO(bad);
+        REQUIRE_FALSE(mpvx::parse_cloud_uri(bad).has_value());
+    }
+    REQUIRE(mpvx::drive_history_key("abc") == "gdrive:abc");
 }
