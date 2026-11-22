@@ -39,7 +39,7 @@ bool write_all(int fd, std::string_view data) {
 
 } // namespace
 
-bool write_file_atomic(const std::filesystem::path& target_in, std::string_view data) {
+bool write_file_atomic(const std::filesystem::path& target_in, std::string_view data, bool durable) {
     const std::filesystem::path target = resolve_link_target(target_in);
     std::error_code ec;
     const std::filesystem::path dir = target.parent_path();
@@ -52,7 +52,7 @@ bool write_file_atomic(const std::filesystem::path& target_in, std::string_view 
     const std::string tmp = target.string() + ".tmp";
     const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
     if (fd < 0) return false;
-    const bool ok = write_all(fd, data) && ::fsync(fd) == 0;
+    const bool ok = write_all(fd, data) && (!durable || ::fsync(fd) == 0);
     if (::close(fd) != 0 || !ok) {
         ::unlink(tmp.c_str());
         return false;
@@ -61,6 +61,7 @@ bool write_file_atomic(const std::filesystem::path& target_in, std::string_view 
         ::unlink(tmp.c_str());
         return false;
     }
+    if (!durable) return true;
     const int dfd = ::open(dir.empty() ? "." : dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dfd >= 0) {
         (void)::fsync(dfd);

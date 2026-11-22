@@ -219,11 +219,32 @@ struct WindowState {
     friend bool operator==(const WindowState&, const WindowState&) = default;
 };
 
+// Renderer policy (docs/glass-visual-language-ui-spec.md §3.2): Skia → FemtoVG → software.
+// `pending` is the crash sentinel: it names the renderer being tried and is cleared once its
+// first frame is confirmed. Finding it set at start-up means that attempt crashed.
+enum class RendererChoice : uint8_t {
+    None     [[=cfg::name("none"),     =cfg::label("None")]],
+    Skia     [[=cfg::name("skia"),     =cfg::label("Skia")]],
+    Femtovg  [[=cfg::name("femtovg"),  =cfg::label("FemtoVG")]],
+    Software [[=cfg::name("software"), =cfg::label("Software")]],
+};
+struct RendererState {
+    RendererChoice pending = RendererChoice::None;
+    // Process that wrote `pending`. If it is still running, the sentinel belongs to a concurrent
+    // instance, not a crash, so it must not demote.
+    [[=cfg::range{0, 2147483647, 1}]] int pending_pid = 0;
+    RendererChoice confirmed = RendererChoice::Skia;
+    // mpvx + Slint version; a change resets the policy to Skia (an update may fix a crash).
+    [[=cfg::range{0, 2000000000, 1}]] int version_key = 0;
+    friend bool operator==(const RendererState&, const RendererState&) = default;
+};
+
 struct State {
     [[=cfg::state{}]] PlayerState player;
     [[=cfg::state{}]] InterfaceState interface;
     [[=cfg::state{}]] MiniPlayerState mini;
     [[=cfg::state{}]] WindowState window;
+    [[=cfg::state{}]] RendererState renderer;
     friend bool operator==(const State&, const State&) = default;
 };
 

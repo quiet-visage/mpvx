@@ -108,6 +108,10 @@ void VideoRenderer::resume_output(ResumeFrom from) noexcept {
     request_redraw(); // no-op without a frame since the last suspend/NextFrame resume
 }
 
+void VideoRenderer::set_handoff_paused(bool paused) noexcept {
+    handoff_paused_.store(paused, std::memory_order_release);
+}
+
 void VideoRenderer::set_frame_callback(FrameCallback callback) {
     std::lock_guard lock(cb_mutex_);
     frame_callback_ = std::move(callback);
@@ -230,6 +234,7 @@ void VideoRenderer::render_frame() {
     }
 
     frames_rendered_.fetch_add(1, std::memory_order_relaxed);
+    if (handoff_paused_.load(std::memory_order_acquire)) return;  // Settings covers the video
 
     // Forced redraws (resize, resume) always go through so the UI never shows a stale size.
     const auto now = std::chrono::steady_clock::now();

@@ -111,6 +111,13 @@ public:
     // 30 fps or below are unaffected). mpv still renders every frame, so A/V pacing is unchanged.
     void set_frame_cap(bool enabled) noexcept;
 
+    // Settings covers the video (docs/configuration-ui-spec.md §9.4): frames keep being
+    // rendered (vo_libmpv pacing and A/V sync are untouched) but are not handed to the GUI.
+    // Independent of suspend_output()/resume_output(), so a FILE_LOADED while Settings is open
+    // cannot un-pause it. After clearing it, call request_redraw().
+    void set_handoff_paused(bool paused) noexcept;
+    [[nodiscard]] bool handoff_paused() const noexcept { return handoff_paused_.load(std::memory_order_acquire); }
+
     [[nodiscard]] int width() const noexcept { return unpack_w(target_.load(std::memory_order_relaxed)); }
     [[nodiscard]] int height() const noexcept { return unpack_h(target_.load(std::memory_order_relaxed)); }
     [[nodiscard]] bool is_initialized() const noexcept { return render_ctx_ != nullptr; }
@@ -140,6 +147,7 @@ private:
     std::atomic<bool> force_redraw_{false};
     std::atomic<bool> has_frame_{false};
     std::atomic<bool> output_enabled_{true};
+    std::atomic<bool> handoff_paused_{false};
     std::mutex cv_mutex_;
     std::condition_variable cv_;
     std::thread render_thread_;
