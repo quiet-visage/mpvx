@@ -1,0 +1,140 @@
+#pragma once
+
+// Save-to-Drive transfer queue (docs/google-drive-spec.md §7.5, §7.7–7.10).
+//
+// Records persist in $XDG_STATE_HOME/mpvx/transfers.json (flock'd: a second mpvx instance shows
+// them read-only). 1–3 executor threads run Direct (source GET → bounded ring → resumable upload),
+// Staged (yt-dlp into staging/<id>/, then upload) and Copy (files.copy) transfers. Upload session
+// URIs are persisted before any byte is sent, so an app restart resumes from Drive's confirmed
+// offset. Media URLs are never persisted: a transfer re-resolves its page URL before each run.
+
+#include "cloud/drive_api.hpp"
+#include "cloud/ytdlp.hpp"
+
+#include <condition_variable>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace mpvx::cloud {
+
+namespace wire {
+struct TransferRecord {
+    std::string id;  // 128-bit random, hex
+    std::string account;
+    std::string folder_id;
+    std::string folder_name;
+    std::string playlist_folder;   // create this subfolder under folder_id first ("" = none)
+    std::string page_url;          // or the Drive file id for copy
+    std::vector<std::string> format_ids;
+    std::string format;            // -f expression for the first resolution
+    std::string kind{"direct"};    // "direct" | "staged" | "copy"
+    std::string title;
+    std::string ext;
+    std::string source_key;
+    std::string thumbnail;
+    std::string state{"queued"};
+    std::string session_uri;
+    uint64_t total_bytes{0};
+    uint64_t confirmed_bytes{0};
+    bool accept_ranges{false};
+    std::string error_code;
+    std::string error_message;
+    std::string drive_file_id;
+    std::string web_view_link;
+    int64_t attempts{0};
+    int64_t not_before{0};
+    int64_t created_at{0};
+    int64_t updated_at{0};
+};
+} // namespace wire
+
+class TransferQueue {
+public:
+    struct Deps {
+        std::filesystem::path state_dir;
+        std::filesystem::path staging_dir;
+        std::function<std::shared_ptr<DriveApi>(const std::string& account)> api_for;
+        std::function<std::optional<Account>(const std::string& account)> account;
+        std::function<CloudPrefs()> prefs;
+        std::function<Result<std::string>(const std::string& account)> ensure_mpvx_folder;
+        std::function<YtdlpConfig()> ytdlp;
+        std::function<bool()> have_ffmpeg;
+        std::function<void()> on_changed;
+        std::function<void(const TransferView&)> on_finished;
+        std::function<void(const std::string& account)> on_uploaded;  // delta sync (§6.4)
+        double backoff_scale{1.0};
+        std::size_t chunk_size{8u << 20};  // multiple of 256 KiB (§7.7)
+        bool start_workers{true};
+    };
+
+    explicit TransferQueue(Deps deps);
+    ~TransferQueue();
+
+    void start();
+    void stop();
+
+    // Queues a record; `info_json` (optional) is an already-resolved info dict for the first run.
+    std::string add(wire::TransferRecord rec, std::string info_json = {});
+    void pause(const std::string& id);
+    void resume(const std::string& id);
+    void cancel(const std::string& id);
+    void retry(const std::string& id);
+    void remove(const std::string& id);
+    void poke();  // an account became Connected, prefs changed
+
+    [[nodiscard]] std::vector<TransferView> views() const;
+    [[nodiscard]] bool read_only() const noexcept { return read_only_; }
+    [[nodiscard]] std::optional<wire::TransferRecord> record(const std::string& id) const;
+
+private:
+    struct Runtime {
+        std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
+        std::string stop_state;  // "paused" | "cancelled" when the user stopped it
+        uint64_t downloaded{0};
+        uint64_t download_total{0};
+        double speed{0};
+        double eta{-1};
+        bool preparing{false};
+        std::vector<std::string> tail;
+        std::string info_json;
+    };
+
+    void worker(std::stop_token st);
+    void run(const std::string& id, std::shared_ptr<std::atomic<bool>> cancel);
+    Result<void> execute(wire::TransferRecord& rec, const std::atomic<bool>& cancel);
+    Result<void> run_direct(wire::TransferRecord& rec, const TransferPlan& plan, DriveApi& api, const std::atomic<bool>& cancel);
+    Result<void> run_staged(wire::TransferRecord& rec, const TransferPlan& plan, DriveApi& api, const std::atomic<bool>& cancel);
+    Result<void> run_copy(wire::TransferRecord& rec, DriveApi& api);
+    Result<void> upload_file(wire::TransferRecord& rec, DriveApi& api, const std::filesystem::path& file,
+                             const wire::UploadMeta& meta, const std::atomic<bool>& cancel);
+    Result<std::string> resolve_folder(wire::TransferRecord& rec, DriveApi& api);
+    wire::UploadMeta make_meta(const wire::TransferRecord& rec, std::string_view ext, std::string_view webpage_url);
+
+    void update(const std::string& id, const std::function<void(wire::TransferRecord&)>& fn, bool persist = true);
+    void save_locked(bool force);
+    void load_locked();
+    [[nodiscard]] TransferView view_locked(const wire::TransferRecord& r) const;
+    [[nodiscard]] std::filesystem::path staging_for(const std::string& id) const;
+
+    Deps d_;
+    mutable std::mutex mu_;
+    std::condition_variable_any cv_;
+    std::vector<wire::TransferRecord> records_;
+    std::map<std::string, Runtime> runtime_;
+    std::map<std::string, std::string> playlist_folders_;  // "<parent>/<name>" → created folder id
+    std::chrono::steady_clock::time_point last_save_{};
+    bool read_only_{false};
+    int lock_fd_{-1};
+    std::vector<std::jthread> workers_;
+    bool started_{false};
+};
+
+[[nodiscard]] TransferState transfer_state_from(std::string_view s);
+[[nodiscard]] std::string_view transfer_state_name(TransferState s);
+
+} // namespace mpvx::cloud

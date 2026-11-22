@@ -47,6 +47,23 @@ else()
                     "File pickers will only work when zenity or kdialog is installed.")
 endif()
 
+# Google Drive support (docs/google-drive-spec.md §9.1): system libcurl and OpenSSL (SHA-256 for
+# PKCE), and header-only glaze for JSON. glaze is included only from src/cloud/*.cpp.
+if(MPVX_ENABLE_CLOUD)
+    find_package(CURL 8.0 REQUIRED)
+    find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    CPMAddPackage(
+        NAME glaze
+        GITHUB_REPOSITORY stephenberry/glaze
+        VERSION 9.1.0
+        DOWNLOAD_ONLY YES
+    )
+    if(NOT TARGET mpvx_glaze)
+        add_library(mpvx_glaze INTERFACE)
+        target_include_directories(mpvx_glaze SYSTEM INTERFACE "${glaze_SOURCE_DIR}/include")
+    endif()
+endif()
+
 # 2. Slint GUI Toolkit
 # First check if Slint is installed locally on the system
 find_package(Slint QUIET)

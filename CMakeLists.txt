@@ -21,6 +21,7 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 # Options
 option(MPVX_BUILD_TESTS "Build mpvx unit tests" ON)
 option(MPVX_ENABLE_WARNINGS "Enable strict compiler warnings" ON)
+option(MPVX_ENABLE_CLOUD "Google Drive support (libcurl + glaze)" ON)
 option(MPVX_BUILD_FUZZERS "Build the config/chord fuzz targets (built-in driver; AFL++ variants with afl-g++-fast)" ${MPVX_BUILD_TESTS})
 
 # Project dependencies managed via CPM and Find modules
@@ -97,6 +98,43 @@ endif()
 
 target_compile_features(mpvx_core PUBLIC cxx_std_26)
 target_compile_options(mpvx_core PUBLIC -freflection)
+
+# ==============================================================================
+# mpvx_cloud Library (Google Drive, docs/google-drive-spec.md §3.1, §9.1)
+# ==============================================================================
+# Only this library sees glaze and curl; the app talks to it through include/mpvx/cloud.hpp.
+if(MPVX_ENABLE_CLOUD)
+    add_library(mpvx_cloud STATIC
+        src/cloud/http.cpp
+        src/cloud/json.cpp
+        src/cloud/oauth.cpp
+        src/cloud/token_provider.cpp
+        src/cloud/secret_store.cpp
+        src/cloud/accounts.cpp
+        src/cloud/drive_api.cpp
+        src/cloud/drive_stream.cpp
+        src/cloud/drive_index.cpp
+        src/cloud/drive_source.cpp
+        src/cloud/links.cpp
+        src/cloud/ytdlp.cpp
+        src/cloud/transfer_queue.cpp
+        src/cloud/service.cpp
+    )
+    target_include_directories(mpvx_cloud PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(mpvx_cloud
+        PUBLIC mpvx_core
+        PRIVATE CURL::libcurl OpenSSL::Crypto mpvx_glaze mpvx_warnings
+    )
+    if(TARGET PkgConfig::SYSTEMD)
+        target_link_libraries(mpvx_cloud PRIVATE PkgConfig::SYSTEMD)
+        target_compile_definitions(mpvx_cloud PRIVATE MPVX_HAVE_SDBUS=1)
+    endif()
+    set(MPVX_CLOUD_LIBS mpvx_cloud)
+    set(MPVX_CLOUD_DEFS MPVX_HAS_CLOUD=1)
+else()
+    set(MPVX_CLOUD_LIBS "")
+    set(MPVX_CLOUD_DEFS "")
+endif()
 
 # ==============================================================================
 # mpvx Application Executable
