@@ -2,6 +2,7 @@
 
 #include "mpvx/core.hpp"
 #include "mpvx/file_dialog.hpp"
+#include "mpvx/library_source.hpp"
 #include "mpvx/media_meta.hpp"
 
 #include <slint.h>
@@ -27,6 +28,7 @@
 #include <vector>
 
 struct mpv_node;
+struct mpv_handle;
 
 namespace mpvx {
 
@@ -121,6 +123,12 @@ struct ScannedFolderNode {
     bool has_children{false};
     bool expanded{false};
     bool selected{false};
+    // Multi-root sidebars list the roots themselves at depth 1 (docs/google-drive-spec.md §6.7).
+    bool is_root{false};
+    SourceIcon icon{SourceIcon::Folder};
+    SourceAvailability availability{SourceAvailability::Ready};
+    StringSlice badge;    // account avatar file for Drive roots
+    StringSlice tooltip;  // account email for Drive roots
 };
 
 struct ScannedShelf {
@@ -136,7 +144,7 @@ struct LibraryViewSnapshot {
     LibraryNavKind nav_kind{LibraryNavKind::Home};
     LibrarySortMode sort_mode{LibrarySortMode::Name};
     StringArena arena;
-    StringSlice root_path;
+    StringSlice root_path;            // Home's folder: the single root, or "" with several roots
     StringSlice current_folder_path;
     std::vector<StringSlice> breadcrumbs;
     std::vector<StringSlice> breadcrumb_paths;
@@ -297,6 +305,7 @@ struct ContainerProbeResult {
 
 [[nodiscard]] VideoTrackProbeResult inspect_track_list_for_thumbnail(const mpv_node& root) noexcept;
 [[nodiscard]] ContainerProbeResult probe_container_for_thumbnail(const std::filesystem::path& path);
+[[nodiscard]] ContainerProbeResult probe_container_for_thumbnail(RangeReader& reader);
 [[nodiscard]] slint::SharedPixelBuffer<slint::Rgba8Pixel> resize_cover_rgba8(
     const slint::SharedPixelBuffer<slint::Rgba8Pixel>& src,
     uint32_t dst_w = kThumbnailWidth,
@@ -339,6 +348,7 @@ struct ThumbnailJob {
     uint64_t cache_key{0};
     std::string id_hex;
     std::string path;
+    bool viewport{false};  // asked for by a visible card (Drive frame grabs only run for these, §6.6)
 };
 
 class ThumbnailScheduler {
@@ -379,9 +389,10 @@ public:
     LibraryService(const LibraryService&) = delete;
     LibraryService& operator=(const LibraryService&) = delete;
 
+    // `roots`: library root URIs (absolute paths, gdrive://…); empty uses the XDG Videos folder.
     void initialize(
         LibraryServiceCallbacks callbacks,
-        std::optional<std::filesystem::path> root_override = std::nullopt,
+        std::vector<std::string> roots = {},
         std::optional<std::filesystem::path> state_dir_override = std::nullopt,
         std::optional<std::filesystem::path> cache_dir_override = std::nullopt,
         bool enable_thumb_workers = true);
@@ -423,7 +434,15 @@ public:
     void open_file_creating(std::filesystem::path path, std::string default_content);
 
     // Settings › Library (docs/configuration-ui-spec.md §6.5)
-    void set_root(std::filesystem::path root);  // bumps the epoch and rescans on T3
+    void set_roots(std::vector<std::string> roots);  // bumps the epoch and rescans on T3
+    // Builds sources for gdrive:// roots. Without one, those roots are kept but not scanned.
+    // Set before initialize(); the factory is called on the GUI thread.
+    void set_source_factory(SourceFactory factory);
+    // Called with every offscreen mpv handle right after mpv_initialize (gdrive:// registration).
+    // Set before initialize().
+    void set_mpv_handle_hook(std::function<void(mpv_handle*)> hook);
+    // Drive roots that need the user to sign in again: {account email/tooltip, root display name}.
+    [[nodiscard]] std::vector<std::pair<std::string, std::string>> roots_needing_sign_in() const;
     void set_thumbnails_enabled(bool enabled);
     void clear_watch_history();
     void clear_thumbnail_cache();
@@ -438,7 +457,13 @@ public:
     [[nodiscard]] uint64_t current_epoch() const noexcept {
         return nav_epoch_.load(std::memory_order_acquire);
     }
-    [[nodiscard]] std::filesystem::path videos_root() const;
+    // Root URIs in use (the XDG Videos folder when none are configured).
+    [[nodiscard]] std::vector<std::string> root_uris() const;
+    // True if no root can be scanned (every local root is missing and no other root exists).
+    [[nodiscard]] bool all_roots_missing() const;
+    // Key into watch-history.tsv for a playback path: "gdrive:<fileId>" for Drive files
+    // (docs/google-drive-spec.md §6.8), else the path itself.
+    [[nodiscard]] static std::string history_key_for(std::string_view path);
 
 private:
     enum class ScannerCmdKind : uint8_t {
@@ -454,7 +479,20 @@ private:
     [[nodiscard]] bool take_ui_flush_slot_locked();
     void notify_ui_flush(bool should_schedule);
 
-    std::filesystem::path videos_root_;
+    using SourceList = std::vector<std::shared_ptr<LibrarySource>>;
+    [[nodiscard]] SourceList build_sources(const std::vector<std::string>& roots) const;
+    [[nodiscard]] static std::string home_folder_of(const SourceList& sources);
+    // The source holding `folder` (deepest root wins), or a temporary LocalSource for a local
+    // folder outside every root (Open Folder…), or nullptr.
+    [[nodiscard]] static std::shared_ptr<LibrarySource> source_for(const SourceList& sources, std::string_view folder);
+
+    SourceFactory source_factory_;
+    std::function<void(mpv_handle*)> mpv_hook_;
+    std::shared_ptr<LibrarySource> remote_source_for(std::string_view playback_uri) const;
+    std::atomic<int> remote_frame_grabs_{0};
+    std::mutex remote_fail_mutex_;
+    std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> remote_thumb_failed_;
+    SourceList sources_;  // guarded by cmd_mutex_; replaced as a whole
     std::filesystem::path state_dir_;
     std::filesystem::path cache_dir_;
     std::filesystem::path thumb_dir_;

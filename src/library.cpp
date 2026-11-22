@@ -1,6 +1,7 @@
 #include "mpvx/library.hpp"
 
 #include "fs_util.hpp"
+#include "mpvx/cloud_uri.hpp"
 
 #include <mpv/client.h>
 #include <mpv/render.h>
@@ -494,27 +495,23 @@ void parse_mkv_attachments(
 }
 
 [[nodiscard]] bool read_file_slice(
-    std::ifstream& ifs,
+    RangeReader& ifs,
     uint64_t offset,
     size_t max_bytes,
     std::vector<uint8_t>& out)
 {
-    ifs.clear();
-    ifs.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
-    if (!ifs) return false;
     out.resize(max_bytes);
-    ifs.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(max_bytes));
-    const auto got = ifs.gcount();
-    if (got <= 0) {
+    const auto got = ifs.read_at(offset, std::as_writable_bytes(std::span(out)));
+    if (!got || *got == 0) {
         out.clear();
         return false;
     }
-    out.resize(static_cast<size_t>(got));
+    out.resize(*got);
     return true;
 }
 
 [[nodiscard]] ContainerProbeResult probe_matroska_container(
-    std::ifstream& ifs,
+    RangeReader& ifs,
     std::span<const uint8_t> initial_hdr,
     uint64_t file_size)
 {
@@ -703,25 +700,24 @@ struct Mp4BoxHeader {
 };
 
 bool read_mp4_box_header(
-    std::ifstream& ifs,
+    RangeReader& ifs,
     uint64_t offset,
     uint64_t limit,
     Mp4BoxHeader& out)
 {
     if (offset > limit || limit - offset < 8) return false;
     uint8_t buf[16];
-    ifs.clear();
-    ifs.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
     const size_t to_read = (limit - offset >= 16) ? 16 : 8;
-    ifs.read(reinterpret_cast<char*>(buf), static_cast<std::streamsize>(to_read));
-    if (ifs.gcount() < 8) return false;
+    const auto got = ifs.read_at(offset, std::as_writable_bytes(std::span(buf, to_read)));
+    const size_t n = got ? *got : 0;
+    if (n < 8) return false;
 
     const uint32_t sz32 = read_be32(buf);
     const uint32_t type = read_be32(buf + 4);
     uint64_t hdr_sz = 8;
     uint64_t full_sz = sz32;
     if (sz32 == 1) {
-        if (ifs.gcount() < 16) return false;
+        if (n < 16) return false;
         full_sz = read_be64(buf + 8);
         hdr_sz = 16;
     } else if (sz32 == 0) {
@@ -733,7 +729,7 @@ bool read_mp4_box_header(
 }
 
 void parse_mp4_meta_box(
-    std::ifstream& ifs,
+    RangeReader& ifs,
     uint64_t meta_payload_off,
     uint64_t meta_payload_end,
     ContainerProbeResult& res)
@@ -794,7 +790,7 @@ void parse_mp4_meta_box(
 }
 
 [[nodiscard]] ContainerProbeResult probe_isobmff_container(
-    std::ifstream& ifs,
+    RangeReader& ifs,
     uint64_t file_size)
 {
     ContainerProbeResult res;
@@ -994,6 +990,7 @@ void parse_mp4_meta_box(
 struct ThreadLocalThumbExtractor {
     mpv_handle* mpv{nullptr};
     mpv_render_context* rctx{nullptr};
+    const std::function<void(mpv_handle*)>* on_created{nullptr};  // gdrive:// registration
 
     static void on_render_update(void* ctx) noexcept {
         auto* self = static_cast<ThreadLocalThumbExtractor*>(ctx);
@@ -1045,6 +1042,7 @@ struct ThreadLocalThumbExtractor {
             shutdown();
             return false;
         }
+        if (on_created && *on_created) (*on_created)(mpv);
 
         char sw_api[] = MPV_RENDER_API_TYPE_SW;
         mpv_render_param params[] = {
@@ -1878,14 +1876,14 @@ VideoTrackProbeResult inspect_track_list_for_thumbnail(const mpv_node& root) noe
 }
 
 ContainerProbeResult probe_container_for_thumbnail(const std::filesystem::path& path) {
-    std::error_code ec;
-    const uint64_t fsz = std::filesystem::file_size(path, ec);
-    if (ec || fsz < 16) {
-        return {};
-    }
+    auto reader = FileRangeReader::open(path);
+    if (!reader) return {};
+    return probe_container_for_thumbnail(*reader);
+}
 
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs) {
+ContainerProbeResult probe_container_for_thumbnail(RangeReader& ifs) {
+    const uint64_t fsz = ifs.size();
+    if (fsz < 16) {
         return {};
     }
 
@@ -2227,7 +2225,7 @@ LibraryService::~LibraryService() {
 
 void LibraryService::initialize(
     LibraryServiceCallbacks callbacks,
-    std::optional<std::filesystem::path> root_override,
+    std::vector<std::string> roots,
     std::optional<std::filesystem::path> state_dir_override,
     std::optional<std::filesystem::path> cache_dir_override,
     bool enable_thumb_workers)
@@ -2236,7 +2234,11 @@ void LibraryService::initialize(
         return;
     }
     callbacks_ = std::move(callbacks);
-    videos_root_ = root_override.has_value() ? *root_override : resolve_xdg_videos_dir();
+    SourceList sources;
+    {
+        std::lock_guard lock(cmd_mutex_);
+        sources = build_sources(roots);
+    }
     state_dir_ = state_dir_override.has_value() ? *state_dir_override : resolve_xdg_state_dir();
     cache_dir_ = cache_dir_override.has_value() ? *cache_dir_override : resolve_xdg_cache_dir();
     thumb_dir_ = cache_dir_ / "thumbnails";
@@ -2245,7 +2247,8 @@ void LibraryService::initialize(
 
     {
         std::lock_guard lock(cmd_mutex_);
-        current_folder_ = videos_root_.string();
+        sources_ = std::move(sources);
+        current_folder_ = home_folder_of(sources_);
         nav_kind_ = LibraryNavKind::Home;
         pending_rescan_ = true;
     }
@@ -2414,18 +2417,104 @@ void LibraryService::attach_media_meta(ThumbnailUpdate& u, bool may_compute) {
     }
 }
 
-std::filesystem::path LibraryService::videos_root() const {
-    std::lock_guard lock(cmd_mutex_);
-    return videos_root_;
+LibraryService::SourceList LibraryService::build_sources(const std::vector<std::string>& roots) const {
+    SourceList out;
+    for (const std::string& uri : roots) {
+        if (is_gdrive_uri(uri)) {
+            // Kept in config.toml either way; scanned only when the cloud layer provides a source.
+            if (source_factory_) {
+                if (auto src = source_factory_(uri)) out.push_back(std::move(src));
+            }
+        } else if (!uri.empty()) {
+            out.push_back(std::make_shared<LocalSource>(std::filesystem::path(uri)));
+        }
+    }
+    if (out.empty()) out.push_back(std::make_shared<LocalSource>(resolve_xdg_videos_dir()));
+    return out;
 }
 
-void LibraryService::set_root(std::filesystem::path root) {
+std::string LibraryService::home_folder_of(const SourceList& sources) {
+    // One root: Home is that root's folder view, as before multi-root. Several: Home lists the
+    // roots themselves.
+    return sources.size() == 1 ? sources.front()->root_uri() : std::string();
+}
+
+std::shared_ptr<LibrarySource> LibraryService::source_for(const SourceList& sources, std::string_view folder) {
+    std::shared_ptr<LibrarySource> best;
+    for (const auto& src : sources) {
+        if (src->contains(folder) && (!best || src->root_uri().size() > best->root_uri().size())) best = src;
+    }
+    if (!best && !folder.empty() && !is_gdrive_uri(folder) && folder.front() == '/') {
+        best = std::make_shared<LocalSource>(std::filesystem::path(folder));
+    }
+    return best;
+}
+
+void LibraryService::set_source_factory(SourceFactory factory) {
+    std::lock_guard lock(cmd_mutex_);
+    source_factory_ = std::move(factory);
+}
+
+void LibraryService::set_mpv_handle_hook(std::function<void(mpv_handle*)> hook) { mpv_hook_ = std::move(hook); }
+
+std::shared_ptr<LibrarySource> LibraryService::remote_source_for(std::string_view playback_uri) const {
+    if (!is_gdrive_uri(playback_uri)) return nullptr;
+    std::lock_guard lock(cmd_mutex_);
+    for (const auto& s : sources_) {
+        if (s->serves(playback_uri)) return s;
+    }
+    return nullptr;
+}
+
+std::vector<std::pair<std::string, std::string>> LibraryService::roots_needing_sign_in() const {
+    SourceList sources;
+    {
+        std::lock_guard lock(cmd_mutex_);
+        sources = sources_;
+    }
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& s : sources) {
+        if (s->availability() == SourceAvailability::NeedsSignIn) out.emplace_back(s->tooltip(), s->root_uri());
+    }
+    return out;
+}
+
+std::vector<std::string> LibraryService::root_uris() const {
+    std::lock_guard lock(cmd_mutex_);
+    std::vector<std::string> out;
+    out.reserve(sources_.size());
+    for (const auto& src : sources_) out.push_back(src->root_uri());
+    return out;
+}
+
+bool LibraryService::all_roots_missing() const {
+    SourceList sources;
+    {
+        std::lock_guard lock(cmd_mutex_);
+        sources = sources_;
+    }
+    return std::ranges::all_of(sources, [](const auto& src) { return src->availability() == SourceAvailability::Missing; });
+}
+
+std::string LibraryService::history_key_for(std::string_view path) {
+    if (is_gdrive_uri(path)) {
+        if (auto u = parse_cloud_uri(path); u && u->kind == CloudUriKind::File) return drive_history_key(u->id);
+    }
+    return std::string(path);
+}
+
+void LibraryService::set_roots(std::vector<std::string> roots) {
+    SourceList sources;
+    {
+        std::lock_guard lock(cmd_mutex_);
+        sources = build_sources(roots);
+    }
     nav_epoch_.fetch_add(1, std::memory_order_acq_rel);
     {
         std::lock_guard lock(cmd_mutex_);
-        videos_root_ = std::move(root);
+        sources_ = std::move(sources);
         nav_kind_ = LibraryNavKind::Home;
-        current_folder_ = videos_root_.string();
+        current_folder_ = home_folder_of(sources_);
         expanded_folders_.clear();
         pending_rescan_ = true;
     }
@@ -2499,7 +2588,7 @@ void LibraryService::navigate(LibraryNavKind kind, std::string folder_path) {
         std::lock_guard lock(cmd_mutex_);
         nav_kind_ = kind;
         if (kind == LibraryNavKind::Home) {
-            current_folder_ = videos_root_.string();
+            current_folder_ = home_folder_of(sources_);
         } else if (kind == LibraryNavKind::Folder && !folder_path.empty()) {
             current_folder_ = std::move(folder_path);
         }
@@ -2548,18 +2637,25 @@ void LibraryService::navigate_up() {
         if (nav_kind_ != LibraryNavKind::Folder) {
             return;
         }
-        std::filesystem::path cur(current_folder_);
-        if (cur == videos_root_) {
-            next_kind = LibraryNavKind::Home;
-            next_folder = videos_root_.string();
-        } else {
-            auto parent = cur.parent_path();
-            if (parent.empty() || parent == videos_root_) {
-                next_kind = LibraryNavKind::Home;
-                next_folder = videos_root_.string();
-            } else {
-                next_folder = parent.string();
+        const std::string home = home_folder_of(sources_);
+        const bool at_root = std::ranges::any_of(sources_, [&](const auto& s) { return s->root_uri() == current_folder_; });
+        std::string parent;
+        if (!at_root) {
+            const auto src = source_for(sources_, current_folder_);
+            if (src && current_folder_ != src->root_uri()) {
+                parent = src->parent_folder(current_folder_);
+            } else if (!is_gdrive_uri(current_folder_)) {
+                // A folder outside every root (Open Folder…): its filesystem parent.
+                parent = std::filesystem::path(current_folder_).parent_path().string();
             }
+        }
+        // Up from a root goes Home. Home shows the single root's contents, so reaching that
+        // root goes Home too.
+        if (parent.empty() || parent == home || parent == current_folder_) {
+            next_kind = LibraryNavKind::Home;
+            next_folder = home;
+        } else {
+            next_folder = std::move(parent);
         }
     }
     navigate(next_kind, std::move(next_folder));
@@ -2597,6 +2693,7 @@ void LibraryService::request_thumbnail(std::string_view cache_key_hex, std::stri
                 key,
                 std::string(cache_key_hex),
                 std::string(path),
+                /*viewport=*/true,
             });
         }
     }
@@ -2642,7 +2739,7 @@ void LibraryService::record_playback_progress(
 
     {
         std::lock_guard lock(state_mutex_);
-        auto& entry = watch_history_[std::string(path)];
+        auto& entry = watch_history_[history_key_for(path)];
         entry.position_sec = std::max(0.0, position_sec);
         if (duration_sec > 0.0) {
             entry.duration_sec = duration_sec;
@@ -2671,7 +2768,7 @@ void LibraryService::mark_watched(std::string_view path, bool watched) {
     const int64_t now_sec = now_epoch_seconds();
     {
         std::lock_guard lock(state_mutex_);
-        auto& entry = watch_history_[std::string(path)];
+        auto& entry = watch_history_[history_key_for(path)];
         entry.watched = watched;
         entry.position_sec = watched ? entry.duration_sec : 0.0;
         entry.last_watched_at = now_sec;
@@ -2688,7 +2785,7 @@ void LibraryService::mark_watched(std::string_view path, bool watched) {
 
 std::optional<WatchHistoryEntry> LibraryService::get_watch_entry(std::string_view path) const {
     std::lock_guard lock(state_mutex_);
-    if (auto it = watch_history_.find(std::string(path)); it != watch_history_.end()) {
+    if (auto it = watch_history_.find(history_key_for(path)); it != watch_history_.end()) {
         return it->second;
     }
     return std::nullopt;
@@ -2896,16 +2993,19 @@ void LibraryService::run_scan(uint64_t epoch) {
     std::string cur_folder;
     std::string search;
     std::unordered_set<std::string> expanded;
-    std::filesystem::path videos_root;
+    SourceList sources;
     {
         std::lock_guard lock(cmd_mutex_);
-        videos_root = videos_root_;
+        sources = sources_;
         nav_kind = nav_kind_;
         sort_mode = sort_mode_;
         cur_folder = current_folder_;
         search = search_query_;
         expanded = expanded_folders_;
     }
+    if (sources.empty()) return;
+    const bool multi_root = sources.size() > 1;
+    const std::string home = home_folder_of(sources);
 
     std::unordered_map<std::string, WatchHistoryEntry> hist_copy;
     std::unordered_map<uint64_t, MediaIndexRecord> idx_copy;
@@ -2915,18 +3015,17 @@ void LibraryService::run_scan(uint64_t epoch) {
         idx_copy = media_index_;
     }
 
-    auto make_video_item = [&](
-        const std::filesystem::directory_entry& entry,
-        StringArena& arena) -> std::optional<ScannedVideoItem>
-    {
-        std::error_code ec;
-        if (!entry.is_regular_file(ec)) return std::nullopt;
-        const std::string fname = entry.path().filename().string();
-        if (fname.empty() || fname.front() == '.' || !is_supported_video_extension(fname)) {
+    auto still_current = [&] { return epoch == nav_epoch_.load(std::memory_order_relaxed); };
+
+    auto make_video_item = [&](LibrarySource& src, SourceEntry& entry,
+                               StringArena& arena) -> std::optional<ScannedVideoItem> {
+        if (!entry.is_file) return std::nullopt;
+        const std::string_view fname = entry.name;
+        if (fname.empty() || fname.front() == '.' || (!entry.video && !is_supported_video_extension(fname))) {
             return std::nullopt;
         }
 
-        const std::string full_path = entry.path().string();
+        const std::string full_path = src.playback_uri(entry);
         const ParsedTitle parsed = parse_media_title(fname);
         const std::string ep_line = episode_line(parsed);
         if (!search.empty() && !icase_contains(fname, search) && !icase_contains(full_path, search) &&
@@ -2934,20 +3033,32 @@ void LibraryService::run_scan(uint64_t epoch) {
             return std::nullopt;
         }
 
-        const auto ftime = entry.last_write_time(ec);
-        const int64_t mtime_ns = ec ? 0
-            : std::chrono::duration_cast<std::chrono::nanoseconds>(ftime.time_since_epoch()).count();
-        const uint64_t fsize = entry.file_size(ec);
-        const uint64_t ckey = compute_media_cache_key(full_path, mtime_ns, fsize);
+        src.fill_details(entry);
+        const int64_t mtime_ns = entry.mtime_ns;
+        const uint64_t fsize = entry.size;
+        // Local: the iterated path, as always (changing it would orphan every cached thumbnail).
+        // Drive: "gdrive:<id>", with the content checksum mixed in when present (§6.5).
+        const std::string history_key = src.history_key(entry);
+        std::string key_input = history_key;
+        if (!entry.content_tag.empty()) {
+            key_input += '#';
+            key_input += entry.content_tag;
+        }
+        const uint64_t ckey = compute_media_cache_key(key_input, mtime_ns, fsize);
 
         WatchHistoryEntry watch;
-        if (auto wit = hist_copy.find(full_path); wit != hist_copy.end()) {
+        if (auto wit = hist_copy.find(history_key); wit != hist_copy.end()) {
             watch = wit->second;
         }
         double dur_sec = watch.duration_sec;
         std::string_view res_label = parsed.resolution_hint;
         VideoCodec codec = parsed.codec_hint;
         uint32_t ambient = 0;
+        if (entry.hint) {
+            if (entry.hint->duration_sec > 0.0 && dur_sec <= 0.0) dur_sec = entry.hint->duration_sec;
+            if (auto r = resolution_label(entry.hint->width, entry.hint->height); !r.empty()) res_label = r;
+            if (watch.duration_sec <= 0.0) watch.duration_sec = dur_sec;
+        }
         if (auto iit = idx_copy.find(ckey); iit != idx_copy.end()) {
             const MediaIndexRecord& rec = iit->second;
             if (rec.duration_sec > 0.0) {
@@ -2995,6 +3106,26 @@ void LibraryService::run_scan(uint64_t epoch) {
         });
     };
 
+    struct NamedFolder {
+        std::string folder;
+        std::string name;
+    };
+    auto by_name = [](const NamedFolder& a, const NamedFolder& b) { return icase_less(a.name, b.name); };
+    // Visible subfolders of `folder` (no dot-folders; local symlinks are skipped by list()).
+    auto subfolders = [&](LibrarySource& src, std::string_view folder, bool check_epoch,
+                          std::vector<NamedFolder>& out) -> bool {
+        bool aborted = false;
+        src.list(folder, [&](SourceEntry& e) {
+            if (check_epoch && !still_current()) {
+                aborted = true;
+                return false;
+            }
+            if (e.is_dir && !e.name.empty() && e.name.front() != '.') out.push_back({src.folder_of(e), std::string(e.name)});
+            return true;
+        });
+        return !aborted;
+    };
+
     // Build Stage-1 snapshot
     auto stage1 = std::make_shared<LibraryViewSnapshot>();
     stage1->epoch = epoch;
@@ -3002,91 +3133,84 @@ void LibraryService::run_scan(uint64_t epoch) {
     stage1->nav_kind = nav_kind;
     stage1->sort_mode = sort_mode;
     stage1->arena.buffer.reserve(64 * 1024);
-    stage1->root_path = stage1->arena.intern(videos_root.string());
+    stage1->root_path = stage1->arena.intern(home);
     stage1->current_folder_path = stage1->arena.intern(cur_folder);
 
-    // Breadcrumbs
-    {
-        std::filesystem::path root_p = videos_root;
-        std::filesystem::path cur_p(cur_folder);
-        stage1->breadcrumbs.push_back(stage1->arena.intern(
-            root_p.filename().empty() ? root_p.string() : root_p.filename().string()));
-        stage1->breadcrumb_paths.push_back(stage1->arena.intern(root_p.string()));
+    const std::shared_ptr<LibrarySource> cur_src = source_for(sources, cur_folder);
 
+    // Breadcrumbs. Crumb 0 always means Home: the single root's name, or "Library".
+    {
+        auto push_crumb = [&](std::string_view name, std::string_view path) {
+            stage1->breadcrumbs.push_back(stage1->arena.intern(name));
+            stage1->breadcrumb_paths.push_back(stage1->arena.intern(path));
+        };
+        const LibrarySource& first = *sources.front();
+        if (multi_root) {
+            push_crumb("Library", "");
+        } else {
+            push_crumb(first.display_name(), first.root_uri());
+        }
         if (nav_kind == LibraryNavKind::ContinueWatching) {
-            stage1->breadcrumbs.push_back(stage1->arena.intern("Continue Watching"));
-            stage1->breadcrumb_paths.push_back(stage1->arena.intern(cur_folder));
+            push_crumb("Continue Watching", cur_folder);
         } else if (nav_kind == LibraryNavKind::Recent) {
-            stage1->breadcrumbs.push_back(stage1->arena.intern("Recent"));
-            stage1->breadcrumb_paths.push_back(stage1->arena.intern(cur_folder));
-        } else if (cur_p != root_p) {
-            std::error_code ec;
-            auto rel = std::filesystem::relative(cur_p, root_p, ec);
-            if (!ec && !rel.empty() && rel.native()[0] != '.') {
-                std::filesystem::path accum = root_p;
-                for (const auto& part : rel) {
-                    if (part == ".") continue;
-                    accum /= part;
-                    stage1->breadcrumbs.push_back(stage1->arena.intern(part.string()));
-                    stage1->breadcrumb_paths.push_back(stage1->arena.intern(accum.string()));
-                }
+            push_crumb("Recent", cur_folder);
+        } else if (nav_kind == LibraryNavKind::Folder && cur_src) {
+            const bool in_root = std::ranges::any_of(sources, [&](const auto& s) { return s == cur_src; });
+            if (multi_root || in_root) {
+                auto crumbs = cur_src->crumbs(cur_folder);
+                // With one root, its crumb is crumb 0 already.
+                for (std::size_t i = multi_root ? 0 : 1; i < crumbs.size(); ++i) push_crumb(crumbs[i].name, crumbs[i].folder);
             }
         }
     }
 
-    // Depth-2 Sidebar Folder Tree
+    // Sidebar folder tree (two levels).
     {
-        std::error_code ec;
-        std::vector<std::filesystem::path> depth1_dirs;
-        for (const auto& d1 : std::filesystem::directory_iterator(
-                 videos_root, std::filesystem::directory_options::skip_permission_denied, ec)) {
-            if (epoch != nav_epoch_.load(std::memory_order_relaxed)) return;
-            std::error_code dec;
-            if (d1.is_symlink(dec) || !d1.is_directory(dec)) continue;
-            const std::string name = d1.path().filename().string();
-            if (name.empty() || name.front() == '.') continue;
-            depth1_dirs.push_back(d1.path());
-        }
-        std::sort(depth1_dirs.begin(), depth1_dirs.end(), [](const auto& a, const auto& b) {
-            return icase_less(a.filename().string(), b.filename().string());
-        });
-
-        for (const auto& d1 : depth1_dirs) {
-            std::vector<std::filesystem::path> depth2_dirs;
-            std::error_code ec2;
-            for (const auto& d2 : std::filesystem::directory_iterator(
-                     d1, std::filesystem::directory_options::skip_permission_denied, ec2)) {
-                std::error_code dec2;
-                if (d2.is_symlink(dec2) || !d2.is_directory(dec2)) continue;
-                const std::string n2 = d2.path().filename().string();
-                if (n2.empty() || n2.front() == '.') continue;
-                depth2_dirs.push_back(d2.path());
-            }
-            const std::string d1_str = d1.string();
-            const bool is_exp = expanded.contains(d1_str);
-            stage1->sidebar_folders.push_back(ScannedFolderNode{
-                stage1->arena.intern(d1_str),
-                stage1->arena.intern(d1.filename().string()),
-                1,
-                !depth2_dirs.empty(),
+        auto folder_node = [&](const NamedFolder& f, int depth, bool has_children, bool is_exp) {
+            ScannedFolderNode n{
+                stage1->arena.intern(f.folder),
+                stage1->arena.intern(f.name),
+                depth,
+                has_children,
                 is_exp,
-                nav_kind == LibraryNavKind::Folder && cur_folder == d1_str,
-            });
-
-            if (is_exp && !depth2_dirs.empty()) {
-                std::sort(depth2_dirs.begin(), depth2_dirs.end(), [](const auto& a, const auto& b) {
-                    return icase_less(a.filename().string(), b.filename().string());
-                });
-                for (const auto& d2 : depth2_dirs) {
-                    const std::string d2_str = d2.string();
-                    stage1->sidebar_folders.push_back(ScannedFolderNode{
-                        stage1->arena.intern(d2_str),
-                        stage1->arena.intern(d2.filename().string()),
-                        2,
-                        false,
-                        false,
-                        nav_kind == LibraryNavKind::Folder && cur_folder == d2_str,
-                    });
+                nav_kind == LibraryNavKind::Folder && cur_folder == f.folder,
+            };
+            return n;
+        };
+        if (!multi_root) {
+            LibrarySource& src = *sources.front();
+            std::vector<NamedFolder> depth1;
+            if (!subfolders(src, src.root_uri(), /*check_epoch=*/true, depth1)) return;
+            std::sort(depth1.begin(), depth1.end(), by_name);
+            for (const auto& d1 : depth1) {
+                std::vector<NamedFolder> depth2;
+                (void)subfolders(src, d1.folder, /*check_epoch=*/false, depth2);
+                const bool is_exp = expanded.contains(d1.folder);
+                stage1->sidebar_folders.push_back(folder_node(d1, 1, !depth2.empty(), is_exp));
+                if (is_exp && !depth2.empty()) {
+                    std::sort(depth2.begin(), depth2.end(), by_name);
+                    for (const auto& d2 : depth2) stage1->sidebar_folders.push_back(folder_node(d2, 2, false, false));
+                }
+            }
+        } else {
+            for (const auto& src : sources) {
+                if (!still_current()) return;
+                std::vector<NamedFolder> depth2;
+                if (src->availability() == SourceAvailability::Ready) {
+                    (void)subfolders(*src, src->root_uri(), /*check_epoch=*/false, depth2);
+                }
+                const NamedFolder root_folder{src->root_uri(), src->display_name()};
+                const bool is_exp = expanded.contains(root_folder.folder);
+                ScannedFolderNode n = folder_node(root_folder, 1, !depth2.empty(), is_exp);
+                n.is_root = true;
+                n.icon = src->icon();
+                n.availability = src->availability();
+                n.badge = stage1->arena.intern(src->badge_path());
+                n.tooltip = stage1->arena.intern(src->tooltip());
+                stage1->sidebar_folders.push_back(n);
+                if (is_exp && !depth2.empty()) {
+                    std::sort(depth2.begin(), depth2.end(), by_name);
+                    for (const auto& d2 : depth2) stage1->sidebar_folders.push_back(folder_node(d2, 2, false, false));
                 }
             }
         }
@@ -3094,54 +3218,59 @@ void LibraryService::run_scan(uint64_t epoch) {
 
     if (epoch != nav_epoch_.load(std::memory_order_acquire)) return;
 
-    std::vector<std::filesystem::path> shelf_dirs;
-    if (nav_kind == LibraryNavKind::Home || nav_kind == LibraryNavKind::Folder) {
-        std::error_code ec;
-        for (const auto& entry : std::filesystem::directory_iterator(
-                 cur_folder, std::filesystem::directory_options::skip_permission_denied, ec)) {
-            if (epoch != nav_epoch_.load(std::memory_order_relaxed)) return;
-            std::error_code tec;
-            if (entry.is_symlink(tec)) continue;
-            if (entry.is_directory(tec)) {
-                const std::string dname = entry.path().filename().string();
-                if (!dname.empty() && dname.front() != '.') {
-                    shelf_dirs.push_back(entry.path());
+    // Shelves: one per subfolder of the current folder, or one per root on a multi-root Home.
+    struct ShelfSource {
+        std::shared_ptr<LibrarySource> src;
+        NamedFolder folder;
+    };
+    std::vector<ShelfSource> shelf_dirs;
+    const bool folder_view = nav_kind == LibraryNavKind::Folder || (nav_kind == LibraryNavKind::Home && !multi_root);
+    if (folder_view) {
+        if (cur_src) {
+            bool aborted = false;
+            std::vector<NamedFolder> dirs;
+            cur_src->list(cur_folder, [&](SourceEntry& e) {
+                if (!still_current()) {
+                    aborted = true;
+                    return false;
                 }
-                continue;
-            }
-            if (auto item = make_video_item(entry, stage1->arena)) {
-                stage1->direct_videos.push_back(std::move(*item));
-            }
-        }
-        sort_items(stage1->direct_videos, stage1->arena);
-        std::sort(shelf_dirs.begin(), shelf_dirs.end(), [](const auto& a, const auto& b) {
-            return icase_less(a.filename().string(), b.filename().string());
-        });
-        for (const auto& sd : shelf_dirs) {
-            stage1->shelves.push_back(ScannedShelf{
-                stage1->arena.intern(sd.string()),
-                stage1->arena.intern(sd.filename().string()),
-                0,
-                {},
-            });
-        }
-    } else {
-        // ContinueWatching or Recent: recursive scan of videos_root (bounded)
-        std::error_code ec;
-        size_t visited = 0;
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(
-                 videos_root, std::filesystem::directory_options::skip_permission_denied, ec)) {
-            if (epoch != nav_epoch_.load(std::memory_order_relaxed)) return;
-            if (++visited > 5000) break;
-            if (auto item = make_video_item(entry, stage1->arena)) {
-                if (nav_kind == LibraryNavKind::ContinueWatching) {
-                    if (!item->watched && item->progress >= 0.05f && item->progress < 0.95f) {
-                        stage1->direct_videos.push_back(std::move(*item));
-                    }
-                } else {
+                if (e.is_dir) {
+                    if (!e.name.empty() && e.name.front() != '.') dirs.push_back({cur_src->folder_of(e), std::string(e.name)});
+                    return true;
+                }
+                if (auto item = make_video_item(*cur_src, e, stage1->arena)) {
                     stage1->direct_videos.push_back(std::move(*item));
                 }
-            }
+                return true;
+            });
+            if (aborted) return;
+            sort_items(stage1->direct_videos, stage1->arena);
+            std::sort(dirs.begin(), dirs.end(), by_name);
+            for (auto& d : dirs) shelf_dirs.push_back({cur_src, std::move(d)});
+        }
+    } else if (nav_kind == LibraryNavKind::Home) {
+        for (const auto& src : sources) shelf_dirs.push_back({src, {src->root_uri(), src->display_name()}});
+    } else {
+        // ContinueWatching or Recent: bounded recursive scan of every root.
+        for (const auto& src : sources) {
+            bool aborted = false;
+            src->walk(src->root_uri(), 5000, [&](SourceEntry& e) {
+                if (!still_current()) {
+                    aborted = true;
+                    return false;
+                }
+                if (auto item = make_video_item(*src, e, stage1->arena)) {
+                    if (nav_kind == LibraryNavKind::ContinueWatching) {
+                        if (!item->watched && item->progress >= 0.05f && item->progress < 0.95f) {
+                            stage1->direct_videos.push_back(std::move(*item));
+                        }
+                    } else {
+                        stage1->direct_videos.push_back(std::move(*item));
+                    }
+                }
+                return true;
+            });
+            if (aborted) return;
         }
         if (nav_kind == LibraryNavKind::ContinueWatching) {
             std::sort(stage1->direct_videos.begin(), stage1->direct_videos.end(),
@@ -3154,6 +3283,14 @@ void LibraryService::run_scan(uint64_t epoch) {
                     return a.mtime_ns > b.mtime_ns;
                 });
         }
+    }
+    for (const auto& sd : shelf_dirs) {
+        stage1->shelves.push_back(ScannedShelf{
+            stage1->arena.intern(sd.folder.folder),
+            stage1->arena.intern(sd.folder.name),
+            0,
+            {},
+        });
     }
 
     if (epoch != nav_epoch_.load(std::memory_order_acquire)) return;
@@ -3203,20 +3340,22 @@ void LibraryService::run_scan(uint64_t epoch) {
     for (const auto& sd : shelf_dirs) {
         if (epoch != nav_epoch_.load(std::memory_order_acquire)) return;
         ScannedShelf shelf;
-        shelf.folder_path = stage2->arena.intern(sd.string());
-        shelf.title = stage2->arena.intern(sd.filename().string());
+        shelf.folder_path = stage2->arena.intern(sd.folder.folder);
+        shelf.title = stage2->arena.intern(sd.folder.name);
 
         std::vector<ScannedVideoItem> found;
-        std::error_code ec;
-        size_t budget = 0;
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(
-                 sd, std::filesystem::directory_options::skip_permission_denied, ec)) {
-            if (epoch != nav_epoch_.load(std::memory_order_relaxed)) return;
-            if (++budget > kShelfTraversalBudget) break;
-            if (auto item = make_video_item(entry, stage2->arena)) {
+        bool aborted = false;
+        sd.src->walk(sd.folder.folder, kShelfTraversalBudget, [&](SourceEntry& e) {
+            if (!still_current()) {
+                aborted = true;
+                return false;
+            }
+            if (auto item = make_video_item(*sd.src, e, stage2->arena)) {
                 found.push_back(std::move(*item));
             }
-        }
+            return true;
+        });
+        if (aborted) return;
         shelf.total_count = static_cast<int>(found.size());
         sort_items(found, stage2->arena);
         if (found.size() > kShelfPreviewCap) {
@@ -3266,31 +3405,18 @@ void LibraryService::run_scan(uint64_t epoch) {
     {
         std::lock_guard qlock(queue_mutex_);
         scheduler_.reset_for_epoch();
-        for (const auto& item : stage2->continue_watching) {
+        auto push = [&](const ScannedVideoItem& item) {
             scheduler_.push_background(ThumbnailJob{
                 epoch,
                 item.cache_key,
                 std::string(stage2->arena.view(item.id_hex)),
                 std::string(stage2->arena.view(item.path)),
             });
-        }
-        for (const auto& item : stage2->direct_videos) {
-            scheduler_.push_background(ThumbnailJob{
-                epoch,
-                item.cache_key,
-                std::string(stage2->arena.view(item.id_hex)),
-                std::string(stage2->arena.view(item.path)),
-            });
-        }
+        };
+        for (const auto& item : stage2->continue_watching) push(item);
+        for (const auto& item : stage2->direct_videos) push(item);
         for (const auto& shelf : stage2->shelves) {
-            for (const auto& item : shelf.items) {
-                scheduler_.push_background(ThumbnailJob{
-                    epoch,
-                    item.cache_key,
-                    std::string(stage2->arena.view(item.id_hex)),
-                    std::string(stage2->arena.view(item.path)),
-                });
-            }
+            for (const auto& item : shelf.items) push(item);
         }
     }
     queue_cv_.notify_all();
@@ -3351,6 +3477,7 @@ void LibraryService::request_hero_still(uint64_t cache_key, std::string id_hex, 
 
 void LibraryService::thumb_worker_loop(std::stop_token stop) {
     ThreadLocalThumbExtractor extractor;
+    extractor.on_created = &mpv_hook_;
 
     // Hero still (§9.2): cached .mpxh, else embedded cover, sidecar, or a 1280×720 mpv frame at
     // 10%, cropped to 2.39:1. Not tied to nav_epoch_ (§14 E4).
@@ -3366,7 +3493,19 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
                 frame = decode_and_resize_cover_image(probe.cover_data, probe.cover_format, kHeroStillWidth, kHeroStillHeight);
             }
             if (!frame) frame = try_load_sidecar_cover(hj.path, kHeroStillWidth, kHeroStillHeight);
-            if (!frame && !stop.stop_requested()) {
+            bool may_grab = true;
+            if (!frame && is_gdrive_uri(hj.path)) {
+                // Drive: the preview image first; a frame grab only where tier 2 is allowed (§6.6).
+                const auto src = remote_source_for(hj.path);
+                if (src) {
+                    if (auto bytes = src->thumbnail_bytes(hj.path)) {
+                        frame = decode_and_resize_cover_image(std::span(reinterpret_cast<const uint8_t*>(bytes->data()), bytes->size()),
+                                                              {}, kHeroStillWidth, kHeroStillHeight);
+                    }
+                }
+                may_grab = src && src->allow_frame_grab();
+            }
+            if (!frame && may_grab && !stop.stop_requested()) {
                 static const std::atomic<uint64_t> kNoEpoch{0};
                 double dur = 0.0;
                 uint32_t w = 0;
@@ -3436,7 +3575,90 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
         //    Tier 1A: Zero-decoder EBML/ISOBMFF cover extraction + in-process image decode
         //    Tier 1B: Adjacent sidecar cover image (<stem>.{webp,jpg,png})
         //    Tier 2:  Single-pass libmpv 10% frame fallback (or ffmpeg fallback)
-        if (!pixels.has_value()) {
+        // Drive files (docs/google-drive-spec.md §6.6): tier 0 Drive's own thumbnail, tier 1 the
+        // cover probe over a few range reads + a sidecar cover from the index, tier 2 a frame grab
+        // for visible cards only, one at a time, never on metered networks. A file with no preview
+        // yet is retried after 24 h, or sooner when a delta sync changes it (new cache key).
+        if (!pixels.has_value() && is_gdrive_uri(job->path)) {
+            bool recently_failed = false;
+            {
+                std::lock_guard lock(remote_fail_mutex_);
+                if (auto it = remote_thumb_failed_.find(job->cache_key);
+                    it != remote_thumb_failed_.end() && std::chrono::steady_clock::now() - it->second < std::chrono::hours(24)) {
+                    recently_failed = true;
+                }
+            }
+            const auto src = recently_failed ? nullptr : remote_source_for(job->path);
+            slint::SharedPixelBuffer<slint::Rgba8Pixel> gen_buf;
+            uint32_t vw = 0;
+            uint32_t vh = 0;
+            double gen_dur = 0.0;
+            VideoCodec gen_codec = VideoCodec::Unknown;
+            bool ok = false;
+            auto decode = [&](const std::string& bytes) {
+                if (auto img = decode_and_resize_cover_image(
+                        std::span(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()))) {
+                    gen_buf = std::move(*img);
+                    ok = true;
+                }
+            };
+            if (src) {
+                if (auto bytes = src->thumbnail_bytes(job->path)) decode(*bytes);
+                if (!ok && !stop.stop_requested()) {
+                    if (auto reader = src->open_range(job->path)) {
+                        const ContainerProbeResult probe = probe_container_for_thumbnail(*reader);
+                        if (probe.duration_sec > 0.0) gen_dur = probe.duration_sec;
+                        if (probe.width > 0 && probe.height > 0) {
+                            vw = probe.width;
+                            vh = probe.height;
+                        }
+                        gen_codec = probe.codec;
+                        if (probe.has_embedded_cover && !probe.cover_data.empty()) {
+                            if (auto cov = decode_and_resize_cover_image(probe.cover_data, probe.cover_format)) {
+                                gen_buf = std::move(*cov);
+                                ok = true;
+                            }
+                        }
+                    }
+                }
+                if (!ok && !stop.stop_requested()) {
+                    if (auto bytes = src->sidecar_cover_bytes(job->path)) decode(*bytes);
+                }
+                if (!ok && job->viewport && !stop.stop_requested() && src->allow_frame_grab() &&
+                    nav_epoch_.load(std::memory_order_relaxed) == job->epoch) {
+                    int expected = 0;
+                    if (remote_frame_grabs_.compare_exchange_strong(expected, 1)) {
+                        ok = extractor.extract(job->path, false, dur_sec > 0.0 ? dur_sec : gen_dur, stop, nav_epoch_,
+                                               job->epoch, gen_dur, vw, vh, gen_buf, &gen_codec);
+                        remote_frame_grabs_.store(0);
+                    }
+                }
+            }
+            if (ok) {
+                if (gen_dur > 0.0) dur_sec = gen_dur;
+                pixels = std::move(gen_buf);
+                (void)write_mpxt_thumbnail_atomic(mpxt_path, *pixels);
+                {
+                    std::lock_guard lock(state_mutex_);
+                    auto& rec = media_index_[job->cache_key];
+                    rec.cache_key = job->cache_key;
+                    if (dur_sec > 0.0) rec.duration_sec = dur_sec;
+                    if (vw > 0) rec.width = vw;
+                    if (vh > 0) rec.height = vh;
+                    if (gen_codec != VideoCodec::Unknown) rec.flags = with_codec_flags(rec.flags, gen_codec);
+                    rec.flags |= 1U;
+                    index_dirty_ = true;
+                }
+                {
+                    std::lock_guard lock(cmd_mutex_);
+                    pending_index_flush_ = true;
+                }
+                cmd_cv_.notify_one();
+            } else if (src && !stop.stop_requested()) {
+                std::lock_guard lock(remote_fail_mutex_);
+                remote_thumb_failed_[job->cache_key] = std::chrono::steady_clock::now();
+            }
+        } else if (!pixels.has_value()) {
             slint::SharedPixelBuffer<slint::Rgba8Pixel> gen_buf;
             uint32_t vw = 0;
             uint32_t vh = 0;

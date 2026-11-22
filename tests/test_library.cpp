@@ -129,7 +129,7 @@ TEST_CASE("Two-stage scanner: Depth-2 sidebar tree & shelf discovery", "[library
         svc.flush_pending_updates_on_gui_thread();
     };
 
-    svc.initialize(std::move(cbs), root, state_dir, cache_dir, /*enable_thumb_workers=*/false);
+    svc.initialize(std::move(cbs), {root.string()}, state_dir, cache_dir, /*enable_thumb_workers=*/false);
 
     {
         std::unique_lock lock(mtx);
@@ -154,6 +154,150 @@ TEST_CASE("Two-stage scanner: Depth-2 sidebar tree & shelf discovery", "[library
     REQUIRE(final_snap->shelves[1].total_count == 2);
 
     svc.shutdown();
+}
+
+namespace {
+
+// Collects snapshots and waits for the next complete one after a command.
+struct SnapshotSink {
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::vector<std::shared_ptr<const mpvx::LibraryViewSnapshot>> snaps;
+
+    void attach(mpvx::LibraryService& svc, mpvx::LibraryServiceCallbacks& cbs) {
+        cbs.on_snapshot = [this](std::shared_ptr<const mpvx::LibraryViewSnapshot> snap) {
+            std::lock_guard lock(mtx);
+            snaps.push_back(std::move(snap));
+            cv.notify_all();
+        };
+        cbs.on_schedule_ui_flush = [&svc]() { svc.flush_pending_updates_on_gui_thread(); };
+    }
+    // The latest snapshot with `pred` true, waiting up to 5 s.
+    std::shared_ptr<const mpvx::LibraryViewSnapshot> wait(auto pred) {
+        std::unique_lock lock(mtx);
+        std::shared_ptr<const mpvx::LibraryViewSnapshot> found;
+        cv.wait_for(lock, std::chrono::seconds(5), [&] {
+            for (auto it = snaps.rbegin(); it != snaps.rend(); ++it) {
+                if (pred(**it)) {
+                    found = *it;
+                    return true;
+                }
+            }
+            return false;
+        });
+        return found;
+    }
+};
+
+std::vector<std::string> crumb_names(const mpvx::LibraryViewSnapshot& s) {
+    std::vector<std::string> out;
+    for (auto c : s.breadcrumbs) out.emplace_back(s.arena.view(c));
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("Multi-root scan: roots as shelves, sidebar nodes and breadcrumbs", "[library][scanner][roots]") {
+    TempDirGuard tmp("multiroot");
+    const auto a = tmp.path / "Films";
+    const auto b = tmp.path / "Shows";
+    write_dummy_file(a / "Arrival.mkv");
+    write_dummy_file(a / "Noir" / "Laura.mp4");
+    write_dummy_file(b / "Show" / "S01" / "Show.S01E01.mkv");
+    write_dummy_file(b / ".hidden" / "skip.mkv");
+
+    mpvx::LibraryService svc;
+    mpvx::LibraryServiceCallbacks cbs;
+    SnapshotSink sink;
+    sink.attach(svc, cbs);
+    svc.initialize(std::move(cbs), {a.string(), b.string() + "/", (tmp.path / "Missing").string()}, tmp.path / "state",
+                   tmp.path / "cache", /*enable_thumb_workers=*/false);
+
+    auto home = sink.wait([](const auto& s) { return s.shelves_complete && s.nav_kind == mpvx::LibraryNavKind::Home; });
+    REQUIRE(home);
+    REQUIRE(home->arena.view(home->root_path).empty());   // several roots: Home is not a folder
+    REQUIRE(home->direct_videos.empty());
+    REQUIRE(crumb_names(*home) == std::vector<std::string>{"Library"});
+
+    // One shelf per root, in config order; the missing root is an empty shelf.
+    REQUIRE(home->shelves.size() == 3);
+    REQUIRE(home->arena.view(home->shelves[0].title) == "Films");
+    REQUIRE(home->shelves[0].total_count == 2);
+    REQUIRE(home->arena.view(home->shelves[1].title) == "Shows");
+    REQUIRE(home->arena.view(home->shelves[1].folder_path) == b.string());  // trailing slash dropped
+    REQUIRE(home->shelves[1].total_count == 2);  // recursive walks descend into dot-folders, as before
+    REQUIRE(home->shelves[2].total_count == 0);
+
+    // Sidebar: the roots at depth 1, not expanded.
+    REQUIRE(home->sidebar_folders.size() == 3);
+    REQUIRE(home->sidebar_folders[0].is_root);
+    REQUIRE(home->arena.view(home->sidebar_folders[0].name) == "Films");
+    REQUIRE(home->sidebar_folders[0].has_children);
+    REQUIRE(home->sidebar_folders[2].availability == mpvx::SourceAvailability::Missing);
+    REQUIRE(svc.root_uris().size() == 3);
+    REQUIRE_FALSE(svc.all_roots_missing());
+
+    // Expanding a root lists its subfolders at depth 2 (dot-folders hidden).
+    svc.toggle_folder_expanded(b.string());
+    auto expanded = sink.wait([](const auto& s) { return s.sidebar_folders.size() == 4; });
+    REQUIRE(expanded);
+    REQUIRE(expanded->arena.view(expanded->sidebar_folders[2].name) == "Show");
+    REQUIRE(expanded->sidebar_folders[2].depth == 2);
+
+    // A folder inside a root: crumbs are Library › root › path.
+    const std::string season = (b / "Show" / "S01").string();
+    svc.navigate(mpvx::LibraryNavKind::Folder, season);
+    auto folder = sink.wait([&](const auto& s) {
+        return s.nav_kind == mpvx::LibraryNavKind::Folder && s.arena.view(s.current_folder_path) == season;
+    });
+    REQUIRE(folder);
+    REQUIRE(crumb_names(*folder) == std::vector<std::string>{"Library", "Shows", "Show", "S01"});
+    REQUIRE(folder->direct_videos.size() == 1);
+
+    // Up twice reaches the root's own folder view, then Home.
+    svc.navigate_up();
+    REQUIRE(sink.wait([&](const auto& s) { return s.arena.view(s.current_folder_path) == (b / "Show").string(); }));
+    svc.navigate_up();
+    REQUIRE(sink.wait([&](const auto& s) { return s.arena.view(s.current_folder_path) == b.string(); }));
+    svc.navigate_up();
+    REQUIRE(sink.wait([](const auto& s) { return s.nav_kind == mpvx::LibraryNavKind::Home && s.shelves_complete; }));
+
+    // Recent walks every root.
+    svc.navigate(mpvx::LibraryNavKind::Recent);
+    auto recent = sink.wait([](const auto& s) { return s.nav_kind == mpvx::LibraryNavKind::Recent; });
+    REQUIRE(recent);
+    REQUIRE(recent->direct_videos.size() == 4);
+
+    // Back to one root: Home is that root's folder view again.
+    svc.set_roots({a.string()});
+    auto single = sink.wait([&](const auto& s) {
+        return s.shelves_complete && s.nav_kind == mpvx::LibraryNavKind::Home && s.arena.view(s.root_path) == a.string();
+    });
+    REQUIRE(single);
+    REQUIRE(single->direct_videos.size() == 1);
+    REQUIRE(crumb_names(*single) == std::vector<std::string>{"Films"});
+    svc.shutdown();
+}
+
+TEST_CASE("Watch-history keys for Drive files drop the account", "[library][history][roots]") {
+    REQUIRE(mpvx::LibraryService::history_key_for("gdrive://0123/file/AbC") == "gdrive:AbC");
+    REQUIRE(mpvx::LibraryService::history_key_for("/home/u/a.mkv") == "/home/u/a.mkv");
+    REQUIRE(mpvx::LibraryService::history_key_for("https://x/y") == "https://x/y");
+    REQUIRE(mpvx::LibraryService::history_key_for("gdrive://0123/root") == "gdrive://0123/root");
+}
+
+TEST_CASE("FileRangeReader reads ranges", "[library][roots]") {
+    TempDirGuard tmp("range");
+    write_dummy_file(tmp.path / "f.bin", "0123456789");
+    auto r = mpvx::FileRangeReader::open(tmp.path / "f.bin");
+    REQUIRE(r);
+    REQUIRE(r->size() == 10);
+    std::array<std::byte, 4> buf{};
+    REQUIRE(r->read_at(3, buf) == 4u);
+    REQUIRE(static_cast<char>(buf[0]) == '3');
+    REQUIRE(r->read_at(8, buf) == 2u);
+    REQUIRE(r->read_at(20, buf) == 0u);
+    REQUIRE_FALSE(mpvx::FileRangeReader::open(tmp.path));  // a directory
 }
 
 TEST_CASE("Watch-history zero-allocation round-trip & 95% watched rule", "[library][history]") {
@@ -280,7 +424,7 @@ TEST_CASE("Concurrency stress test: rapid nav_epoch cancellation & zero deadlock
         svc.flush_pending_updates_on_gui_thread();
     };
 
-    svc.initialize(std::move(cbs), root, tmp.path / "state", tmp.path / "cache", /*enable_thumb_workers=*/false);
+    svc.initialize(std::move(cbs), {root.string()}, tmp.path / "state", tmp.path / "cache", /*enable_thumb_workers=*/false);
 
     for (int i = 0; i < 200; ++i) {
         if (i % 3 == 0) {
@@ -467,7 +611,7 @@ TEST_CASE("End-to-end MKV embedded cover-art thumbnail extraction vs 10% fallbac
         svc.flush_pending_updates_on_gui_thread();
     };
 
-    svc.initialize(std::move(cbs), root, state_dir, cache_dir, /*enable_thumb_workers=*/true);
+    svc.initialize(std::move(cbs), {root.string()}, state_dir, cache_dir, /*enable_thumb_workers=*/true);
 
     {
         std::unique_lock lock(mtx);

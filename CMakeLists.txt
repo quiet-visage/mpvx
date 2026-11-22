@@ -71,6 +71,7 @@ add_library(mpvx_core
     src/config.cpp
     src/keymap.cpp
     src/cloud_uri.cpp
+    src/local_source.cpp
 )
 
 target_include_directories(mpvx_core
