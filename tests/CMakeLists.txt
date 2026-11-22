@@ -8,9 +8,11 @@ add_executable(mpvx_tests
     test_reflect.cpp
     test_config.cpp
     test_keymap.cpp
+    test_settings_ui.cpp
     test_renderer_policy.cpp
     test_media_meta.cpp
     test_file_dialog.cpp
+    test_glass_ui.cpp
     ${MPVX_APP_SOURCES}
 )
 target_include_directories(mpvx_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
