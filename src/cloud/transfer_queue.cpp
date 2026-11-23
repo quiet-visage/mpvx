@@ -96,7 +96,8 @@ void TransferQueue::load_locked() {
     for (auto& r : f->transfers) {
         if (r.id.empty() || r.id.find_first_not_of("0123456789abcdef") != std::string::npos) continue;
         const TransferState s = transfer_state_from(r.state);
-        if ((s == TransferState::Done || s == TransferState::Cancelled) && r.updated_at < week_ago) continue;  // pruned
+        if (s == TransferState::Done) continue;  // session-only; files written before that still list them
+        if (s == TransferState::Cancelled && r.updated_at < week_ago) continue;  // pruned
         records_.push_back(std::move(r));
     }
 }
@@ -107,7 +108,11 @@ void TransferQueue::save_locked(bool force) {
     if (!force && now - last_save_ < std::chrono::seconds(2)) return;  // progress: at most every 2 s
     last_save_ = now;
     wire::TransfersFile f;
-    f.transfers = records_;
+    // Finished saves are shown for this session only; the file keeps what can still be resumed,
+    // retried or inspected.
+    for (const auto& r : records_) {
+        if (transfer_state_from(r.state) != TransferState::Done) f.transfers.push_back(r);
+    }
     std::error_code ec;
     std::filesystem::create_directories(d_.state_dir, ec);
     (void)write_file_atomic(d_.state_dir / "transfers.json", json::write(f));
@@ -427,7 +432,24 @@ void TransferQueue::run(const std::string& id, std::shared_ptr<std::atomic<bool>
     if (!uploaded_account.empty() && d_.on_uploaded) d_.on_uploaded(uploaded_account, uploaded_file);
 }
 
-wire::UploadMeta TransferQueue::make_meta(const wire::TransferRecord& rec, std::string_view ext, std::string_view webpage_url) {
+namespace {
+
+// Drive's limit for contentHints.thumbnail is 2 MB, and the image is sent base64url-encoded
+// (4/3 larger): 1.5 MB raw keeps the encoded hint within it. Only JPEG is sent.
+constexpr std::size_t kMaxThumbnailHint = 1'500'000;
+
+std::optional<wire::ContentHints> jpeg_thumbnail_hint(const std::string& bytes) {
+    if (bytes.size() <= 3 || bytes.size() > kMaxThumbnailHint || static_cast<unsigned char>(bytes[0]) != 0xFF ||
+        static_cast<unsigned char>(bytes[1]) != 0xD8) {
+        return std::nullopt;
+    }
+    return wire::ContentHints{wire::ThumbnailHint{oauth::base64url(bytes), "image/jpeg"}};
+}
+
+} // namespace
+
+wire::UploadMeta TransferQueue::make_meta(const wire::TransferRecord& rec, std::string_view ext, std::string_view webpage_url,
+                                          const std::filesystem::path& thumb_file) {
     wire::UploadMeta m;
     m.name = sanitize_drive_name(rec.title, ext);
     m.mimeType = mime_for_ext(ext);
@@ -436,17 +458,19 @@ wire::UploadMeta TransferQueue::make_meta(const wire::TransferRecord& rec, std::
     std::map<std::string, std::string> props{{"mpvx_ver", "1"}};
     if (!rec.source_key.empty()) props["mpvx_src"] = rec.source_key;
     m.appProperties = std::move(props);
-    // A thumbnail Drive can show before its own processing finishes (§7.8). JPEG ≤ 1 MiB only:
-    // anything else is left to Google.
-    if (!rec.thumbnail.empty() && rec.thumbnail.starts_with("https://")) {
+    // A thumbnail Drive can show before (or instead of) its own (§7.8): the cover yt-dlp wrote
+    // for a staged video, else the source's thumbnail URL. JPEG ≤ 2 MB only: anything else is
+    // left to Google.
+    std::error_code ec;
+    if (!thumb_file.empty() && std::filesystem::is_regular_file(thumb_file, ec) &&
+        std::filesystem::file_size(thumb_file, ec) <= kMaxThumbnailHint) {
+        m.contentHints = jpeg_thumbnail_hint(read_small(thumb_file));
+    }
+    if (!m.contentHints && !rec.thumbnail.empty() && rec.thumbnail.starts_with("https://")) {
         HttpRequest req;
         req.url = rec.thumbnail;
         req.timeout_ms = 15'000;
-        if (auto r = http_perform(req); r && r->status == 200 && r->body.size() <= (1u << 20) && r->body.size() > 3 &&
-                                        static_cast<unsigned char>(r->body[0]) == 0xFF &&
-                                        static_cast<unsigned char>(r->body[1]) == 0xD8) {
-            m.contentHints = wire::ContentHints{wire::ThumbnailHint{oauth::base64url(r->body), "image/jpeg"}};
-        }
+        if (auto r = http_perform(req); r && r->status == 200) m.contentHints = jpeg_thumbnail_hint(r->body);
     }
     return m;
 }
@@ -825,7 +849,7 @@ Result<void> TransferQueue::run_staged(wire::TransferRecord& rec, const Transfer
         });
         auto pr = run_process(
             download_argv(yc, plan.webpage_url.empty() ? rec.page_url : plan.webpage_url, plan.format_ids, prefs.mp4_container,
-                          dir.string(), prefs.save_subtitles, prefs.subtitle_languages),
+                          dir.string(), prefs.save_subtitles, prefs.subtitle_languages, d_.have_ffmpeg && d_.have_ffmpeg()),
             false,
             [&](std::string_view line) {
                 if (auto p = parse_progress_line(line)) {
@@ -883,23 +907,8 @@ Result<void> TransferQueue::run_staged(wire::TransferRecord& rec, const Transfer
     std::string ext = media.extension().string();
     if (!ext.empty()) ext.erase(0, 1);
     rec.ext = ext;
-    const wire::UploadMeta meta = make_meta(rec, ext, plan.webpage_url);
-    if (auto u = upload_file(rec, api, media, meta, cancel); !u) return u;
-
-    // Subtitles (§7.8): media.<lang>.srt → "<video base>.<lang>.srt", small multipart uploads.
-    const std::string base = sanitize_drive_name(rec.title, "");
-    for (const auto& de : std::filesystem::directory_iterator(dir, ec)) {
-        const std::string name = de.path().filename().string();
-        if (!name.starts_with("media.") || !name.ends_with(".srt")) continue;
-        const std::string lang = name.substr(6, name.size() - 6 - 4);
-        wire::UploadMeta sm;
-        sm.name = std::format("{}.{}.srt", base, lang.empty() ? "und" : lang);
-        sm.mimeType = "application/x-subrip";
-        sm.parents = std::vector<std::string>{rec.folder_id};
-        if (de.file_size(ec) > (8u << 20)) continue;
-        (void)api.multipart_upload(sm, "application/x-subrip", read_small(de.path()));
-    }
-    return {};
+    const wire::UploadMeta meta = make_meta(rec, ext, plan.webpage_url, dir / "media.jpg");
+    return upload_file(rec, api, media, meta, cancel);
 }
 
 } // namespace mpvx::cloud

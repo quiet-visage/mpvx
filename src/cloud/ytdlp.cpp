@@ -141,7 +141,7 @@ std::vector<std::string> resolve_argv(const YtdlpConfig& c, std::string_view url
 
 std::vector<std::string> download_argv(const YtdlpConfig& c, std::string_view url, const std::vector<std::string>& format_ids,
                                        bool mp4, const std::string& staging, bool subtitles,
-                                       const std::vector<std::string>& sub_langs) {
+                                       const std::vector<std::string>& sub_langs, bool have_ffmpeg) {
     std::string fmt;
     for (std::size_t i = 0; i < format_ids.size(); ++i) fmt += (i ? "+" : "") + format_ids[i];
     std::vector<std::string> a{c.binary, "--newline", "--progress", "--no-warnings", "--no-playlist", "-c"};
@@ -149,13 +149,26 @@ std::vector<std::string> download_argv(const YtdlpConfig& c, std::string_view ur
         a.emplace_back("-f");
         a.emplace_back(fmt);
     }
+    // Cover art: embedded in the file (players and mpvx's cover probe read it) and kept as
+    // media.jpg, which the upload sends to Drive as the file's thumbnail. JPEG because MP4 can't
+    // hold a WebP cover and Drive takes JPEG thumbnails. Embedding and converting both need
+    // ffmpeg (yt-dlp fails the whole download without it): then the cover is only written as-is,
+    // and is sent to Drive only if it happens to be a JPEG.
+    if (have_ffmpeg) {
+        a.insert(a.end(), {"--embed-thumbnail", "--write-thumbnail", "--convert-thumbnails", "jpg"});
+    } else {
+        a.emplace_back("--write-thumbnail");
+    }
     a.insert(a.end(), {"--merge-output-format", mp4 ? "mp4" : "mkv", "-P", staging, "-o", "media.%(ext)s",
                        "--progress-template", std::string(kProgressTemplate), "--print-to-file", "after_move:filepath",
                        staging + "/result.txt"});
-    if (subtitles) {
+    // Subtitles are only saved embedded, which needs ffmpeg (no separate .srt files on Drive).
+    if (subtitles && have_ffmpeg) {
         std::string langs;
         for (std::size_t i = 0; i < sub_langs.size(); ++i) langs += (i ? "," : "") + sub_langs[i];
-        a.insert(a.end(), {"--write-subs", "--sub-langs", langs.empty() ? std::string("en.*,en") : langs,
+        // Embedded as subtitle tracks (no separate .srt on Drive). yt-dlp deletes the subtitle
+        // files after embedding because --write-subs isn't given.
+        a.insert(a.end(), {"--embed-subs", "--sub-langs", langs.empty() ? std::string("en.*,en") : langs,
                            "--convert-subs", "srt"});
     }
     if (!c.cookies_from_browser.empty()) a.insert(a.end(), {"--cookies-from-browser", c.cookies_from_browser});

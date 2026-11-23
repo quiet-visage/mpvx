@@ -61,17 +61,36 @@ TEST_CASE("Progress lines parse totally", "[cloud][ytdlp]") {
 TEST_CASE("Command lines always put -- before the URL", "[cloud][ytdlp]") {
     YtdlpConfig c{"yt-dlp", "firefox"};
     for (const auto& argv : {resolve_argv(c, "-evil", "bv*+ba/b", false), resolve_argv(c, "-evil", "", true),
-                             download_argv(c, "-evil", {"137", "140"}, false, "/tmp/s/id", true, {"eng"})}) {
+                             download_argv(c, "-evil", {"137", "140"}, false, "/tmp/s/id", true, {"eng"}, true)}) {
         REQUIRE(argv.size() >= 3);
         REQUIRE(argv[argv.size() - 2] == "--");
         REQUIRE(argv.back() == "-evil");
         REQUIRE(std::ranges::find(argv, std::string("--cookies-from-browser")) != argv.end());
     }
-    auto d = download_argv({}, "https://x", {"137", "140"}, true, "/s/id", false, {});
+    auto d = download_argv({}, "https://x", {"137", "140"}, true, "/s/id", false, {}, true);
     REQUIRE(std::ranges::find(d, std::string("137+140")) != d.end());
     REQUIRE(std::ranges::find(d, std::string("mp4")) != d.end());
     REQUIRE(std::ranges::find(d, std::string("-c")) != d.end());
     REQUIRE(std::ranges::find(d, std::string("/s/id/result.txt")) != d.end());
+    // Subtitles: embedded tracks, never left as separate files.
+    const auto subbed = download_argv({}, "https://x", {"137", "140"}, false, "/s/id", true, {"eng"}, true);
+    REQUIRE(std::ranges::find(subbed, std::string("--embed-subs")) != subbed.end());
+    REQUIRE(std::ranges::find(subbed, std::string("--write-subs")) == subbed.end());
+    REQUIRE(std::ranges::find(d, std::string("--embed-subs")) == d.end());  // subtitles off
+    // Cover art: embedded, and kept as a JPEG for the Drive thumbnail.
+    REQUIRE(std::ranges::find(d, std::string("--embed-thumbnail")) != d.end());
+    REQUIRE(std::ranges::find(d, std::string("--write-thumbnail")) != d.end());
+    const auto conv = std::ranges::find(d, std::string("--convert-thumbnails"));
+    REQUIRE(conv != d.end());
+    REQUIRE(*(conv + 1) == "jpg");
+    // Without ffmpeg, every postprocessor that needs it is left out (yt-dlp would fail the
+    // download): the cover is only written, and subtitles can't be embedded.
+    const auto bare = download_argv({}, "https://x", {"18"}, true, "/s/id", true, {"eng"}, false);
+    REQUIRE(std::ranges::find(bare, std::string("--write-thumbnail")) != bare.end());
+    for (const char* flag : {"--embed-thumbnail", "--convert-thumbnails", "--embed-subs", "--convert-subs", "--sub-langs"}) {
+        INFO(flag);
+        REQUIRE(std::ranges::find(bare, std::string(flag)) == bare.end());
+    }
     REQUIRE(effective_format("", true) == "bv*+ba/b");
     REQUIRE(effective_format("best", true) == "best");
     REQUIRE(effective_format("bv*+ba/b", false) == "b");

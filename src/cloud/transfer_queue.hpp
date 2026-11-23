@@ -114,7 +114,9 @@ private:
     Result<void> upload_file(wire::TransferRecord& rec, DriveApi& api, const std::filesystem::path& file,
                              const wire::UploadMeta& meta, const std::atomic<bool>& cancel);
     Result<std::string> resolve_folder(wire::TransferRecord& rec, DriveApi& api);
-    wire::UploadMeta make_meta(const wire::TransferRecord& rec, std::string_view ext, std::string_view webpage_url);
+    // `thumb_file`: the cover yt-dlp wrote next to a staged video, preferred over rec.thumbnail.
+    wire::UploadMeta make_meta(const wire::TransferRecord& rec, std::string_view ext, std::string_view webpage_url,
+                               const std::filesystem::path& thumb_file = {});
 
     void update(const std::string& id, const std::function<void(wire::TransferRecord&)>& fn, bool persist = true);
     void save_locked(bool force);

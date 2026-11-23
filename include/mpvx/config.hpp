@@ -221,7 +221,7 @@ struct CloudConfig {
     [[=cfg::label("Container"), =cfg::help("Used when video and audio are merged."), =cfg::group("Saving")]]
     SaveContainer save_container = SaveContainer::Mkv;
 
-    [[=cfg::label("Save subtitles"), =cfg::help("Also save subtitles in your preferred languages."), =cfg::group("Saving")]]
+    [[=cfg::label("Save subtitles"), =cfg::help("Embed subtitles in your preferred languages in the saved video."), =cfg::group("Saving")]]
     bool save_subtitles = true;
 
     [[=cfg::label("Simultaneous transfers"), =cfg::range{1, 3, 1}, =cfg::group("Saving")]]

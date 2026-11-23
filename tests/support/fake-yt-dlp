@@ -3,11 +3,12 @@
 for a in "$@"; do
   if [ "$a" = "--version" ]; then echo "2026.10.21"; exit 0; fi
 done
-json=0; flat=0; P=""; url=""
+json=0; flat=0; P=""; url=""; write_subs=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -J) json=1 ;;
     --flat-playlist) flat=1 ;;
+    --write-subs) write_subs=1 ;;
     -P) shift; P="$1" ;;
     --) shift; url="$1"; break ;;
   esac
@@ -24,6 +25,14 @@ printf 'mpvx\tdownloading\t100\t1000\tNA\t50.5\t9\n'
 sleep "${FAKE_YTDLP_SLEEP:-0}"
 printf 'mpvx\tdownloading\t1000\t1000\tNA\t50.5\t0\n'
 printf '%s' "${FAKE_YTDLP_CONTENT:-staged-bytes}" > "$P/media.mkv"
-printf '1\n00:00:00,000 --> 00:00:01,000\nhi\n' > "$P/media.en.srt"
+# Like yt-dlp: subtitle files stay on disk only with --write-subs (--embed-subs removes them).
+if [ $write_subs = 1 ]; then printf '1\n00:00:00,000 --> 00:00:01,000\nhi\n' > "$P/media.en.srt"; fi
+# --write-thumbnail --convert-thumbnails jpg: a minimal JPEG (SOI + EOI), padded with
+# FAKE_YTDLP_THUMB_PAD zero bytes in between when set (thumbnail size limits).
+{
+  printf '\377\330'
+  if [ -n "${FAKE_YTDLP_THUMB_PAD:-}" ]; then head -c "$FAKE_YTDLP_THUMB_PAD" /dev/zero; fi
+  printf '\377\331'
+} > "$P/media.jpg"
 echo "$P/media.mkv" > "$P/result.txt"
 exit 0

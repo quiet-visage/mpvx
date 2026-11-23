@@ -175,10 +175,12 @@ TEST_CASE("Transfer queue: direct save streams the source into Drive", "[cloud][
     std::stringstream ss;
     ss << in.rdbuf();
     REQUIRE(ss.str().find("/src/v.mp4") == std::string::npos);
-    REQUIRE(ss.str().find("\"state\":\"done\"") != std::string::npos);
+    // Finished saves are session-only: shown now, never written to disk.
+    REQUIRE(ss.str().find("\"state\":\"done\"") == std::string::npos);
+    REQUIRE(ss.str().find(id) == std::string::npos);
 }
 
-TEST_CASE("Transfer queue: staged save runs yt-dlp, uploads media and subtitles", "[cloud][transfer]") {
+TEST_CASE("Transfer queue: staged save runs yt-dlp and uploads one video with embedded subtitles", "[cloud][transfer]") {
     test::CloudTempDir tmp("tq_staged");
     test::FakeGoogle g;
     ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
@@ -195,14 +197,49 @@ TEST_CASE("Transfer queue: staged save runs yt-dlp, uploads media and subtitles"
     REQUIRE(v.kind == TransferKind::Staged);
     REQUIRE(g.file(v.drive_file_id)->content == "merged-video-bytes");
     REQUIRE(g.file(v.drive_file_id)->name == "Merged \"video\".mkv");
-    bool subtitle = false;
+    // Subtitles are embedded by yt-dlp: no separate .srt upload.
     for (const auto& r : g.requests()) {
-        subtitle = subtitle || (r.query.find("uploadType=multipart") != std::string::npos &&
-                                r.body.find("Merged \\\"video\\\".en.srt") != std::string::npos);
+        REQUIRE(r.query.find("uploadType=multipart") == std::string::npos);
+        REQUIRE(r.body.find(".srt") == std::string::npos);
     }
-    REQUIRE(subtitle);
+    // The new file is handed over for indexing right away (the change feed lags uploads).
+    REQUIRE(test::wait_until([&] {
+        std::lock_guard lock(h.mu);
+        return !h.uploaded.empty();
+    }, std::chrono::seconds(5)));
+    {
+        std::lock_guard lock(h.mu);
+        REQUIRE(h.uploaded.front() == std::pair<std::string, std::string>("acct", v.drive_file_id));
+    }
+    // The cover yt-dlp wrote (media.jpg = FF D8 FF D9) is the Drive thumbnail hint.
+    bool hinted = false;
+    for (const auto& r : g.requests()) {
+        hinted = hinted || (r.query.find("uploadType=resumable") != std::string::npos &&
+                            r.body.find("\"contentHints\"") != std::string::npos && r.body.find("_9j_2Q") != std::string::npos &&
+                            r.body.find("image/jpeg") != std::string::npos);
+    }
+    REQUIRE(hinted);
     REQUIRE_FALSE(std::filesystem::exists(tmp.path / "staging" / id));  // cleaned after Done
     ::unsetenv("FAKE_YTDLP_CONTENT");
+}
+
+TEST_CASE("Transfer queue: a cover too large for Drive's encoded thumbnail limit is not sent", "[cloud][transfer]") {
+    test::CloudTempDir tmp("tq_bigthumb");
+    test::FakeGoogle g;
+    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
+    // 1.6 MB raw is under 2 MB but about 2.1 MB once base64url-encoded: Drive would refuse the
+    // metadata, failing the upload. The video is still saved, just without the hint.
+    ::setenv("FAKE_YTDLP_THUMB_PAD", "1600000", 1);
+    QueueHarness h(g, tmp.path);
+    wire::TransferRecord rec;
+    rec.account = "acct";
+    rec.page_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    rec.folder_id = "TARGET";
+    rec.folder_name = "Videos";
+    const std::string id = h.q->add(rec);
+    REQUIRE(test::wait_until([&] { auto v = h.view(id); return v && v->state == TransferState::Done; }, std::chrono::seconds(20)));
+    for (const auto& r : g.requests()) REQUIRE(r.body.find("\"contentHints\"") == std::string::npos);
+    ::unsetenv("FAKE_YTDLP_THUMB_PAD");
 }
 
 TEST_CASE("Transfer queue: Drive link copies server-side", "[cloud][transfer]") {
@@ -242,14 +279,16 @@ TEST_CASE("Transfer queue: failures, crash recovery, read-only second instance, 
     const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::ofstream(tmp.path / "state" / "transfers.json") << std::format(
         R"({{"version":1,"transfers":[{{"id":"aa","account":"acct","page_url":"u","state":"uploading","session_uri":"s","updated_at":{}}},)"
-        R"({{"id":"bb","account":"acct","page_url":"u","state":"done","updated_at":{}}},)"
-        R"({{"id":"cc","account":"acct","page_url":"u","state":"done","updated_at":{}}}]}})",
-        now, now, now - 8 * 24 * 3600);
+        R"({{"id":"bb","account":"acct","page_url":"u","state":"cancelled","updated_at":{}}},)"
+        R"({{"id":"cc","account":"acct","page_url":"u","state":"cancelled","updated_at":{}}},)"
+        R"({{"id":"dd","account":"acct","page_url":"u","state":"done","updated_at":{}}}]}})",
+        now, now, now - 8 * 24 * 3600, now);
     QueueHarness first(g, tmp.path, /*workers=*/false);
     REQUIRE(first.view("aa")->state == TransferState::Queued);
     REQUIRE(first.q->record("aa")->session_uri == "s");
     REQUIRE(first.view("bb"));
-    REQUIRE_FALSE(first.view("cc"));  // Done for more than 7 days: pruned
+    REQUIRE_FALSE(first.view("cc"));  // Cancelled more than 7 days ago: pruned
+    REQUIRE_FALSE(first.view("dd"));  // Done is session-only (left by an older version)
     REQUIRE_FALSE(first.q->read_only());
     QueueHarness second(g, tmp.path, /*workers=*/false);
     REQUIRE(second.q->read_only());  // flock held by the first instance

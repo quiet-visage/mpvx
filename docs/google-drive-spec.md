@@ -93,7 +93,7 @@ Every local capability this spec depends on was compiled or queried on the proje
 | Capability | Probe | Result | Consequence |
 | :--- | :--- | :--- | :--- |
 | libcurl features | `curl -V` | ✅ 8.21.0: `HTTP2 HTTP3 threadsafe AsynchDNS`, OpenSSL 4.0.3. `libcurl-devel` installed | One multiplexed HTTP/2 connection to `googleapis.com` per account (§5.3). |
-| yt-dlp flags | `yt-dlp --help` | ✅ `-J`, `--flat-playlist`, `--no-playlist`, `--newline`, `--progress-template`, `--merge-output-format`, `-c/--continue`, `-P/--paths`, `--write-subs`, `--print-to-file`, `--cookies-from-browser` | The staged pipeline (§7.5) uses only these flags. |
+| yt-dlp flags | `yt-dlp --help` | ✅ `-J`, `--flat-playlist`, `--no-playlist`, `--newline`, `--progress-template`, `--merge-output-format`, `--embed-thumbnail`, `--write-thumbnail`, `--convert-thumbnails`, `-c/--continue`, `-P/--paths`, `--embed-subs`, `--print-to-file`, `--cookies-from-browser` | The staged pipeline (§7.5) uses only these flags. |
 | ffmpeg | `which ffmpeg` | ✅ | yt-dlp can merge formats. If ffmpeg is missing, Save offers only single-file formats (§7.4). |
 
 ### 2.4 Rejected Alternatives
@@ -679,17 +679,19 @@ source GET (curl, yt-dlp http_headers, Range when resuming)
 3. **Download** into `staging_dir/<transfer-id>/`. The directory name is the opaque ID, never the title:
    ```
    yt-dlp --newline --progress --no-warnings --no-playlist -c
-          -f <format_id(s)> --merge-output-format mkv
+          -f <format_id(s)> --embed-thumbnail --write-thumbnail --convert-thumbnails jpg
+          --merge-output-format mkv
           -P <staging>/<id> -o "media.%(ext)s"
           --progress-template "download:mpvx\t%(progress.status)s\t%(progress.downloaded_bytes)s\t%(progress.total_bytes)s\t%(progress.total_bytes_estimate)s\t%(progress.speed)s\t%(progress.eta)s"
           --print-to-file after_move:filepath <staging>/<id>/result.txt
-          [--write-subs --sub-langs <subtitle languages> --convert-subs srt]
+          [--embed-subs --sub-langs <subtitle languages> --convert-subs srt]
           [--cookies-from-browser <browser>]
           -- <page-url>
    ```
    - `mkv` holds any codec mix without re-encoding. If both streams are MP4-compatible and the user picks the MP4 preset, `mp4` is used instead.
+   - The thumbnail is embedded as cover art (players and the library's cover probe, §6.6, read it) and kept as `media.jpg` for the upload's Drive thumbnail (§7.8). JPEG because MP4 can't hold a WebP cover.
    - Progress lines are parsed by a total, allocation-free tab splitter (fuzzed, §12.4). Non-matching lines go to the transfer's diagnostic tail (last 40 lines).
-4. **Upload** the file named in `result.txt` with a known size (§7.7), then upload subtitle files (§7.8).
+4. **Upload** the file named in `result.txt` with a known size (§7.7). Subtitles are already embedded in it (§7.8).
 5. **Clean up.** Delete `staging_dir/<id>/` only after state reaches `Done`, or after the user cancels.
 
 **Resume.** `yt-dlp -c` continues partial downloads in the same directory. The upload resumes from Drive's confirmed offset.
@@ -729,19 +731,19 @@ source GET (curl, yt-dlp http_headers, Range when resuming)
   "parents": ["<folder id>"],
   "description": "<webpage_url>",
   "appProperties": { "mpvx_src": "<extractor_key>:<id>", "mpvx_ver": "1" },
-  "contentHints": { "thumbnail": { "image": "<base64url JPEG ≤ 1 MiB>", "mimeType": "image/jpeg" } }
+  "contentHints": { "thumbnail": { "image": "<base64url JPEG ≤ 2 MB>", "mimeType": "image/jpeg" } }
 }
 ```
 
 - **Name.** Control characters are stripped, and the name is truncated at 200 UTF-8 bytes on a code-point boundary. Drive allows `/` and duplicate names, so no other escaping is needed.
-- **Thumbnail.** yt-dlp's `thumbnail`, fetched and re-encoded to JPEG, so the Drive card looks right before Google's processing finishes. Google may replace it with its own generated thumbnail.
+- **Thumbnail.** For staged saves, the `media.jpg` yt-dlp wrote; otherwise yt-dlp's `thumbnail` URL, fetched (JPEG only). Sent so the Drive card looks right before Google's processing finishes, and for files Google can't generate a thumbnail for (e.g. AV1 in MKV). Google may replace it with its own generated thumbnail.
 - **Target folder and scopes:**
   - With `ReadAndAppFiles`, the default target is an **mpvx-created folder named `mpvx`** in My Drive, created on first save and remembered in `Account::mpvx_folder_id`. `drive.file` can always write to folders mpvx created.
   - **New folder** in the browser creates mpvx-owned subfolders.
   - Picking a folder mpvx **didn't** create: if `P0-V6` shows `drive.file` can't add children to a user folder, the browser marks such folders "Needs full Drive access". Selecting one offers **Allow saving anywhere**, which signs in again with `ScopeSet::Full` (§4.3). If `P0-V6` shows it can, this upgrade path is removed.
 - **Dedupe.** Before starting, query `appProperties has { key='mpvx_src' and value='<extractor_key>:<id>' } and trashed=false`. If there's a match, the dialog shows "Already in *folder* (saved *date*)" with **Open**, **Save another copy** and **Cancel**.
 
-**Subtitles.** Each staged `.srt` is uploaded into the same folder as `<video base name>.<lang>.srt`, using a simple multipart upload because the files are small. mpvx's sidecar discovery (§5.8) then picks them up during Drive playback.
+**Subtitles.** yt-dlp embeds them as subtitle tracks (`--embed-subs`, converted to SRT; MP4 gets `mov_text`), so the saved video carries them and no separate `.srt` files land in the folder. Without `--write-subs`, yt-dlp deletes the subtitle files after embedding. Sidecar discovery (§5.8) still handles `.srt` files that users put next to videos themselves.
 
 ### 7.9 Playlists
 
@@ -780,7 +782,7 @@ struct TransferRecord {                       // persisted (wire DTO in transfer
   - Records in `Resolving`, `Downloading` or `Uploading` become `Paused` (`interrupted`).
   - If `resume_transfers_on_start` is set, they're re-queued once the account is `Connected`.
 - **Retries.** Transient failures are retried 5 times with backoff (10 s → 10 min). After that the transfer is `Failed` with a **Retry** button.
-- **History.** `Done` and `Cancelled` records are kept for 7 days, then pruned.
+- **History.** `Done` records are session-only: the popover lists them until mpvx quits, but they're never written to `transfers.json` (and are dropped if an older file has them). `Cancelled` records are kept for 7 days, then pruned. `Failed` records stay until removed or retried.
 - **Two instances.** `flock(LOCK_EX|LOCK_NB)` on `transfers.json.lock`. A second mpvx instance shows transfers read-only, with the note "Transfers are managed by another mpvx window."
 
 ### 7.11 Drive Links → `files.copy`
@@ -823,7 +825,7 @@ struct CloudConfig {
     [[=cfg::label("Container"), =cfg::help("Used when video and audio are merged.")]]
     SaveContainer save_container = SaveContainer::Mkv;          // Mkv | Mp4
 
-    [[=cfg::label("Save subtitles"), =cfg::help("Also save subtitles in your preferred languages.")]]
+    [[=cfg::label("Save subtitles"), =cfg::help("Embed subtitles in your preferred languages in the saved video.")]]
     bool save_subtitles = true;
 
     [[=cfg::label("Simultaneous transfers"), =cfg::range{1, 3, 1}]]
@@ -1066,7 +1068,7 @@ Acceptance: 24 h with 0 crashes and 0 hangs under ASan + UBSan, and ≥ 90% line
   - T0 frame times are unchanged (`SLINT_DEBUG_PERFORMANCE`)
 
 ### Phase 4: Save to Drive
-- yt-dlp spawning and parsing, `plan_transfer`, direct and staged executors, resumable uploads, metadata and dedupe, subtitle upload, playlists, `files.copy`, `TransferQueue` persistence, the transfers popover, notifications.
+- yt-dlp spawning and parsing, `plan_transfer`, direct and staged executors, resumable uploads, metadata and dedupe, embedded subtitles, playlists, `files.copy`, `TransferQueue` persistence, the transfers popover, notifications.
 - **Exit:** §12.5 items 4–5 pass, including resuming after kill -9 in each state.
 
 ### Phase 5: Verification

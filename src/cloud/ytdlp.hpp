@@ -57,7 +57,7 @@ struct YtdlpConfig {
 [[nodiscard]] std::vector<std::string> download_argv(const YtdlpConfig& c, std::string_view url,
                                                      const std::vector<std::string>& format_ids, bool mp4,
                                                      const std::string& staging, bool subtitles,
-                                                     const std::vector<std::string>& sub_langs);
+                                                     const std::vector<std::string>& sub_langs, bool have_ffmpeg);
 // "bv*+ba/b", rewritten to single-file formats when ffmpeg is missing (§7.3).
 [[nodiscard]] std::string effective_format(std::string_view configured, bool have_ffmpeg);
 
