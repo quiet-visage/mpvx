@@ -3,6 +3,8 @@ version: '3'
 vars:
   PRESET: '{{.PRESET | default "dev-debug"}}'
   BUILD_DIR: 'build/{{.PRESET}}'
+  # Bare -j means unlimited jobs with Make and OOMs the machine; keep it bounded.
+  JOBS: '{{.JOBS | default "2"}}'
 
 tasks:
   default:
@@ -21,27 +23,27 @@ tasks:
     desc: Build mpvx and test binaries
     deps: [configure]
     cmds:
-      - cmake --build --preset "{{.PRESET}}" -j
+      - cmake --build --preset "{{.PRESET}}" -j {{.JOBS}}
 
   build:release:
     desc: Configure and build the optimized release preset (dev-release)
     cmds:
       - cmake --preset dev-release
-      - cmake --build --preset dev-release -j
+      - cmake --build --preset dev-release -j {{.JOBS}}
 
   install:
     desc: Build and install the release build (default PREFIX=$HOME/.local)
     cmds:
       # Only the app is installed, so skip building the release test binary.
       - cmake --preset dev-release
-      - cmake --build --preset dev-release --target mpvx -j
+      - cmake --build --preset dev-release --target mpvx -j {{.JOBS}}
       - cmake --install build/dev-release --prefix {{if .PREFIX}}"{{.PREFIX}}"{{else}}"$HOME/.local"{{end}}
 
   build:sanitize:
     desc: Configure and build with Address and Undefined Behavior Sanitizers (dev-sanitize)
     cmds:
       - cmake --preset dev-sanitize
-      - cmake --build --preset dev-sanitize -j
+      - cmake --build --preset dev-sanitize -j {{.JOBS}}
 
   run:
     desc: Build and run mpvx (pass media file/URL after --, e.g. `task run -- video.mp4`)
