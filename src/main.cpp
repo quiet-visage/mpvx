@@ -287,6 +287,28 @@ public:
         return std::string(last_snapshot_->arena.view(last_snapshot_->breadcrumb_paths[index]));
     }
 
+    // The library's display title for a video on screen, so a load shows it straight away
+    // (a Drive file's URI only carries its id; mpv learns the name once the stream opens).
+    [[nodiscard]] std::optional<std::string> title_for_path(std::string_view path) const {
+        if (!last_snapshot_ || path.empty()) return std::nullopt;
+        const auto& snap = *last_snapshot_;
+        auto find_in = [&](const std::vector<mpvx::ScannedVideoItem>& items) -> std::optional<std::string> {
+            for (const auto& item : items) {
+                if (snap.arena.view(item.path) == path) {
+                    const auto t = snap.arena.view(item.title);
+                    if (!t.empty()) return std::string(t);
+                }
+            }
+            return std::nullopt;
+        };
+        if (auto t = find_in(snap.continue_watching)) return t;
+        if (auto t = find_in(snap.direct_videos)) return t;
+        for (const auto& sh : snap.shelves) {
+            if (auto t = find_in(sh.items)) return t;
+        }
+        return std::nullopt;
+    }
+
     // ---------------------------------------------------------------- keyboard focus (§11)
     void clear_focus() {
         focus_ = {};
@@ -740,8 +762,11 @@ public:
         library_->request_refresh();
         (*ui)->set_active_popover(ActivePopover::None);
 
-        const bool video_present = player_->video_display_size().valid() &&
-                                   player_->state() != mpvx::PlaybackState::Idle;
+        // A file still opening (Drive files take seconds) gets the tile too: it shows the
+        // loading spinner, then the video. on_tracks() closes it if the file has no video.
+        const bool video_present = (player_->video_display_size().valid() &&
+                                    player_->state() != mpvx::PlaybackState::Idle) ||
+                                   player_->is_opening();
         if (!video_present) {
             // Nothing to show in a tile (no file, audio-only, idle): plain crossfade.
             // Audio keeps playing; the top bar's Now Playing pill is the way back.
@@ -851,13 +876,23 @@ public:
         }
     }
 
+    // Track list changed. A tile opened while the file was loading (enter_picker) fades out if
+    // the file turns out to be audio-only, like the plain crossfade enter_picker uses for audio.
+    // An empty list is the previous file ending (END_FILE), not an answer about this one.
+    void on_tracks(const std::vector<mpvx::MediaTrack>& tracks) {
+        auto ui = lock();
+        if (!ui || (*ui)->get_mini_state() == MiniState::Hidden || (*ui)->get_mini_closing()) return;
+        if (tracks.empty() || std::ranges::any_of(tracks, [](const mpvx::MediaTrack& t) { return t.type == "video"; })) return;
+        close_on_idle();
+    }
+
 private:
     static constexpr int64_t kSettleSlackMs = 40;
 
     std::optional<slint::ComponentHandle<MainWindow>> lock() const { return ui_.lock(); }
 
     void flush_progress() {
-        if (!active_media_path_->empty()) {
+        if (!active_media_path_->empty() && player_->is_file_loaded()) {
             library_->record_playback_progress(*active_media_path_, player_->time_pos(), player_->duration(), true);
         }
     }
@@ -1325,7 +1360,7 @@ int main(int argc, char* argv[]) {
     // Set up player event observers -> Thread-safe UI updates
     mpvx::PlayerCallbacks callbacks;
     callbacks.on_state_changed = [ui_weak, library, player, renderer, mini, active_media_path](mpvx::PlaybackState state) {
-        if (state == mpvx::PlaybackState::Paused && !active_media_path->empty()) {
+        if (state == mpvx::PlaybackState::Paused && !active_media_path->empty() && player->is_file_loaded()) {
             library->record_playback_progress(*active_media_path, player->time_pos(), player->duration(), true);
         }
         if (state == mpvx::PlaybackState::Idle) {
@@ -1357,7 +1392,7 @@ int main(int argc, char* argv[]) {
 
     callbacks.on_time_pos = [ui_weak, player, library, active_media_path](double pos) {
         double dur = player->duration();
-        if (!active_media_path->empty() && dur > 0.0) {
+        if (!active_media_path->empty() && dur > 0.0 && player->is_file_loaded()) {
             library->record_playback_progress(*active_media_path, pos, dur, false);
         }
         float progress = dur > 0.0 ? static_cast<float>(std::clamp(pos / dur, 0.0, 1.0)) : 0.0f;
@@ -1429,7 +1464,7 @@ int main(int argc, char* argv[]) {
     auto load_drive_sidecars = []() {};
 #endif
     // A failed open (mpv END_FILE with an error): the Drive layer knows the precise reason (§5.6).
-    callbacks.on_error = [settings_weak, active_media_path
+    callbacks.on_error = [settings_weak, active_media_path, ui_weak, player, mini
 #if MPVX_HAS_CLOUD
                           , cloud
 #endif
@@ -1449,6 +1484,12 @@ int main(int argc, char* argv[]) {
             }
 #endif
             if (auto s = settings_weak.lock()) s->show_notice(msg);
+            // Nothing left to watch: back to the library instead of a blank player (the toast
+            // says why). A file started since then is opening, so it stays put.
+            if (auto ui = ui_weak.lock(); ui && (*ui)->get_view_mode() == AppViewMode::Player &&
+                                          !player->is_file_loaded() && !player->is_opening()) {
+                mini->enter_picker();
+            }
         });
     };
 
@@ -1471,11 +1512,12 @@ int main(int argc, char* argv[]) {
         });
     };
 
-    callbacks.on_tracks_changed = [ui_weak](const std::vector<mpvx::MediaTrack>& tracks) {
-        slint::invoke_from_event_loop([ui_weak, tracks]() {
+    callbacks.on_tracks_changed = [ui_weak, mini](const std::vector<mpvx::MediaTrack>& tracks) {
+        slint::invoke_from_event_loop([ui_weak, mini, tracks]() {
             auto ui_opt = ui_weak.lock();
             if (!ui_opt) return;
             auto ui = *ui_opt;
+            mini->on_tracks(tracks);
 
             std::vector<TrackItem> sub_items;
             std::vector<TrackItem> audio_items;
@@ -1677,16 +1719,45 @@ int main(int argc, char* argv[]) {
         (void)player->set_aspect_override(std::string_view(aspect));
     });
 
-    // Plays a gdrive:// file (Continue Watching, transfers popover, Drive links).
-    *play_uri = [player, library, ui_weak, mini, active_media_path](const std::string& target) {
-        mini->leave_for_load();
-        if (!active_media_path->empty()) {
+    // Every "play this" entry point goes through here (GUI thread). Opening can take seconds
+    // (Drive, URLs), so the HUD is reset first: nothing of the previous file (title, time,
+    // progress) is shown or saved while the new one opens. `resume` continues an in-progress
+    // history entry when the Resume setting allows it.
+    auto start_playback = [player, library, ui_weak, mini, active_media_path, config_store,
+                           picker_ui](const std::string& target, bool resume) {
+        if (target.empty()) return;
+        mini->leave_for_load(); // from the tile, the morph starts at the tile (§3.3)
+        if (!active_media_path->empty() && player->is_file_loaded()) {
             library->record_playback_progress(*active_media_path, player->time_pos(), player->duration(), true);
         }
         *active_media_path = target;
+
         player->clear_pending_resume();
+        if (resume && config_store->config().playback.resume) {
+            if (auto entry = library->get_watch_entry(target); entry.has_value() && entry->is_in_progress()) {
+                player->set_pending_resume(entry->position_sec);
+            }
+        }
+
+        // Shown until mpv reports media-title: the library's title when the video is on screen,
+        // else the file name. A Drive URI only holds an id, so it waits for the real name.
+        std::string title;
+        if (auto t = picker_ui->title_for_path(target)) {
+            title = std::move(*t);
+        } else if (target.starts_with("gdrive://")) {
+            title.clear();
+        } else if (target.find("://") != std::string::npos) {
+            title = target;
+        } else {
+            title = mpvx::normalize_video_title(std::filesystem::path(target).filename().string());
+        }
+
+        std::println("[mpvx] Loading media: {}", target);
         if (auto ui_opt = ui_weak.lock()) {
             auto ui = *ui_opt;
+            ui->set_media_title(slint::SharedString(title));
+            ui->set_progress(0.0f);
+            ui->set_time_text(slint::SharedString(mpvx::format_time_readout(0.0, 0.0)));
             ui->set_view_mode(AppViewMode::Player);
             ui->set_hud_visible(true);
             ui->set_pointer_idle_ms(0);
@@ -1695,8 +1766,10 @@ int main(int argc, char* argv[]) {
         (void)player->play();
     };
 
-    main_window->on_open_url_submitted([player, library, ui_weak, mini, active_media_path, cloud_controller,
-                                        settings_weak](slint::SharedString url) {
+    // Plays a gdrive:// file (transfers popover, Drive links).
+    *play_uri = [start_playback](const std::string& target) { start_playback(target, true); };
+
+    main_window->on_open_url_submitted([start_playback, cloud_controller, settings_weak](slint::SharedString url) {
         std::string target(url);
         while (!target.empty() && (target.back() == ' ' || target.back() == '\n')) target.pop_back();
         while (!target.empty() && target.front() == ' ') target.erase(0, 1);
@@ -1707,49 +1780,19 @@ int main(int argc, char* argv[]) {
             })) {
             return;
         }
-        mini->leave_for_load();
-        if (!active_media_path->empty()) {
-            library->record_playback_progress(*active_media_path, player->time_pos(), player->duration(), true);
-        }
-        *active_media_path = target;
-        player->clear_pending_resume();
-        std::println("[mpvx] Loading media: {}", target);
-        if (auto ui_opt = ui_weak.lock()) {
-            auto ui = *ui_opt;
-            ui->set_media_title(slint::SharedString(target));
-            ui->set_view_mode(AppViewMode::Player);
-            ui->set_hud_visible(true);
-            ui->set_pointer_idle_ms(0);
-        }
-        (void)player->load_file(target);
-        (void)player->play();
+        start_playback(target, true);
     });
 
-    main_window->on_open_file_clicked([player, library, ui_weak, mini, active_media_path]() {
+    main_window->on_open_file_clicked([start_playback, library, ui_weak]() {
         mpvx::DialogRequest request{
             .title = "Open Media File", .directory = false, .start_dir = {}, .filters = mpvx::video_file_filters()};
-        library->open_media_file_dialog(std::move(request), [player, library, ui_weak, mini, active_media_path](mpvx::DialogResult result) {
+        library->open_media_file_dialog(std::move(request), [start_playback, ui_weak](mpvx::DialogResult result) {
             if (result.status == mpvx::DialogStatus::Cancelled) {
                 return;
             }
             if (result.status == mpvx::DialogStatus::Selected) {
-                std::string path = std::move(result.path);
-                slint::invoke_from_event_loop([player, library, ui_weak, mini, active_media_path, path = std::move(path)]() {
-                    mini->leave_for_load();
-                    if (!active_media_path->empty()) {
-                        library->record_playback_progress(*active_media_path, player->time_pos(), player->duration(), true);
-                    }
-                    *active_media_path = path;
-                    player->clear_pending_resume();
-                    if (auto ui_opt = ui_weak.lock()) {
-                        auto ui = *ui_opt;
-                        ui->set_media_title(slint::SharedString(path));
-                        ui->set_view_mode(AppViewMode::Player);
-                        ui->set_hud_visible(true);
-                        ui->set_pointer_idle_ms(0);
-                    }
-                    (void)player->load_file(path);
-                    (void)player->play();
+                slint::invoke_from_event_loop([start_playback, path = std::move(result.path)]() {
+                    start_playback(path, true);
                 });
             } else {
                 slint::invoke_from_event_loop([ui_weak]() {
@@ -1785,36 +1828,8 @@ int main(int argc, char* argv[]) {
         library->navigate_up();
     });
 
-    main_window->on_picker_video_clicked([player, library, ui_weak, mini, active_media_path, config_store](slint::SharedString path, bool resume) {
-        resume = resume && config_store->config().playback.resume;
-        std::string target(path);
-        if (target.empty()) return;
-        mini->leave_for_load(); // from the tile, the morph starts at the tile (§3.3)
-        if (!active_media_path->empty() && *active_media_path != target) {
-            library->record_playback_progress(*active_media_path, player->time_pos(), player->duration(), true);
-        }
-        *active_media_path = target;
-
-        if (resume) {
-            if (auto entry = library->get_watch_entry(target); entry.has_value() && entry->is_in_progress()) {
-                player->set_pending_resume(entry->position_sec);
-            } else {
-                player->clear_pending_resume();
-            }
-        } else {
-            player->clear_pending_resume();
-        }
-
-        if (auto ui_opt = ui_weak.lock()) {
-            auto ui = *ui_opt;
-            ui->set_media_title(slint::SharedString(mpvx::normalize_video_title(
-                std::filesystem::path(target).filename().string())));
-            ui->set_view_mode(AppViewMode::Player);
-            ui->set_hud_visible(true);
-            ui->set_pointer_idle_ms(0);
-        }
-        (void)player->load_file(target);
-        (void)player->play();
+    main_window->on_picker_video_clicked([start_playback](slint::SharedString path, bool resume) {
+        start_playback(std::string(path), resume);
     });
 
     main_window->on_picker_mark_watched([library](slint::SharedString path, bool watched) {
@@ -1924,11 +1939,15 @@ int main(int argc, char* argv[]) {
     // Check CLI argument
     if (argc > 1) {
         std::string arg = argv[1];
-        std::println("[mpvx] Loading media from argument: {}", arg);
-        *active_media_path = arg;
-        main_window->set_view_mode(AppViewMode::Player);
-        main_window->set_media_title(slint::SharedString(arg));
-        (void)player->load_file(arg);
+        // History is keyed by absolute path (what the library scans), so `mpvx ./ep1.mkv`
+        // resumes and records progress like a picker click does.
+        if (arg.find("://") == std::string::npos) {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(arg, ec)) {
+                if (auto abs = std::filesystem::absolute(arg, ec); !ec) arg = abs.lexically_normal().string();
+            }
+        }
+        start_playback(arg, true);
     } else {
         main_window->set_view_mode(AppViewMode::Picker);
     }
@@ -1981,7 +2000,7 @@ int main(int argc, char* argv[]) {
     main_window->run();
 
     std::println("[mpvx] Window closed, shutting down...");
-    if (!active_media_path->empty()) {
+    if (!active_media_path->empty() && player->is_file_loaded()) {
         library->record_playback_progress(*active_media_path, player->time_pos(), player->duration(), true);
     }
     // A pending debounce and the remembered state go out before T3's own shutdown flush.
