@@ -40,7 +40,7 @@ import { GlassSurface, GlassLevel } from "components/glass-surface.slint";
 import { CloudUi, CloudAccountRow, CloudClientRow, BrowserFolderRow, BrowserPlaceRow, TransferRow, PlaylistEntryRow, LibraryFolderRow } from "cloud.slint";
 import { DriveBrowser } from "components/drive-browser.slint";
 import { SaveDialog } from "components/save-dialog.slint";
-import { TransfersPill, TransfersPopover } from "components/transfers-popover.slint";
+import { TransfersPopover } from "components/transfers-popover.slint";
 import { SecondaryButton } from "components/settings/buttons.slint";
 
 export {
@@ -1111,11 +1111,6 @@ export component MainWindow inherits Window {
             }
         }
 
-        if CloudUi.transfers.length > 0 && !root.settings-open : TransfersPill {
-            x: parent.width - self.width - 196px;
-            y: 18px;
-            opacity: top-bar.opacity;
-        }
         if CloudUi.transfers-open : Rectangle {
             // Click-away layer
             TouchArea {

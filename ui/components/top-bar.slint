@@ -2,6 +2,8 @@ import { Theme, ActivePopover, AppViewMode, PickerSortMode, KeyInput, ShortcutHi
 import { IconButton } from "icon-button.slint";
 import { GlassSurface, GlassLevel } from "glass-surface.slint";
 import { KeyCap } from "settings/keycap.slint";
+import { CloudUi } from "../cloud.slint";
+import { TransfersPill } from "transfers-popover.slint";
 
 // Capsule button inside the rail (Now Playing, sort): elevation on hover/press, no accent (§8.1).
 component RailPill inherits Rectangle {
@@ -295,6 +297,11 @@ export component TopBar inherits Rectangle {
         right-cluster := HorizontalLayout {
             spacing: root.rail-mode ? 4px : 6px;
             alignment: end;
+
+            // Transfers (google-drive-spec §7.12): part of the row so it never covers its neighbours.
+            if CloudUi.transfers.length > 0 && !root.settings-open : TransfersPill {
+                y: (parent.height - self.height) / 2;
+            }
 
             if root.view-mode == AppViewMode.Picker && !root.settings-open : RailPill {
                 y: (parent.height - self.height) / 2;
