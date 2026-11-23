@@ -33,6 +33,7 @@ export component VideoCard inherits Rectangle {
         + ". File: " + root.entry.raw-name;
     accessible-action-default => { root.clicked(root.entry.path, root.resumable); }
 
+    property <int> thumb-request: root.entry.thumb-request;
     init => {
         if (!root.entry.has-thumbnail && root.entry.path != "") {
             root.request-thumbnail(root.entry.id, root.entry.path);
@@ -42,6 +43,13 @@ export component VideoCard inherits Rectangle {
     // The thumbnail (and its ambient color) may arrive while hovered (§14 E10).
     changed entry => {
         if (root.hovered) { root.hover-changed(root.entry, true); }
+    }
+    // Cards are reused across rescans (rows update in place), so init doesn't run again:
+    // a missing thumbnail is asked for again whenever its row changes to a new scan.
+    changed thumb-request => {
+        if (!root.entry.has-thumbnail && root.entry.path != "") {
+            root.request-thumbnail(root.entry.id, root.entry.path);
+        }
     }
     changed focused => {
         if (root.focused) {

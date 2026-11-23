@@ -93,6 +93,9 @@ export struct VideoEntry {
     has-ambient: bool,
     bleed: image,           // 32×18 spatial ambient bleed (glass spec §6)
     has-bleed: bool,
+    // Scan generation, set only while the thumbnail is missing: each rescan resets the thumbnail
+    // queue, and a new value makes a reused card (no init) ask again.
+    thumb-request: int,
 }
 
 export struct FolderNode {

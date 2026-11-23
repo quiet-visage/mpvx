@@ -23,6 +23,7 @@
 #include <memory>
 #include <optional>
 #include <print>
+#include <ranges>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -61,7 +62,13 @@ public:
         if (!snap) return;
         const bool nav_changed = !last_snapshot_ || last_snapshot_->nav_kind != snap->nav_kind ||
             snap->arena.view(snap->current_folder_path) != last_snapshot_->arena.view(last_snapshot_->current_folder_path);
+        // A rescan of the view on screen (back from the player, a Drive sync, a search
+        // keystroke) publishes Stage 1, which has no shelves or Continue Watching yet, then
+        // Stage 2. Applying Stage 1 would flash those sections empty and rebuild every card
+        // twice, so the complete view stays until Stage 2 replaces it.
+        if (!nav_changed && !snap->shelves_complete && last_snapshot_->shelves_complete) return;
         last_snapshot_ = snap;
+        ++scan_gen_;
         key_to_cells_.clear();
         if (nav_changed) {
             focus_ = {};
@@ -131,10 +138,10 @@ public:
             }
         }
         if (hero) {
-            hero_model_->set_vector({to_video_entry(*hero, snap->arena)});
+            sync_rows(*hero_model_, {to_video_entry(*hero, snap->arena)});
             key_to_cells_[hero->cache_key].push_back(ModelCellRef{hero_model_, 0});
         } else {
-            hero_model_->set_vector({});
+            sync_rows(*hero_model_, {});
         }
 
         // Continue Watching (minus the hero)
@@ -145,17 +152,25 @@ public:
             key_to_cells_[item.cache_key].push_back(ModelCellRef{continue_model_, cw_items.size()});
             cw_items.push_back(to_video_entry(item, snap->arena));
         }
-        continue_model_->set_vector(std::move(cw_items));
+        sync_rows(*continue_model_, std::move(cw_items));
 
         // Direct Video Rows (chunked by grid_columns_)
         rebuild_direct_rows(*snap);
 
-        // Subcategory Shelves (each backed by a persistent inner VectorModel<VideoEntry>)
+        // Subcategory Shelves (each backed by a persistent inner VectorModel<VideoEntry>). The same
+        // shelves as last time keep their models, so shelf scroll positions and cards survive.
+        const bool same_shelves = shelves_model_->row_count() == snap->shelves.size() &&
+                                  shelf_models_.size() == snap->shelves.size() &&
+            std::ranges::all_of(std::views::iota(size_t{0}, snap->shelves.size()), [&](size_t k) {
+                const auto row = shelves_model_->row_data(k);
+                return row && std::string_view(row->folder_path) == snap->arena.view(snap->shelves[k].folder_path);
+            });
+        if (!same_shelves) shelf_models_.clear();
         std::vector<ShelfSection> shelf_sections;
         shelf_sections.reserve(snap->shelves.size());
-        shelf_models_.clear();
-        for (const auto& sh : snap->shelves) {
-            auto inner_model = std::make_shared<slint::VectorModel<VideoEntry>>();
+        for (size_t k = 0; k < snap->shelves.size(); ++k) {
+            const auto& sh = snap->shelves[k];
+            auto inner_model = same_shelves ? shelf_models_[k] : std::make_shared<slint::VectorModel<VideoEntry>>();
             std::vector<VideoEntry> items;
             items.reserve(sh.items.size());
             for (size_t i = 0; i < sh.items.size(); ++i) {
@@ -163,8 +178,8 @@ public:
                 items.push_back(to_video_entry(item, snap->arena));
                 key_to_cells_[item.cache_key].push_back(ModelCellRef{inner_model, i});
             }
-            inner_model->set_vector(std::move(items));
-            shelf_models_.push_back(inner_model);
+            sync_rows(*inner_model, std::move(items));
+            if (!same_shelves) shelf_models_.push_back(inner_model);
             shelf_sections.push_back(ShelfSection{
                 slint::SharedString(snap->arena.view(sh.folder_path)),
                 slint::SharedString(snap->arena.view(sh.title)),
@@ -172,7 +187,7 @@ public:
                 inner_model,
             });
         }
-        shelves_model_->set_vector(std::move(shelf_sections));
+        sync_rows(*shelves_model_, std::move(shelf_sections));
 
         refresh_now_playing();
         rebuild_sections();
@@ -350,6 +365,20 @@ private:
         int index = -1;  // fallback when the id disappears (§14 E8)
     };
 
+    // Replaces a model's rows, touching only rows that changed when the row count is the same.
+    // set_vector() resets the model, which makes Slint destroy and recreate every delegate
+    // (lost hover/scroll state, a visible rebuild); set_row_data() just updates one.
+    template <typename T>
+    static void sync_rows(slint::VectorModel<T>& model, std::vector<T> rows) {
+        if (model.row_count() != rows.size()) {
+            model.set_vector(std::move(rows));
+            return;
+        }
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (auto cur = model.row_data(i); !cur || !(*cur == rows[i])) model.set_row_data(i, std::move(rows[i]));
+        }
+    }
+
     static void set_ambient(VideoEntry& ve, uint32_t packed) {
         if (mpvx::ambient_state(packed) == mpvx::kAmbientValid) {
             ve.ambient = slint::Color::from_rgb_uint8(packed & 0xFF, (packed >> 8) & 0xFF, (packed >> 16) & 0xFF);
@@ -390,6 +419,7 @@ private:
             ve.has_thumbnail = true;
         } else {
             ve.has_thumbnail = false;
+            ve.thumb_request = static_cast<int>(scan_gen_);
         }
         return ve;
     }
@@ -400,12 +430,15 @@ private:
         const size_t total = snap.direct_videos.size();
         const size_t num_rows = (total + cols - 1) / cols;
         rows.reserve(num_rows);
+        // Same row count: refill the existing row models in place (no card rebuild).
+        const bool reuse = row_model_list_.size() == num_rows && direct_rows_model_->row_count() == num_rows;
+        if (!reuse) row_model_list_.clear();
         row_models_.clear();
         grid_cells_.clear();
         grid_cells_.reserve(total);
 
         for (size_t r = 0; r < num_rows; ++r) {
-            auto row_model = std::make_shared<slint::VectorModel<VideoEntry>>();
+            auto row_model = reuse ? row_model_list_[r] : std::make_shared<slint::VectorModel<VideoEntry>>();
             std::vector<VideoEntry> row_items;
             const size_t start = r * cols;
             const size_t end = std::min(total, start + cols);
@@ -416,11 +449,12 @@ private:
                 key_to_cells_[item.cache_key].push_back(ModelCellRef{row_model, i - start});
                 grid_cells_.push_back(ModelCellRef{row_model, i - start});
             }
-            row_model->set_vector(std::move(row_items));
+            sync_rows(*row_model, std::move(row_items));
             row_models_.insert(row_model.get());
+            if (!reuse) row_model_list_.push_back(row_model);
             rows.push_back(VideoGridRow{static_cast<int>(r), row_model});
         }
-        direct_rows_model_->set_vector(std::move(rows));
+        sync_rows(*direct_rows_model_, std::move(rows));
     }
 
     // Up Next (§9.1): pinned per Home visit; otherwise the most recently watched in-progress
@@ -632,6 +666,8 @@ private:
     std::shared_ptr<slint::VectorModel<VideoEntry>> hero_model_;
     std::vector<std::shared_ptr<slint::VectorModel<VideoEntry>>> shelf_models_;
     std::unordered_set<const void*> row_models_;
+    std::vector<std::shared_ptr<slint::VectorModel<VideoEntry>>> row_model_list_;  // by row index
+    uint32_t scan_gen_ = 0;  // VideoEntry::thumb_request for rows still missing a thumbnail
     std::vector<ModelCellRef> grid_cells_;
 
     int grid_columns_{4};
