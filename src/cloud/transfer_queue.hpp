@@ -66,7 +66,8 @@ public:
         std::function<bool()> have_ffmpeg;
         std::function<void()> on_changed;
         std::function<void(const TransferView&)> on_finished;
-        std::function<void(const std::string& account)> on_uploaded;  // delta sync (§6.4)
+        // A finished save: index the new file right away (§6.4); the change feed lags uploads.
+        std::function<void(const std::string& account, const std::string& file_id)> on_uploaded;
         double backoff_scale{1.0};
         std::size_t chunk_size{8u << 20};  // multiple of 256 KiB (§7.7)
         bool start_workers{true};

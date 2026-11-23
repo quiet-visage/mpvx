@@ -42,6 +42,7 @@ struct QueueHarness {
     std::shared_ptr<DriveApi> api;
     std::unique_ptr<TransferQueue> q;
     std::vector<TransferView> finished;
+    std::vector<std::pair<std::string, std::string>> uploaded;  // (account, file id)
     std::mutex mu;
     explicit QueueHarness(test::FakeGoogle& fg, std::filesystem::path d, bool workers = true, std::size_t chunk = 256 * 1024)
         : g(fg), dir(std::move(d)), api(api_for(fg)) {
@@ -68,6 +69,10 @@ struct QueueHarness {
         deps.on_finished = [this](const TransferView& v) {
             std::lock_guard lock(mu);
             finished.push_back(v);
+        };
+        deps.on_uploaded = [this](const std::string& acct, const std::string& file_id) {
+            std::lock_guard lock(mu);
+            uploaded.emplace_back(acct, file_id);
         };
         deps.backoff_scale = 0.0;
         deps.chunk_size = chunk;

@@ -197,7 +197,12 @@ public:
             }
             if (cb) cb(v);
         };
-        d.on_uploaded = [this](const std::string& acct) { schedule_sync(acct); };
+        d.on_uploaded = [this](const std::string& acct, const std::string& file_id) {
+            io_.post([self = shared_from_this(), acct, file_id] {
+                self->index_uploaded(acct, file_id);
+                self->sync_account(acct);
+            });
+        };
         d.backoff_scale = opt_.backoff_scale;
         transfers_ = std::make_unique<TransferQueue>(std::move(d));
     }
@@ -689,6 +694,19 @@ private:
         set_state(acct, AccountState::Connected);
     }
 
+    // Drive's change feed can lag an upload by seconds to minutes, so a sync right after a save
+    // often misses the new file: fetch it directly and put it in the index (§6.4).
+    void index_uploaded(const std::string& acct, const std::string& file_id) {
+        auto c = ctx_for(acct, false);
+        if (!c || !c->api() || !is_drive_id(file_id)) return;
+        auto f = c->api()->get_file(file_id, kCandidateFields);
+        if (!f || f->trashed.value_or(false)) return;
+        auto n = node_from_wire(*f);
+        if (!n) return;
+        c->index->upsert(std::move(*n));
+        notify_library();
+    }
+
     void schedule_sync(const std::string& acct) {
         io_.post([self = shared_from_this(), acct] { self->sync_account(acct); });
     }
@@ -704,19 +722,21 @@ private:
         }
         if (corpora.empty()) return;
         std::lock_guard sync_lock(sync_mu_);  // one sync at a time
-        // Publish pages progressively, at most every 500 ms (§6.3).
+        // Publish pages progressively, at most every 500 ms (§6.3). The index only reports a
+        // page when it changed something, so a sync with nothing new (focus, after a save,
+        // the 1-minute refresh) never makes the library rescan and the picker rebuild.
         auto last = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+        bool unpublished = false;
         auto r = c->index->sync(*c->api(), corpora, &cancel_, [&] {
+            unpublished = true;
             if (std::chrono::steady_clock::now() - last > std::chrono::milliseconds(500)) {
                 last = std::chrono::steady_clock::now();
+                unpublished = false;
                 notify_library();
             }
         });
-        if (!r) {
-            note_error(acct, r.error());
-            return;
-        }
-        notify_library();
+        if (unpublished) notify_library();  // pages that arrived after the last publish
+        if (!r) note_error(acct, r.error());
     }
 
     Result<Account> run_sign_in(const std::string& client_slug, const std::optional<std::string>& reconnect, ScopeSet scopes);
@@ -1142,7 +1162,7 @@ std::shared_ptr<LibrarySource> ServiceImpl::make_source(std::string_view root_ur
     if (fresh) {
         io_.post([self = shared_from_this(), acct = u->account, kind = u->kind, id = u->id] {
             auto ctx = self->ctx_for(acct, false);
-            if (ctx && ctx->index->empty()) (void)ctx->index->load();
+            if (ctx && ctx->index->empty() && ctx->index->load()) self->notify_library();
             if (kind == CloudUriKind::Drive && ctx && ctx->api()) {
                 // Shared drive names for display (drives.list).
                 if (auto d = ctx->api()->drives({})) {

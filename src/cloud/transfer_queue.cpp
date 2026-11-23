@@ -366,6 +366,7 @@ void TransferQueue::run(const std::string& id, std::shared_ptr<std::atomic<bool>
     auto r = execute(*rec, *cancel);
     std::optional<TransferView> finished;
     std::string uploaded_account;
+    std::string uploaded_file;
     {
         std::lock_guard lock(mu_);
         auto it = std::ranges::find(records_, id, &wire::TransferRecord::id);
@@ -382,6 +383,7 @@ void TransferQueue::run(const std::string& id, std::shared_ptr<std::atomic<bool>
             it->error_code.clear();
             it->error_message.clear();
             uploaded_account = it->account;
+            uploaded_file = it->drive_file_id;
         } else if (r.error().code == ErrorCode::Cancelled) {
             it->state = current_state == "cancelled" ? "cancelled" : "paused";
             if (it->error_code.empty()) it->error_code = "interrupted";
@@ -422,7 +424,7 @@ void TransferQueue::run(const std::string& id, std::shared_ptr<std::atomic<bool>
     cv_.notify_all();
     if (d_.on_changed) d_.on_changed();
     if (finished && d_.on_finished) d_.on_finished(*finished);
-    if (!uploaded_account.empty() && d_.on_uploaded) d_.on_uploaded(uploaded_account);
+    if (!uploaded_account.empty() && d_.on_uploaded) d_.on_uploaded(uploaded_account, uploaded_file);
 }
 
 wire::UploadMeta TransferQueue::make_meta(const wire::TransferRecord& rec, std::string_view ext, std::string_view webpage_url) {

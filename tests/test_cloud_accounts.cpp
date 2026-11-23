@@ -6,7 +6,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
+#include <format>
 #include <future>
+#include <thread>
 
 using namespace mpvx;
 using namespace mpvx::cloud;
@@ -206,4 +209,43 @@ TEST_CASE("Sign-in edge cases: partial scopes, no scopes, Workspace block", "[cl
     REQUIRE(f.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
     REQUIRE(f.get().error().code == ErrorCode::Cancelled);
     REQUIRE_FALSE(svc3->signing_in());
+}
+
+TEST_CASE("A Drive sync with nothing new never rescans the library", "[cloud][accounts][service]") {
+    test::CloudTempDir tmp("quietsync");
+    test::FakeGoogle g;
+    g.set_user("01234567890123456789", "me@example.com");
+    g.set_root_id("ROOT");
+    g.add_file({.id = "V1", .name = "Show.S01E01.mkv", .mime = "application/octet-stream", .parents = {"ROOT"}, .content = "abc"});
+    auto svc = CloudService::create(options(g, tmp.path));
+    std::atomic<int> notified{0};
+    svc->set_on_library_changed([&] { ++notified; });
+    REQUIRE(await<std::string>([&](Callback<std::string> cb) {
+        svc->import_client(test::read_fixture("client_secret_installed.json"), cb);
+    }));
+    auto acct = await<Account>([&](Callback<Account> cb) { svc->sign_in("c1", std::nullopt, ScopeSet::ReadAndAppFiles, cb); });
+    REQUIRE(acct);
+
+    // Adding the root runs the first (full) scan, which publishes.
+    REQUIRE(svc->make_source(std::format("gdrive://{}/root", acct->id)));
+    REQUIRE(test::wait_until([&] { return g.count("GET", "/drive/v3/changes/startPageToken") >= 1 && notified > 0; }));
+    auto sync_once = [&] {
+        const int before = g.count("GET", "/drive/v3/changes");
+        svc->refresh(true);
+        REQUIRE(test::wait_until([&] { return g.count("GET", "/drive/v3/changes") > before; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));  // the notify would follow the reply
+    };
+    sync_once();  // settles the full scan's last page
+    const int settled = notified.load();
+
+    // Focus refreshes with no changes: no library notification (no rescan, no picker rebuild).
+    sync_once();
+    sync_once();
+    REQUIRE(notified == settled);
+
+    // A real change still publishes.
+    g.update_file({.id = "V2", .name = "Show.S01E02.mkv", .mime = "application/octet-stream", .parents = {"ROOT"}, .content = "abc"});
+    svc->refresh(true);
+    REQUIRE(test::wait_until([&] { return notified > settled; }));
+    svc->shutdown();
 }
