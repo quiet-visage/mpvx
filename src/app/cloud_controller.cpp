@@ -196,6 +196,26 @@ void CloudController::refresh_models() {
     }
     g.set_accounts(std::make_shared<slint::VectorModel<CloudAccountRow>>(std::move(rows)));
 
+    // Library card: each connected account's Drive library folder (its first gdrive:// root).
+    std::vector<LibraryFolderRow> folders;
+    const auto& roots = store_->config().library.roots;
+    for (const auto& a : accts) {
+        if (a.state == AccountState::Removing) continue;
+        LibraryFolderRow lf{};
+        lf.account = slint::SharedString(a.id);
+        lf.email = slint::SharedString(a.email);
+        const std::string prefix = std::format("gdrive://{}/", a.id);
+        for (const auto& r : roots) {
+            if (r.starts_with(prefix)) {
+                lf.name = slint::SharedString(cloud_->describe_root(r).first);
+                break;
+            }
+        }
+        folders.push_back(std::move(lf));
+    }
+    g.set_library_folders(std::make_shared<slint::VectorModel<LibraryFolderRow>>(std::move(folders)));
+    setup_default_library(accts);
+
     std::vector<CloudClientRow> clients;
     for (const auto& c : cloud_->clients()) {
         const int n = static_cast<int>(std::ranges::count_if(accts, [&](const Account& a) { return a.client == c.id; }));
@@ -413,6 +433,17 @@ void CloudController::wire(MainWindow& ui) {
         }
     }));
     g.on_refresh_now(with([](CloudController& c) { c.cloud_->refresh(true); }));
+    g.on_change_library_folder(with([](CloudController& c, slint::SharedString acct_s) {
+        const std::string acct(acct_s);
+        c.open_browser(
+            BrowserMode::AddRoot,
+            [w = c.weak_from_this(), acct](std::string uri, std::string, std::string, std::string chosen) {
+                auto self = w.lock();
+                if (!self || uri.empty()) return;
+                self->set_library_folder(chosen.empty() ? acct : chosen, uri);
+            },
+            acct);
+    }));
     g.on_change_default_target(with([](CloudController& c) {
         c.open_browser(BrowserMode::SaveTarget, [w = c.weak_from_this()](std::string, std::string folder_id, std::string name, std::string acct) {
             if (auto self = w.lock(); self && !acct.empty()) self->cloud_->set_default_target(SaveTarget{acct, folder_id, name});
@@ -568,8 +599,68 @@ void CloudController::wire(MainWindow& ui) {
 
 // --- Browser ------------------------------------------------------------------------------------
 
+void CloudController::setup_default_library(const std::vector<Account>& accounts) {
+    for (const auto& a : accounts) {
+        // Creating the folder needs write access (drive.file): a read-only account has no default folder.
+        if (a.library_setup_done || a.state != AccountState::Connected || !a.can_write) continue;
+        if (auto it = library_setup_retry_after_.find(a.id);
+            it != library_setup_retry_after_.end() && std::chrono::steady_clock::now() < it->second) {
+            continue;  // failed recently: refreshes come often, don't hammer Drive
+        }
+        if (!library_setup_pending_.insert(a.id).second) continue;  // already creating it
+        cloud_->ensure_mpvx_folder(a.id, [w = weak_from_this(), id = a.id](Result<std::string> r) {
+            auto self = w.lock();
+            if (!self) return;
+            self->post([id, r = std::move(r)](CloudController& c) {
+                c.library_setup_pending_.erase(id);
+                if (!r) {
+                    if (r.error().code == ErrorCode::Http && r.error().http_status == 403) {
+                        c.cloud_->mark_library_setup(id);  // not allowed to create it: never will be
+                    } else {
+                        c.library_setup_retry_after_[id] = std::chrono::steady_clock::now() + std::chrono::minutes(10);
+                    }
+                    return;
+                }
+                const auto acct = c.cloud_->account(id);
+                if (!acct || acct->state != AccountState::Connected) return;  // retried on the next refresh
+                c.library_setup_retry_after_.erase(id);
+                c.cloud_->mark_library_setup(id);
+                const std::string uri = format_cloud_uri({CloudUriKind::Folder, id, *r});
+                const std::string prefix = std::format("gdrive://{}/", id);
+                const auto& roots = c.store_->config().library.roots;
+                // An account that already has Drive folders in the library keeps them as they are.
+                if (std::ranges::none_of(roots, [&](const std::string& x) { return x.starts_with(prefix); })) {
+                    c.set_library_folder(id, uri);
+                }
+            });
+        });
+    }
+}
+
+void CloudController::set_library_folder(const std::string& account, const std::string& uri) {
+    const auto fid = find_config_field("library", "roots");
+    if (!fid) return;
+    auto roots = store_->config().library.roots;
+    if (roots.empty() && deps_.default_library_root) {
+        // The empty list means "XDG Videos"; keep it once the list stops being empty.
+        if (const auto def = deps_.default_library_root(); !def.empty()) roots.push_back(def.string());
+    }
+    const std::string prefix = std::format("gdrive://{}/", account);
+    auto it = std::ranges::find_if(roots, [&](const std::string& r) { return r.starts_with(prefix); });
+    if (std::ranges::find(roots, uri) != roots.end()) {
+        if (it != roots.end() && *it != uri) roots.erase(it);  // the chosen folder is already listed
+    } else if (it != roots.end()) {
+        *it = uri;  // same place in the list
+    } else {
+        roots.push_back(uri);
+    }
+    (void)store_->set(*fid, roots);
+    refresh_models();
+}
+
 void CloudController::open_browser(BrowserMode mode,
-                                   std::function<void(std::string, std::string, std::string, std::string)> done) {
+                                   std::function<void(std::string, std::string, std::string, std::string)> done,
+                                   const std::string& preselect_account) {
     auto ui = ui_.lock();
     if (!ui) return;
     browser_ = Browser{};
@@ -577,14 +668,17 @@ void CloudController::open_browser(BrowserMode mode,
     browser_.done = std::move(done);
     for (const auto& a : cloud_->accounts()) {
         if (a.state != AccountState::Connected) continue;
-        if (mode == BrowserMode::AddRoot ? !a.can_read : !a.can_write) continue;
+        // drive.file alone still reaches the folders mpvx created.
+        if (mode == BrowserMode::AddRoot ? !(a.can_read || a.can_write) : !a.can_write) continue;
         browser_.accounts.push_back(a.id);
     }
-    // Start with the default target's account.
-    if (const auto def = cloud_->default_target()) {
-        for (std::size_t i = 0; i < browser_.accounts.size(); ++i) {
-            if (browser_.accounts[i] == def->account) browser_.account = static_cast<int>(i);
-        }
+    // Start with the requested account, else the default target's.
+    std::string start = preselect_account;
+    if (start.empty()) {
+        if (const auto def = cloud_->default_target()) start = def->account;
+    }
+    for (std::size_t i = 0; i < browser_.accounts.size(); ++i) {
+        if (browser_.accounts[i] == start) browser_.account = static_cast<int>(i);
     }
     auto& g = (*ui)->global<CloudUi>();
     g.set_browser_save_mode(mode == BrowserMode::SaveTarget);

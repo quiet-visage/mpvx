@@ -451,6 +451,46 @@ export component CloudPage inherits VerticalLayout {
             }
         }
 
+        // Default Drive library folder per account (the mpvx folder unless changed).
+        if CloudUi.library-folders.length > 0 : VerticalLayout {
+            spacing: 8px;
+            SectionTitle { text: "LIBRARY"; }
+            Card {
+                for lf in CloudUi.library-folders : HorizontalLayout {
+                    spacing: 10px;
+                    height: 36px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text {
+                            text: lf.name != "" ? lf.name : "No Drive folder in your library";
+                            font-size: 13px;
+                            font-weight: 500;
+                            color: lf.name != "" ? Theme.text-primary : Theme.text-muted;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: lf.email;
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                        }
+                    }
+                    SecondaryButton {
+                        y: (parent.height - self.height) / 2;
+                        text: "Change…";
+                        clicked => { CloudUi.change-library-folder(lf.account); }
+                    }
+                }
+                Text {
+                    text: "Videos in this Drive folder appear in your library. Add more folders in Settings › Library.";
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
         SectionTitle { text: "OAUTH CLIENTS"; }
         Card {
             for c in CloudUi.clients : ClientRowView { client: c; }

@@ -369,6 +369,22 @@ public:
         notify_changed();
     }
 
+    void ensure_mpvx_folder(std::string acct, Callback<std::string> done) override {
+        io_.post([self = shared_from_this(), acct = std::move(acct), done = std::move(done)] {
+            auto r = self->ensure_mpvx_folder(acct);
+            if (r) self->notify_changed();
+            finish(done, std::move(r));
+        });
+    }
+
+    void mark_library_setup(std::string acct) override {
+        {
+            std::lock_guard lock(mu_);
+            if (auto* a = reg_.account(acct)) a->library_setup_done = true;
+        }
+        persist_registry();
+    }
+
     void refresh(bool force) override {
         const auto now = std::chrono::steady_clock::now();
         {
@@ -714,7 +730,7 @@ private:
     void sync_account(const std::string& acct) {
         auto c = ctx_for(acct, false);
         const auto a = account(acct);
-        if (!c || !c->api() || !a || a->state != AccountState::Connected || !a->can_read) return;
+        if (!c || !c->api() || !a || a->state != AccountState::Connected || !(a->can_read || a->can_write)) return;
         std::set<Corpus> corpora;
         {
             std::lock_guard lock(mu_);
@@ -1192,7 +1208,7 @@ std::pair<std::string, std::string> ServiceImpl::describe_root(std::string_view 
             break;
         }
         case CloudUriKind::Folder: {
-            name = "Google Drive folder";
+            name = a && a->mpvx_folder_id == u->id ? std::string("mpvx") : std::string("Google Drive folder");
             auto* self = const_cast<ServiceImpl*>(this);
             if (auto c = self->ctx_for(u->account, false)) {
                 if (auto n = c->index->node(u->id)) name = n->name;

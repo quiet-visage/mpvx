@@ -1148,6 +1148,7 @@ int main(int argc, char* argv[]) {
             },
         .roots_needing_sign_in = [library]() { return library->roots_needing_sign_in(); },
         .library_changed = [library]() { library->request_refresh(); },
+        .default_library_root = []() { return mpvx::resolve_xdg_videos_dir(); },
     };
     auto play_uri = std::make_shared<std::function<void(const std::string&)>>();
     cloud_deps.play = [play_uri](const std::string& uri) {
@@ -1184,7 +1185,7 @@ int main(int argc, char* argv[]) {
                 if (!cloud_enabled->load()) return false;
                 const auto accts = cloud->accounts();
                 return std::ranges::any_of(accts, [](const mpvx::cloud::Account& a) {
-                    return a.state == mpvx::cloud::AccountState::Connected && a.can_read;
+                    return a.state == mpvx::cloud::AccountState::Connected && (a.can_read || a.can_write);
                 });
             },
         .describe_drive_root = [cloud_controller](std::string_view uri) { return cloud_controller->describe_root(uri); },

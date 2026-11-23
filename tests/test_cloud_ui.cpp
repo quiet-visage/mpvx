@@ -56,6 +56,7 @@ struct UiHarness {
         app::CloudControllerDeps deps;
         deps.open_url = [this](const std::string& u) { opened.push_back(u); };
         deps.pick_json_file = [this](std::function<void(DialogResult)> done) { done({DialogStatus::Selected, json_path}); };
+        deps.default_library_root = [] { return std::filesystem::path("/home/test/Videos"); };
         ctrl = app::CloudController::install(ui, cloud, store, deps);
         app::SettingsRuntime rt;
         rt.default_library_root = [] { return std::filesystem::path("/home/test/Videos"); };
@@ -98,7 +99,10 @@ struct UiHarness {
             auto a = g_ui().get_accounts();
             return a->row_count() == 1 && a->row_data(0)->state_kind == 0;
         }));
-        return std::string(g_ui().get_accounts()->row_data(0)->id);
+        const std::string id(g_ui().get_accounts()->row_data(0)->id);
+        // First connection: the account's mpvx folder becomes its Drive library folder.
+        REQUIRE(pump_until([&] { return cloud->account(id)->library_setup_done; }));
+        return id;
     }
 };
 
@@ -198,7 +202,7 @@ TEST_CASE("Drive folder browser: navigation, crumbs, confirm", "[ui][cloud][brow
     auto& g = h.g_ui();
     REQUIRE(g.get_browser_open());
     REQUIRE_FALSE(g.get_browser_save_mode());
-    REQUIRE(h.pump_until([&] { return g.get_browser_folders()->row_count() == 2; }));
+    REQUIRE(h.pump_until([&] { return g.get_browser_folders()->row_count() == 3; }));  // + mpvx
     REQUIRE(g.get_browser_places()->row_data(0)->name == "My Drive");
     REQUIRE(g.get_browser_places()->row_data(1)->name == "Shared with me");
     REQUIRE(h.has_label("Anime"));
@@ -207,7 +211,7 @@ TEST_CASE("Drive folder browser: navigation, crumbs, confirm", "[ui][cloud][brow
     REQUIRE(g.get_browser_crumbs()->row_count() == 2);
     REQUIRE(g.get_browser_current_name() == "Anime");
     g.invoke_browser_up();
-    REQUIRE(h.pump_until([&] { return g.get_browser_folders()->row_count() == 2; }));
+    REQUIRE(h.pump_until([&] { return g.get_browser_folders()->row_count() == 3; }));
     g.invoke_browser_open_folder(1);  // Movies
     h.pump();
     g.invoke_browser_confirm();
@@ -218,8 +222,10 @@ TEST_CASE("Drive folder browser: navigation, crumbs, confirm", "[ui][cloud][brow
     std::optional<std::string> target;
     h.g_ui().invoke_change_default_target();
     REQUIRE(g.get_browser_save_mode());
-    REQUIRE(h.pump_until([&] { return g.get_browser_folders()->row_count() == 2; }));
+    REQUIRE(h.pump_until([&] { return g.get_browser_folders()->row_count() == 3; }));
     REQUIRE_FALSE(g.get_browser_folders()->row_data(0)->writable);
+    REQUIRE(g.get_browser_folders()->row_data(2)->name == "mpvx");
+    REQUIRE(g.get_browser_folders()->row_data(2)->writable);  // created by mpvx
     REQUIRE_FALSE(g.get_browser_current_writable());
     g.invoke_browser_new_folder("Saved");
     REQUIRE(h.pump_until([&] { return g.get_browser_current_name() == "Saved"; }));
@@ -274,4 +280,41 @@ TEST_CASE("Reconnect banner over the library", "[ui][cloud]") {
     h.pump();
     REQUIRE(h.has_label("me@example.com needs to sign in again"));
     REQUIRE(h.buttons("Reconnect") == 1);
+}
+
+TEST_CASE("Connecting an account adds its mpvx folder to the library once", "[ui][cloud][roots]") {
+    UiHarness h;
+    const std::string id = h.sign_in();
+    const auto acct = h.cloud->account(id);
+    REQUIRE_FALSE(acct->mpvx_folder_id.empty());
+    const std::string mpvx_root = std::format("gdrive://{}/folder/{}", id, acct->mpvx_folder_id);
+    // The implicit XDG Videos default is written in, so local videos stay.
+    REQUIRE(h.store->config().library.roots == std::vector<std::string>{"/home/test/Videos", mpvx_root});
+    REQUIRE(h.g.file(acct->mpvx_folder_id)->name == "mpvx");
+    REQUIRE(h.cloud->default_target()->account == id);  // saves land in the same folder
+
+    // Settings › Cloud › Library shows it, and Change… replaces it in place.
+    h.settings->open(SettingsPage::Cloud);
+    h.pump();
+    auto& g = h.g_ui();
+    REQUIRE(g.get_library_folders()->row_count() == 1);
+    REQUIRE(g.get_library_folders()->row_data(0)->name == "mpvx");
+    REQUIRE(h.has_label("Videos in this Drive folder appear in your library. Add more folders in Settings › Library."));
+    h.g.add_file({.id = "FM", .name = "Movies", .mime = "application/vnd.google-apps.folder", .parents = {"0ARootFolder"}});
+    g.invoke_change_library_folder(slint::SharedString(id));
+    REQUIRE(g.get_browser_open());
+    REQUIRE(h.pump_until([&] { return g.get_browser_folders()->row_count() == 2; }));
+    g.invoke_browser_open_folder(0);  // Movies (FM sorts before fold…)
+    h.pump();
+    g.invoke_browser_confirm();
+    const std::string movies = std::format("gdrive://{}/folder/FM", id);
+    REQUIRE(h.store->config().library.roots == std::vector<std::string>{"/home/test/Videos", movies});
+
+    // Removed by the user: never added back.
+    const auto fid = *find_config_field("library", "roots");
+    (void)h.store->set(fid, std::vector<std::string>{"/home/test/Videos"});
+    h.ctrl->refresh_models();
+    h.pump();
+    REQUIRE(h.store->config().library.roots == std::vector<std::string>{"/home/test/Videos"});
+    REQUIRE(h.pump_until([&] { return h.g_ui().get_library_folders()->row_data(0)->name == ""; }));
 }

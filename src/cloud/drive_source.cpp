@@ -43,7 +43,8 @@ SourceAvailability DriveSource::availability() const {
     if (!a) return SourceAvailability::Missing;
     switch (a->state) {
         case AccountState::Connected:
-        case AccountState::Refreshing: return a->can_read ? SourceAvailability::Ready : SourceAvailability::NeedsSignIn;
+        // drive.file alone still reaches folders mpvx created (the default mpvx library folder).
+        case AccountState::Refreshing: return a->can_read || a->can_write ? SourceAvailability::Ready : SourceAvailability::NeedsSignIn;
         case AccountState::Offline: return SourceAvailability::Offline;
         case AccountState::NeedsSignIn: return SourceAvailability::NeedsSignIn;
         case AccountState::Removing: return SourceAvailability::Missing;

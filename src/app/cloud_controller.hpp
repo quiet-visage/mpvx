@@ -8,8 +8,12 @@
 #include "mpvx/config.hpp"
 #include "mpvx/file_dialog.hpp"
 
+#include <chrono>
+#include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,6 +37,9 @@ struct CloudControllerDeps {
     std::function<bool()> window_unfocused;                     // minimized → desktop notification
     std::function<std::vector<std::pair<std::string, std::string>>()> roots_needing_sign_in;
     std::function<void()> library_changed;                      // rescan (Drive index changed)
+    // XDG Videos: written into library.roots before the first Drive root is added to an empty
+    // list, so the implicit local default doesn't disappear.
+    std::function<std::filesystem::path()> default_library_root;
 };
 
 class CloudController : public std::enable_shared_from_this<CloudController> {
@@ -65,8 +72,15 @@ private:
 
     // Folder browser
     enum class BrowserMode { AddRoot, SaveTarget };
-    void open_browser(BrowserMode mode, std::function<void(std::string uri, std::string folder_id, std::string folder_name,
-                                                           std::string account)> done);
+    void open_browser(BrowserMode mode,
+                      std::function<void(std::string uri, std::string folder_id, std::string folder_name, std::string account)> done,
+                      const std::string& preselect_account = {});
+#if MPVX_HAS_CLOUD
+    // Default Drive library folder (the account's "mpvx" folder), added once per account.
+    void setup_default_library(const std::vector<cloud::Account>& accounts);
+    // Sets `account`'s library folder: replaces its first gdrive:// root, or adds one.
+    void set_library_folder(const std::string& account, const std::string& uri);
+#endif
     void browser_load();
     void browser_push_models();
     void browser_finish(bool confirmed);
@@ -85,6 +99,9 @@ private:
 #if MPVX_HAS_CLOUD
     std::shared_ptr<cloud::CloudService> cloud_;
     bool refresh_pending_{false};
+    std::set<std::string> library_setup_pending_;
+    // Accounts whose "mpvx" folder couldn't be created: not tried again before this time.
+    std::map<std::string, std::chrono::steady_clock::time_point> library_setup_retry_after_;
     std::chrono::steady_clock::time_point last_library_refresh_{};
     bool library_refresh_pending_{false};
 

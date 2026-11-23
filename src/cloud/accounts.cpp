@@ -27,6 +27,7 @@ struct AccountRecord {
     bool can_write{false};
     std::optional<std::string> mpvx_folder_id;
     std::optional<std::vector<std::string>> app_folders;
+    std::optional<bool> library_setup_done;
     int64_t added_at{0};
     int64_t last_used_at{0};
 };
@@ -141,6 +142,7 @@ Registry parse_registry(std::string_view json) {
         acc.can_read = a.can_read;
         acc.can_write = a.can_write;
         acc.mpvx_folder_id = a.mpvx_folder_id.value_or("");
+        acc.library_setup_done = a.library_setup_done.value_or(false);
         if (a.app_folders) {
             for (auto& f : *a.app_folders) {
                 if (is_drive_id(f)) acc.app_folders.push_back(std::move(f));
@@ -173,6 +175,7 @@ std::string serialize_registry(const Registry& r) {
         rec.can_write = a.can_write;
         if (!a.mpvx_folder_id.empty()) rec.mpvx_folder_id = a.mpvx_folder_id;
         if (!a.app_folders.empty()) rec.app_folders = a.app_folders;
+        if (a.library_setup_done) rec.library_setup_done = true;
         rec.added_at = a.added_at;
         rec.last_used_at = a.last_used_at;
         f.accounts.push_back(std::move(rec));

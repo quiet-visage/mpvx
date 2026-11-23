@@ -49,6 +49,13 @@ export struct TransferRow {
     diagnostic: string,
 }
 
+// Settings › Cloud › Library: each account's Drive library folder.
+export struct LibraryFolderRow {
+    account: string,
+    email: string,
+    name: string,            // "mpvx", a folder name, or "" when none is in the library
+}
+
 export struct PlaylistEntryRow {
     title: string,
     selected: bool,
@@ -80,6 +87,8 @@ export global CloudUi {
     callback client-action(string /* id */, string /* verb */, string /* text */);
     callback refresh-now();
     callback change-default-target();
+    in property <[LibraryFolderRow]> library-folders;
+    callback change-library-folder(string /* account */);
     // Remove confirmation (§4.5): non-empty while asking; account-action(id, "remove-confirmed").
     in property <string> confirm-remove-text;
     in property <string> confirm-remove-id;

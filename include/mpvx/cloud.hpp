@@ -103,6 +103,8 @@ struct Account {
     std::string status_message;  // "Unlock your keyring to continue", reconnect reasons
     std::string mpvx_folder_id;
     std::vector<std::string> app_folders;  // folders mpvx created (drive.file can write there)
+    // The account's mpvx folder was added as a library folder once (never re-added after removal).
+    bool library_setup_done{false};
     int64_t added_at{0};
     int64_t last_used_at{0};
     uint64_t quota_limit{0};  // 0 = unlimited / unknown
@@ -251,6 +253,10 @@ public:
     virtual void cancel_sign_in() = 0;
     virtual void remove_account(std::string account, Callback<void> done) = 0;
     virtual void set_default_target(SaveTarget target) = 0;
+    // The account's app-created "mpvx" folder in My Drive (created on first use). It is both the
+    // default save target and the default Drive library folder.
+    virtual void ensure_mpvx_folder(std::string account, Callback<std::string> done) = 0;
+    virtual void mark_library_setup(std::string account) = 0;
     // About + delta sync for every account (Refresh Drive now, focus, timers).
     virtual void refresh(bool force) = 0;
 
