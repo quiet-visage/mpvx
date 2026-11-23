@@ -2163,20 +2163,35 @@ ThumbnailScheduler::ThumbnailScheduler(size_t lifo_capacity)
 void ThumbnailScheduler::reset_for_epoch() {
     viewport_lifo_.clear();
     background_fifo_.clear();
+    deferred_grabs_.clear();
     active_or_done_keys_.clear();
+    viewport_wanted_.clear();
 }
 
 bool ThumbnailScheduler::push_viewport(ThumbnailJob job) {
     if (!active_or_done_keys_.insert(job.cache_key).second) {
-        return false;
+        // Still waiting in the background queue: promote it, so a Drive file gets the frame grab
+        // that only visible cards may run (§6.6).
+        const auto it = std::ranges::find(background_fifo_, job.cache_key, &ThumbnailJob::cache_key);
+        if (it == background_fifo_.end()) {
+            viewport_wanted_.insert(job.cache_key);  // running or done: see take_viewport_interest
+            return false;
+        }
+        job = std::move(*it);
+        job.viewport = true;
+        background_fifo_.erase(it);
     }
+    push_lifo_bounded(std::move(job));
+    return true;
+}
+
+void ThumbnailScheduler::push_lifo_bounded(ThumbnailJob job) {
     if (viewport_lifo_.size() >= lifo_capacity_) {
         // Evict oldest viewport entry to background FIFO (never drop!)
         background_fifo_.push_back(std::move(viewport_lifo_.front()));
         viewport_lifo_.pop_front();
     }
     viewport_lifo_.push_back(std::move(job));
-    return true;
 }
 
 bool ThumbnailScheduler::push_background(ThumbnailJob job) {
@@ -2203,6 +2218,33 @@ std::optional<ThumbnailJob> ThumbnailScheduler::pop_next(uint64_t current_epoch)
         }
     }
     return std::nullopt;
+}
+
+bool ThumbnailScheduler::take_viewport_interest(uint64_t cache_key) {
+    if (viewport_wanted_.erase(cache_key) > 0) return true;
+    active_or_done_keys_.erase(cache_key);
+    return false;
+}
+
+void ThumbnailScheduler::defer_grab(ThumbnailJob job) {
+    job.grab_only = true;
+    job.viewport = true;
+    deferred_grabs_.push_back(std::move(job));
+}
+
+size_t ThumbnailScheduler::release_deferred_grabs() {
+    const size_t n = deferred_grabs_.size();
+    // The viewport queue pops from the back: push in reverse so the oldest deferral runs first.
+    for (auto it = deferred_grabs_.rbegin(); it != deferred_grabs_.rend(); ++it) {
+        push_lifo_bounded(std::move(*it));
+    }
+    deferred_grabs_.clear();
+    return n;
+}
+
+void ThumbnailScheduler::release_key(uint64_t cache_key) {
+    active_or_done_keys_.erase(cache_key);
+    viewport_wanted_.erase(cache_key);
 }
 
 bool ThumbnailScheduler::empty() const noexcept {
@@ -3295,6 +3337,12 @@ void LibraryService::run_scan(uint64_t epoch) {
 
     if (epoch != nav_epoch_.load(std::memory_order_acquire)) return;
 
+    // Stage 2: Populate Continue Watching shelf (Home) & Subcategory Shelves
+    const bool need_stage2 = (nav_kind == LibraryNavKind::Home) || !shelf_dirs.empty();
+    // Without a Stage 2 this snapshot is the whole view (the picker's empty state and its
+    // keep-the-complete-view rule both key off this flag).
+    stage1->shelves_complete = !need_stage2;
+
     // Publish Stage 1 immediately
     {
         bool should_schedule = false;
@@ -3306,8 +3354,6 @@ void LibraryService::run_scan(uint64_t epoch) {
         notify_ui_flush(should_schedule);
     }
 
-    // Stage 2: Populate Continue Watching shelf (Home) & Subcategory Shelves
-    const bool need_stage2 = (nav_kind == LibraryNavKind::Home) || !shelf_dirs.empty();
     if (!need_stage2) {
         // Push background thumbnail jobs for direct_videos
         std::lock_guard qlock(queue_mutex_);
@@ -3581,11 +3627,17 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
         // yet is retried after 24 h, or sooner when a delta sync changes it (new cache key).
         if (!pixels.has_value() && is_gdrive_uri(job->path)) {
             bool recently_failed = false;
+            bool probe_failed = false;  // tiers 0-1 found nothing within 24 h: only a frame grab is left
             {
                 std::lock_guard lock(remote_fail_mutex_);
+                const auto now = std::chrono::steady_clock::now();
                 if (auto it = remote_thumb_failed_.find(job->cache_key);
-                    it != remote_thumb_failed_.end() && std::chrono::steady_clock::now() - it->second < std::chrono::hours(24)) {
+                    it != remote_thumb_failed_.end() && now - it->second < std::chrono::hours(24)) {
                     recently_failed = true;
+                }
+                if (auto it = remote_probe_failed_.find(job->cache_key);
+                    it != remote_probe_failed_.end() && now - it->second < std::chrono::hours(24)) {
+                    probe_failed = true;
                 }
             }
             const auto src = recently_failed ? nullptr : remote_source_for(job->path);
@@ -3602,7 +3654,17 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
                     ok = true;
                 }
             };
-            if (src) {
+            // A skipped or interrupted frame grab is not a failure: only a finished attempt (or
+            // one the policy forbids) starts the 24 h back-off.
+            bool deferred = false;
+            if (src && !src->remote_ready()) {
+                // Still connecting/offline: not a failure. The account connecting triggers a
+                // rescan; until then a card's next request may queue it again.
+                deferred = true;
+                std::lock_guard lock(queue_mutex_);
+                scheduler_.release_key(job->cache_key);
+            }
+            if (src && !deferred && !job->grab_only && !probe_failed) {
                 if (auto bytes = src->thumbnail_bytes(job->path)) decode(*bytes);
                 if (!ok && !stop.stop_requested()) {
                     if (auto reader = src->open_range(job->path)) {
@@ -3624,14 +3686,34 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
                 if (!ok && !stop.stop_requested()) {
                     if (auto bytes = src->sidecar_cover_bytes(job->path)) decode(*bytes);
                 }
-                if (!ok && job->viewport && !stop.stop_requested() && src->allow_frame_grab() &&
-                    nav_epoch_.load(std::memory_order_relaxed) == job->epoch) {
-                    int expected = 0;
-                    if (remote_frame_grabs_.compare_exchange_strong(expected, 1)) {
-                        ok = extractor.extract(job->path, false, dur_sec > 0.0 ? dur_sec : gen_dur, stop, nav_epoch_,
-                                               job->epoch, gen_dur, vw, vh, gen_buf, &gen_codec);
-                        remote_frame_grabs_.store(0);
-                    }
+                if (!ok && !stop.stop_requested()) {
+                    std::lock_guard lock(remote_fail_mutex_);
+                    remote_probe_failed_[job->cache_key] = std::chrono::steady_clock::now();
+                }
+            }
+            if (src && !deferred && !ok && !stop.stop_requested() && src->allow_frame_grab()) {
+                bool visible = job->viewport;
+                if (!visible) {
+                    std::lock_guard lock(queue_mutex_);
+                    visible = scheduler_.take_viewport_interest(job->cache_key);
+                }
+                int expected = 0;
+                if (!visible || nav_epoch_.load(std::memory_order_relaxed) != job->epoch) {
+                    deferred = true;  // a visible card's request queues it again
+                } else if (remote_frame_grabs_.compare_exchange_strong(expected, 1)) {
+                    ok = extractor.extract(job->path, false, dur_sec > 0.0 ? dur_sec : gen_dur, stop, nav_epoch_,
+                                           job->epoch, gen_dur, vw, vh, gen_buf, &gen_codec);
+                    remote_frame_grabs_.store(0);
+                    if (!ok && nav_epoch_.load(std::memory_order_relaxed) != job->epoch) deferred = true;
+                    std::lock_guard lock(queue_mutex_);
+                    if (scheduler_.release_deferred_grabs() > 0) queue_cv_.notify_all();
+                } else {
+                    // Another Drive grab is running: wait for it without holding this worker.
+                    deferred = true;
+                    std::lock_guard lock(queue_mutex_);
+                    scheduler_.defer_grab(*job);
+                    // The holder may have released between the CAS and this lock.
+                    if (remote_frame_grabs_.load() == 0 && scheduler_.release_deferred_grabs() > 0) queue_cv_.notify_one();
                 }
             }
             if (ok) {
@@ -3654,7 +3736,7 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
                     pending_index_flush_ = true;
                 }
                 cmd_cv_.notify_one();
-            } else if (src && !stop.stop_requested()) {
+            } else if (src && !deferred && !stop.stop_requested()) {
                 std::lock_guard lock(remote_fail_mutex_);
                 remote_thumb_failed_[job->cache_key] = std::chrono::steady_clock::now();
             }

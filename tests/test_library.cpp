@@ -253,6 +253,8 @@ TEST_CASE("Multi-root scan: roots as shelves, sidebar nodes and breadcrumbs", "[
     REQUIRE(folder);
     REQUIRE(crumb_names(*folder) == std::vector<std::string>{"Library", "Shows", "Show", "S01"});
     REQUIRE(folder->direct_videos.size() == 1);
+    // No subfolders means no Stage 2: the one snapshot is the complete view (empty state).
+    REQUIRE(folder->shelves_complete);
 
     // Up twice reaches the root's own folder view, then Home.
     svc.navigate_up();
@@ -405,6 +407,78 @@ TEST_CASE("Two-tier LIFO viewport priority preemption & zero dropped items", "[l
     }
     REQUIRE(remaining == 116);
     REQUIRE(sched.empty());
+}
+
+TEST_CASE("Viewport request promotes a queued background job", "[library][scheduler]") {
+    mpvx::ThumbnailScheduler sched(64);
+    REQUIRE(sched.push_background(mpvx::ThumbnailJob{1, 7, "7", "gdrive://a/file/x"}));
+    REQUIRE(sched.push_background(mpvx::ThumbnailJob{1, 8, "8", "/bg"}));
+    // The card's later request must not be dropped as a duplicate: Drive frame grabs need it.
+    REQUIRE(sched.push_viewport(mpvx::ThumbnailJob{1, 7, "7", "gdrive://a/file/x"}));
+    REQUIRE(sched.pending_count() == 2);
+    auto job = sched.pop_next(1);
+    REQUIRE(job.has_value());
+    REQUIRE(job->cache_key == 7);
+    REQUIRE(job->viewport);
+    REQUIRE(sched.pop_next(1)->cache_key == 8);
+    REQUIRE(sched.empty());
+}
+
+TEST_CASE("Viewport interest in a running job is remembered or the key is released", "[library][scheduler]") {
+    mpvx::ThumbnailScheduler sched(64);
+    REQUIRE(sched.push_background(mpvx::ThumbnailJob{1, 7, "7", "gdrive://a/file/x"}));
+    REQUIRE(sched.push_background(mpvx::ThumbnailJob{1, 9, "9", "gdrive://a/file/y"}));
+    REQUIRE(sched.pop_next(1)->cache_key == 7);
+    REQUIRE(sched.pop_next(1)->cache_key == 9);
+    // 7 is requested by a visible card while it runs.
+    REQUIRE_FALSE(sched.push_viewport(mpvx::ThumbnailJob{1, 7, "7", "gdrive://a/file/x"}));
+    REQUIRE(sched.take_viewport_interest(7));
+    // Nobody asked for 9: its key is released, so a later card request queues it again.
+    REQUIRE_FALSE(sched.take_viewport_interest(9));
+    REQUIRE(sched.push_viewport(mpvx::ThumbnailJob{1, 9, "9", "gdrive://a/file/y"}));
+    REQUIRE(sched.pop_next(1)->cache_key == 9);
+}
+
+TEST_CASE("Deferred Drive frame grabs wait outside the queues until released", "[library][scheduler]") {
+    mpvx::ThumbnailScheduler sched(64);
+    sched.defer_grab(mpvx::ThumbnailJob{1, 1, "1", "gdrive://a/file/1"});
+    sched.defer_grab(mpvx::ThumbnailJob{1, 2, "2", "gdrive://a/file/2"});
+    REQUIRE(sched.empty());  // workers must not spin on jobs waiting for the grab slot
+    REQUIRE(sched.release_deferred_grabs() == 2);
+    auto a = sched.pop_next(1);
+    REQUIRE(a.has_value());
+    REQUIRE(a->cache_key == 1);  // oldest deferral first
+    REQUIRE(a->grab_only);
+    REQUIRE(a->viewport);
+    REQUIRE(sched.pop_next(1)->cache_key == 2);
+    REQUIRE(sched.release_deferred_grabs() == 0);
+
+    sched.defer_grab(mpvx::ThumbnailJob{1, 3, "3", "gdrive://a/file/3"});
+    sched.reset_for_epoch();
+    REQUIRE(sched.release_deferred_grabs() == 0);
+}
+
+TEST_CASE("Released Drive frame grabs respect the viewport queue's capacity", "[library][scheduler]") {
+    mpvx::ThumbnailScheduler sched(2);
+    REQUIRE(sched.push_background(mpvx::ThumbnailJob{1, 100, "100", "/bg"}));
+    for (uint64_t k = 1; k <= 5; ++k) sched.defer_grab(mpvx::ThumbnailJob{1, k, std::to_string(k), "gdrive://a/file"});
+    REQUIRE(sched.release_deferred_grabs() == 5);
+    REQUIRE(sched.pending_count() == 6);  // nothing dropped
+    // Only the two oldest deferrals stay in the viewport queue (oldest first); the newer ones
+    // overflow to the background queue behind the job that was already waiting there.
+    std::vector<uint64_t> order;
+    while (auto job = sched.pop_next(1)) order.push_back(job->cache_key);
+    REQUIRE(order == std::vector<uint64_t>{1, 2, 100, 5, 4, 3});
+}
+
+TEST_CASE("A released key can be queued again in the same epoch", "[library][scheduler]") {
+    mpvx::ThumbnailScheduler sched(64);
+    REQUIRE(sched.push_background(mpvx::ThumbnailJob{1, 7, "7", "gdrive://a/file/x"}));
+    REQUIRE(sched.pop_next(1)->cache_key == 7);
+    REQUIRE_FALSE(sched.push_viewport(mpvx::ThumbnailJob{1, 7, "7", "gdrive://a/file/x"}));  // running
+    sched.release_key(7);  // e.g. its account wasn't ready: not done
+    REQUIRE(sched.push_viewport(mpvx::ThumbnailJob{1, 7, "7", "gdrive://a/file/x"}));
+    REQUIRE(sched.pop_next(1)->cache_key == 7);
 }
 
 TEST_CASE("Concurrency stress test: rapid nav_epoch cancellation & zero deadlock", "[library][concurrency]") {

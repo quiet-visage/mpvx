@@ -122,6 +122,10 @@ public:
         (void)playback_uri;
         return std::nullopt;
     }
+    // Can the remote tiers reach the service right now? False while an account is still
+    // connecting or offline: the thumbnail worker then skips the job without starting the 24 h
+    // back-off, and the rescan that follows the account connecting queues it again.
+    [[nodiscard]] virtual bool remote_ready() const { return true; }
     // Tier 2: may an offscreen mpv grab a frame (bandwidth, metered networks)?
     [[nodiscard]] virtual bool allow_frame_grab() const { return true; }
     // Small image drawn over the root's icon (the account avatar), or "".

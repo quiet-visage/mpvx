@@ -349,6 +349,7 @@ struct ThumbnailJob {
     std::string id_hex;
     std::string path;
     bool viewport{false};  // asked for by a visible card (Drive frame grabs only run for these, §6.6)
+    bool grab_only{false}; // Drive: tiers 0-1 already failed; waiting only for the frame-grab slot
 };
 
 class ThumbnailScheduler {
@@ -356,17 +357,36 @@ public:
     explicit ThumbnailScheduler(size_t lifo_capacity = kViewportLifoCapacity);
 
     void reset_for_epoch();
+    // A key still waiting in the background queue is promoted to the viewport queue. A key that is
+    // already running or done is remembered as wanted by a visible card (take_viewport_interest).
     bool push_viewport(ThumbnailJob job);
     bool push_background(ThumbnailJob job);
     [[nodiscard]] std::optional<ThumbnailJob> pop_next(uint64_t current_epoch);
     [[nodiscard]] bool empty() const noexcept;
     [[nodiscard]] size_t pending_count() const noexcept;
 
+    // Drive: a background job that needs a frame grab asks whether a visible card wanted it
+    // meanwhile. If not, the key is forgotten so the card's next request queues it again.
+    bool take_viewport_interest(uint64_t cache_key);
+    // Drive frame grabs run one at a time. A job that finds the slot busy waits here (not in the
+    // queues, so idle workers don't spin on it) until release_deferred_grabs() requeues it.
+    void defer_grab(ThumbnailJob job);
+    // Requeued through the viewport queue's capacity limit (overflow goes to the background queue).
+    size_t release_deferred_grabs();
+    // Forgets a key whose job ended without a result that should stick (e.g. its Drive account
+    // wasn't ready yet), so a card's next request queues it again in the same epoch.
+    void release_key(uint64_t cache_key);
+
 private:
+    // Pushes onto the viewport LIFO, evicting its oldest entry to the background FIFO when full.
+    void push_lifo_bounded(ThumbnailJob job);
+
     size_t lifo_capacity_;
     std::deque<ThumbnailJob> viewport_lifo_;
     std::deque<ThumbnailJob> background_fifo_;
+    std::deque<ThumbnailJob> deferred_grabs_;
     std::unordered_set<uint64_t> active_or_done_keys_;
+    std::unordered_set<uint64_t> viewport_wanted_;
 };
 
 // ============================================================================
@@ -492,6 +512,10 @@ private:
     std::atomic<int> remote_frame_grabs_{0};
     std::mutex remote_fail_mutex_;
     std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> remote_thumb_failed_;
+    // Drive files whose cheap tiers (Drive thumbnail, range-read cover probe, sidecar) found
+    // nothing: skipped for 24 h, so an off-screen file waiting for a frame grab isn't probed over
+    // the network again on every rescan.
+    std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> remote_probe_failed_;
     SourceList sources_;  // guarded by cmd_mutex_; replaced as a whole
     std::filesystem::path state_dir_;
     std::filesystem::path cache_dir_;
