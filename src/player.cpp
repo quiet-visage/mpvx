@@ -165,6 +165,8 @@ Player& Player::operator=(Player&& other) noexcept {
         muted_.store(other.muted_.load());
         buffering_.store(other.buffering_.load());
         opening_.store(other.opening_.load());
+        load_requests_.store(other.load_requests_.load());
+        started_request_ = other.started_request_;
         seeking_.store(other.seeking_.load());
         core_idle_.store(other.core_idle_.load());
         paused_for_cache_.store(other.paused_for_cache_.load());
@@ -299,6 +301,10 @@ Result<void> Player::load_file(std::string_view path) {
     paused_for_cache_.store(false);
     seeking_.store(false);
     opening_.store(true);
+    // The previous file's position must not be saved as the new file's progress (e.g. going
+    // back to the library while a Drive file is still opening).
+    time_pos_.store(0.0);
+    duration_.store(0.0);
     recompute_buffering_state();
 
     int pause_val = 0;
@@ -310,8 +316,10 @@ Result<void> Player::load_file(std::string_view path) {
     const bool gdrive = path.starts_with("gdrive://");
     const char* cmd_plain[] = {"loadfile", path_str.c_str(), "replace", nullptr};
     const char* cmd_gdrive[] = {"loadfile", path_str.c_str(), "replace", "-1", "cache=yes", nullptr};
+    load_requests_.fetch_add(1);
     int status = mpv_command_async(mpv_, 0, gdrive ? cmd_gdrive : cmd_plain);
     if (status < 0) {
+        load_requests_.fetch_sub(1);
         opening_.store(false);
         recompute_buffering_state();
         return std::unexpected(PlayerError{status, mpv_error_string(status)});
@@ -739,6 +747,14 @@ void Player::clear_pending_resume() noexcept {
     pending_resume_sec_.store(-1.0, std::memory_order_release);
 }
 
+bool Player::is_file_loaded() const noexcept {
+    return file_loaded_.load(std::memory_order_acquire);
+}
+
+bool Player::is_opening() const noexcept {
+    return opening_.load();
+}
+
 double Player::duration() const noexcept {
     return duration_.load();
 }
@@ -1130,6 +1146,7 @@ void Player::handle_mpv_event(void* event_ptr) {
                 ytdl_json_.clear();
                 ytdl_format_.clear();
             }
+            started_request_ = load_requests_.load();
             file_loaded_.store(false, std::memory_order_release);
             eof_reached_.store(false, std::memory_order_release);
             paused_for_cache_.store(false);
@@ -1197,20 +1214,12 @@ void Player::handle_mpv_event(void* event_ptr) {
         }
 
         case MPV_EVENT_END_FILE: {
-            // A failed open (e.g. gdrive:// open_fn refusing) only shows up here (§5.1).
-            if (const auto* ef = static_cast<mpv_event_end_file*>(event->data);
-                ef && ef->reason == MPV_END_FILE_REASON_ERROR) {
-                std::function<void(const std::string&)> err_cb;
-                {
-                    std::lock_guard lock(mutex_);
-                    err_cb = callbacks_.on_error;
-                }
-                if (err_cb) err_cb(mpv_error_string(ef->error));
-            }
+            // Replaced by a newer load_file(): that file is opening now (load_file set opening_).
+            const bool superseded = load_requests_.load() != started_request_;
             file_loaded_.store(false, std::memory_order_release);
             eof_reached_.store(false, std::memory_order_release);
             time_pos_.store(0.0);
-            opening_.store(false);
+            if (!superseded) opening_.store(false);
             seeking_.store(false);
             core_idle_.store(false);
             paused_for_cache_.store(false);
@@ -1222,6 +1231,19 @@ void Player::handle_mpv_event(void* event_ptr) {
                 pos_cb = callbacks_.on_time_pos;
             }
             if (pos_cb) pos_cb(0.0);
+            // A failed open (e.g. gdrive:// open_fn refusing) only shows up here (§5.1). Reported
+            // after the state above, so the handler already sees an idle, not-opening player.
+            // A replaced file's failure (e.g. a Drive open cancelled by the next click) isn't
+            // reported: the user has moved on, and the message would name the new file.
+            if (const auto* ef = static_cast<mpv_event_end_file*>(event->data);
+                !superseded && ef && ef->reason == MPV_END_FILE_REASON_ERROR) {
+                std::function<void(const std::string&)> err_cb;
+                {
+                    std::lock_guard lock(mutex_);
+                    err_cb = callbacks_.on_error;
+                }
+                if (err_cb) err_cb(mpv_error_string(ef->error));
+            }
             break;
         }
 

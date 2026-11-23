@@ -3,8 +3,10 @@
 #include "mpvx/renderer.hpp"
 
 #include <mpv/client.h>
+#include <mpv/stream_cb.h>
 
 #include <catch2/catch_test_macros.hpp>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -546,6 +548,83 @@ TEST_CASE("Player play/pause state consistency across load, pause-while-loading,
 
 
 
+
+TEST_CASE("A file still opening never reports the previous file's position", "[player][state]") {
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+
+    REQUIRE(player.load_file("av://lavfi:testsrc=duration=4:size=160x120:rate=15").has_value());
+    for (int i = 0; i < 80 && !(player.is_file_loaded() && player.duration() > 0.0 && player.time_pos() > 0.2); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    REQUIRE(player.is_file_loaded());
+    REQUIRE(player.duration() > 0.0);
+    REQUIRE(player.time_pos() > 0.0);
+    REQUIRE_FALSE(player.is_opening());
+    // Paused, so no late time-pos update from this file races the checks below.
+    REQUIRE(player.pause().has_value());
+    REQUIRE(wait_mpv_prop_equals(player.handle(), "pause", "yes"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    // Progress is saved only for a loaded file (main.cpp), and the new file starts from zero:
+    // otherwise going back to the library while it opens saves the old position under it.
+    REQUIRE(player.load_file("av://lavfi:testsrc=duration=2:size=160x120:rate=15").has_value());
+    REQUIRE_FALSE(player.is_file_loaded());
+    REQUIRE(player.is_opening());
+    REQUIRE(player.time_pos() == 0.0);
+    REQUIRE(player.duration() == 0.0);
+    for (int i = 0; i < 80 && !player.is_file_loaded(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    REQUIRE(player.is_file_loaded());
+    REQUIRE_FALSE(player.is_opening());
+}
+
+namespace {
+// slowfail://: an open that takes a while and then fails, like a Drive open interrupted by the
+// next click (docs/google-drive-spec.md §5.1).
+int slowfail_open(void* /*user_data*/, char* /*uri*/, mpv_stream_cb_info* /*info*/) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    return MPV_ERROR_LOADING_FAILED;
+}
+} // namespace
+
+TEST_CASE("A file replaced while opening neither reports its failure nor ends the new file's opening", "[player][state]") {
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+    REQUIRE(mpv_stream_cb_add_ro(player.handle(), "slowfail", nullptr, slowfail_open) >= 0);
+    std::atomic<int> errors{0};
+    mpvx::PlayerCallbacks cbs;
+    cbs.on_error = [&](const std::string&) { ++errors; };
+    player.set_callbacks(std::move(cbs));
+
+    // Not replaced: the failure is reported, and the player is no longer opening.
+    REQUIRE(player.load_file("slowfail://a").has_value());
+    for (int i = 0; i < 200 && errors.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    REQUIRE(errors.load() == 1);
+    REQUIRE_FALSE(player.is_opening());
+
+    // Replaced while still opening: the new file stays "opening" until it loads (the GUI would
+    // otherwise go back to the library), and nothing is reported for the old file. mpv usually
+    // ends an aborted open as STOP; the END_FILE(ERROR) that races the next loadfile is what the
+    // player's superseded check suppresses, and it can't be forced deterministically here.
+    REQUIRE(player.load_file("slowfail://b").has_value());
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    REQUIRE(player.load_file("av://lavfi:testsrc=duration=2:size=160x120:rate=15").has_value());
+    bool dropped = false;
+    for (int i = 0; i < 2000 && !player.is_file_loaded(); ++i) {
+        if (!player.is_opening() && !player.is_file_loaded()) dropped = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(player.is_file_loaded());
+    REQUIRE_FALSE(dropped);
+    REQUIRE(errors.load() == 1);
+    player.shutdown();
+}
 
 TEST_CASE("Player tells playlist advance from real idleness", "[player][state][mini]") {
     // The mini player closes only on real idleness (docs/mini-player-ui-spec.md §3.7, §8):

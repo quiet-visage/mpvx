@@ -120,6 +120,11 @@ public:
     // mpv's `idle-active`: no file is loaded or loading. Unlike PlaybackState::Idle (which
     // is also reported between playlist entries on END_FILE), this means playback is over.
     [[nodiscard]] bool is_idle_active() const noexcept;
+    // The current file reached MPV_EVENT_FILE_LOADED: time_pos()/duration() describe it. False
+    // while a new file is still opening (time_pos/duration are reset to 0 by load_file).
+    [[nodiscard]] bool is_file_loaded() const noexcept;
+    // load_file() was called and the file hasn't loaded or failed yet.
+    [[nodiscard]] bool is_opening() const noexcept;
     [[nodiscard]] std::string media_title() const;
     [[nodiscard]] VideoDisplaySize video_display_size() const noexcept;
     // yt-dlp JSON from mpv's ytdl hook for the current file (user-data/mpv/ytdl/json-subprocess-result),
@@ -159,6 +164,11 @@ private:
     std::atomic<bool> muted_{false};
     std::atomic<bool> buffering_{false};
     std::atomic<bool> opening_{false};
+    // load_file() calls so far, and that count when the current file started (event thread
+    // only). They differ while a newer load_file() is pending: the file ending then was replaced,
+    // so its END_FILE must neither clear opening_ nor report an error for the new file.
+    std::atomic<uint64_t> load_requests_{0};
+    uint64_t started_request_{0};
     std::atomic<bool> seeking_{false};
     std::atomic<bool> core_idle_{false};
     std::atomic<bool> paused_for_cache_{false};
