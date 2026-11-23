@@ -8,6 +8,7 @@
 #include "cloud/drive_index.hpp"
 #include "mpvx/library_source.hpp"
 
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -16,11 +17,17 @@ namespace mpvx::cloud {
 // What a DriveSource needs from the service for its account.
 struct AccountContext {
     std::string account;
-    std::shared_ptr<DriveApi> api;
+    // Null until the account's tokens load (check_account / sign-in on the service's io thread),
+    // while library, stream and transfer threads already read it: always go through api().
+    [[nodiscard]] std::shared_ptr<DriveApi> api() const { return api_.load(std::memory_order_acquire); }
+    void set_api(std::shared_ptr<DriveApi> a) { api_.store(std::move(a), std::memory_order_release); }
     std::shared_ptr<DriveIndex> index;
     std::function<std::optional<Account>()> info;  // current account snapshot
     std::function<bool()> frame_grabs_allowed;      // config + metered network (§6.6 tier 2)
     std::function<std::string(std::string_view drive_id)> shared_drive_name;
+
+private:
+    std::atomic<std::shared_ptr<DriveApi>> api_;
 };
 
 class DriveSource final : public LibrarySource {
@@ -45,6 +52,7 @@ public:
     [[nodiscard]] std::optional<std::string> thumbnail_bytes(std::string_view playback_uri) override;
     [[nodiscard]] std::optional<std::string> sidecar_cover_bytes(std::string_view playback_uri) override;
     [[nodiscard]] bool allow_frame_grab() const override;
+    [[nodiscard]] bool remote_ready() const override;
     [[nodiscard]] std::string badge_path() const override;
     [[nodiscard]] std::string tooltip() const override;
 

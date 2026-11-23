@@ -181,7 +181,7 @@ public:
         d.staging_dir = opt_.cache_dir / "staging";
         d.api_for = [this](const std::string& acct) -> std::shared_ptr<DriveApi> {
             auto c = ctx_for(acct, false);
-            return c ? c->api : nullptr;
+            return c ? c->api() : nullptr;
         };
         d.account = [this](const std::string& acct) { return account(acct); };
         d.prefs = [this] { return prefs(); };
@@ -659,7 +659,7 @@ private:
             if (auto* c = reg_.client(a->client)) client_id = c->client_id;
         }
         auto c = ctx_for(acct, true);
-        if (!c->api) {
+        if (!c->api()) {
             auto rt = secrets()->get(kSecretRefresh, acct);
             if (!rt) {
                 set_state(acct, AccountState::NeedsSignIn,
@@ -668,9 +668,9 @@ private:
             }
             auto tp = make_tokens(acct, client_id, std::make_shared<std::string>(*rt));
             std::lock_guard lock(ctx_mu_);
-            c->api = std::make_shared<DriveApi>(opt_.endpoints, tp, opt_.backoff_scale, &cancel_);
+            c->set_api(std::make_shared<DriveApi>(opt_.endpoints, tp, opt_.backoff_scale, &cancel_));
         }
-        auto about = c->api->about();
+        auto about = c->api()->about();
         if (!about) {
             note_error(acct, about.error());
             return;
@@ -696,7 +696,7 @@ private:
     void sync_account(const std::string& acct) {
         auto c = ctx_for(acct, false);
         const auto a = account(acct);
-        if (!c || !c->api || !a || a->state != AccountState::Connected || !a->can_read) return;
+        if (!c || !c->api() || !a || a->state != AccountState::Connected || !a->can_read) return;
         std::set<Corpus> corpora;
         {
             std::lock_guard lock(mu_);
@@ -706,7 +706,7 @@ private:
         std::lock_guard sync_lock(sync_mu_);  // one sync at a time
         // Publish pages progressively, at most every 500 ms (§6.3).
         auto last = std::chrono::steady_clock::now() - std::chrono::seconds(1);
-        auto r = c->index->sync(*c->api, corpora, &cancel_, [&] {
+        auto r = c->index->sync(*c->api(), corpora, &cancel_, [&] {
             if (std::chrono::steady_clock::now() - last > std::chrono::milliseconds(500)) {
                 last = std::chrono::steady_clock::now();
                 notify_library();
@@ -871,7 +871,7 @@ Result<Account> ServiceImpl::run_sign_in(const std::string& client_slug, const s
         auto tp = make_tokens(acct, client_id, tp_refresh);
         tp->set_token(tokens->access_token, tokens->expires_in);
         std::lock_guard lock(ctx_mu_);
-        c->api = std::make_shared<DriveApi>(opt_.endpoints, tp, opt_.backoff_scale, &cancel_);
+        c->set_api(std::make_shared<DriveApi>(opt_.endpoints, tp, opt_.backoff_scale, &cancel_));
     }
     persist_registry();
     notify_changed();
@@ -934,9 +934,9 @@ Result<std::string> ServiceImpl::ensure_mpvx_folder(const std::string& acct) {
         if (auto* a = reg_.account(acct); a && !a->mpvx_folder_id.empty()) return a->mpvx_folder_id;
     }
     auto c = ctx_for(acct, false);
-    if (!c || !c->api) return fail(ErrorCode::NeedsSignIn, "This account needs to sign in again.");
+    if (!c || !c->api()) return fail(ErrorCode::NeedsSignIn, "This account needs to sign in again.");
     // An app-created folder named "mpvx" in My Drive: drive.file can always write to it (§7.8).
-    auto f = c->api->create_folder("mpvx", "root");
+    auto f = c->api()->create_folder("mpvx", "root");
     if (!f) return std::unexpected(f.error());
     {
         std::lock_guard lock(mu_);
@@ -1009,7 +1009,7 @@ int ServiceImpl::open_stream(char* uri_c, mpv_stream_cb_info* info, HandleCtx* h
     }
     const auto a = account(u->account);
     auto c = ctx_for(u->account, false);
-    if (!a || !c || !c->api) {
+    if (!a || !c || !c->api()) {
         record_stream_error(uri, Error{ErrorCode::Unsupported, "Connect Google Drive to play this file."});
         return MPV_ERROR_LOADING_FAILED;
     }
@@ -1022,7 +1022,7 @@ int ServiceImpl::open_stream(char* uri_c, mpv_stream_cb_info* info, HandleCtx* h
     req.url = std::format("{}/files/{}?supportsAllDrives=true&fields={}", opt_.endpoints.api, u->id,
                           url_escape("id,name,size,mimeType,md5Checksum,headRevisionId"));
     req.timeout_ms = 10'000;
-    auto meta = c->api->call_json<wire::File>(std::move(req));
+    auto meta = c->api()->call_json<wire::File>(std::move(req));
     if (!meta) {
         Error e = meta.error();
         if (e.code == ErrorCode::NotFound) e.message = std::format("This file is no longer available to {}.", a->email);
@@ -1042,7 +1042,7 @@ int ServiceImpl::open_stream(char* uri_c, mpv_stream_cb_info* info, HandleCtx* h
     }
     StreamParams sp;
     sp.backoff_scale = opt_.backoff_scale;
-    auto* cookie = new StreamCookie{std::make_unique<DriveStream>(c->api, u->id, *size, ack, sp), uri, this};
+    auto* cookie = new StreamCookie{std::make_unique<DriveStream>(c->api(), u->id, *size, ack, sp), uri, this};
     info->cookie = cookie;
     info->read_fn = &s_read;
     info->seek_fn = &s_seek;
@@ -1070,8 +1070,8 @@ void ServiceImpl::resolve_drive_link(std::string url, Callback<CloudUri> done) {
         for (const auto& a : accts) {
             if (a.state != AccountState::Connected) continue;
             auto c = self->ctx_for(a.id, false);
-            if (!c || !c->api) continue;
-            auto f = c->api->get_file(link->id, "id,name,mimeType");
+            if (!c || !c->api()) continue;
+            auto f = c->api()->get_file(link->id, "id,name,mimeType");
             if (!f) continue;
             const bool folder = link->folder || f->mimeType == kFolderMime;
             return finish(done, Result<CloudUri>(CloudUri{folder ? CloudUriKind::Folder : CloudUriKind::File, a.id, link->id}));
@@ -1084,14 +1084,14 @@ void ServiceImpl::find_sidecar_subtitles(std::string uri, Callback<std::vector<s
     io_.post([self = shared_from_this(), uri = std::move(uri), done = std::move(done)] {
         const auto u = parse_cloud_uri(uri);
         auto c = u ? self->ctx_for(u->account, false) : nullptr;
-        if (!u || !c || !c->api) return finish(done, Result<std::vector<std::string>>(std::vector<std::string>{}));
+        if (!u || !c || !c->api()) return finish(done, Result<std::vector<std::string>>(std::vector<std::string>{}));
         std::string name;
         std::string parent;
         if (auto n = c->index->node(u->id); n && !n->parents.empty()) {
             name = n->name;
             parent = n->parents.front();
         } else {
-            auto f = c->api->get_file(u->id, "name,parents");
+            auto f = c->api()->get_file(u->id, "name,parents");
             if (!f || !f->name || !f->parents || f->parents->empty()) {
                 return finish(done, Result<std::vector<std::string>>(std::vector<std::string>{}));
             }
@@ -1112,7 +1112,7 @@ void ServiceImpl::find_sidecar_subtitles(std::string uri, Callback<std::vector<s
             q.q = std::format("'{}' in parents and trashed=false", parent);
             q.fields = "files(id,name,mimeType)";
             q.page_size = 1000;
-            if (auto list = c->api->list(q)) {
+            if (auto list = c->api()->list(q)) {
                 for (const auto& f : list->files) {
                     if (f.name && classify(*f.name, f.mimeType.value_or("")) == NodeKind::Subtitle) siblings.emplace_back(f.id, *f.name);
                 }
@@ -1143,9 +1143,9 @@ std::shared_ptr<LibrarySource> ServiceImpl::make_source(std::string_view root_ur
         io_.post([self = shared_from_this(), acct = u->account, kind = u->kind, id = u->id] {
             auto ctx = self->ctx_for(acct, false);
             if (ctx && ctx->index->empty()) (void)ctx->index->load();
-            if (kind == CloudUriKind::Drive && ctx && ctx->api) {
+            if (kind == CloudUriKind::Drive && ctx && ctx->api()) {
                 // Shared drive names for display (drives.list).
-                if (auto d = ctx->api->drives({})) {
+                if (auto d = ctx->api()->drives({})) {
                     std::lock_guard lock(self->mu_);
                     for (const auto& x : d->drives) self->drive_names_[acct + "/" + x.id] = x.name.value_or("");
                 }
@@ -1188,7 +1188,7 @@ void ServiceImpl::list_folders(std::string acct, std::string parent, Callback<st
     io_.post([self = shared_from_this(), acct = std::move(acct), parent = std::move(parent), done = std::move(done)] {
         auto c = self->ctx_for(acct, false);
         const auto a = self->account(acct);
-        if (!c || !c->api || !a) {
+        if (!c || !c->api() || !a) {
             return finish(done, Result<std::vector<FolderEntry>>(fail(ErrorCode::NeedsSignIn, "Sign in to browse this Drive.")));
         }
         auto writable = [&](const std::string& id) {
@@ -1213,7 +1213,7 @@ void ServiceImpl::list_folders(std::string acct, std::string parent, Callback<st
             q.q = std::format("'{}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false", parent);
         }
         do {
-            auto page = c->api->list(q);
+            auto page = c->api()->list(q);
             if (!page) {
                 self->note_error(acct, page.error());
                 return finish(done, Result<std::vector<FolderEntry>>(std::unexpected(page.error())));
@@ -1232,11 +1232,11 @@ void ServiceImpl::list_folders(std::string acct, std::string parent, Callback<st
 void ServiceImpl::list_shared_drives(std::string acct, Callback<std::vector<SharedDrive>> done) {
     io_.post([self = shared_from_this(), acct = std::move(acct), done = std::move(done)] {
         auto c = self->ctx_for(acct, false);
-        if (!c || !c->api) return finish(done, Result<std::vector<SharedDrive>>(std::vector<SharedDrive>{}));
+        if (!c || !c->api()) return finish(done, Result<std::vector<SharedDrive>>(std::vector<SharedDrive>{}));
         std::vector<SharedDrive> out;
         std::string token;
         do {
-            auto page = c->api->drives(token);
+            auto page = c->api()->drives(token);
             if (!page) return finish(done, Result<std::vector<SharedDrive>>(std::unexpected(page.error())));
             std::lock_guard lock(self->mu_);
             for (const auto& d : page->drives) {
@@ -1253,14 +1253,14 @@ void ServiceImpl::create_folder(std::string acct, std::string parent, std::strin
     io_.post([self = shared_from_this(), acct = std::move(acct), parent = std::move(parent), name = std::move(name),
               done = std::move(done)] {
         auto c = self->ctx_for(acct, false);
-        if (!c || !c->api) return finish(done, Result<FolderEntry>(fail(ErrorCode::NeedsSignIn, "Sign in first.")));
+        if (!c || !c->api()) return finish(done, Result<FolderEntry>(fail(ErrorCode::NeedsSignIn, "Sign in first.")));
         std::string clean;
         for (unsigned char ch : name) {
             if (ch >= 0x20 && ch != 0x7f) clean.push_back(static_cast<char>(ch));
         }
         if (clean.empty()) return finish(done, Result<FolderEntry>(fail(ErrorCode::Invalid, "Enter a folder name.")));
         const std::string p = parent.starts_with("drive:") ? parent.substr(6) : parent;
-        auto f = c->api->create_folder(clean.substr(0, 200), p);
+        auto f = c->api()->create_folder(clean.substr(0, 200), p);
         if (!f) return finish(done, Result<FolderEntry>(std::unexpected(f.error())));
         {
             std::lock_guard lock(self->mu_);
@@ -1313,7 +1313,7 @@ void ServiceImpl::check_duplicate(SaveRequest req, Callback<std::optional<Duplic
     io_.post([self = shared_from_this(), req = std::move(req), done = std::move(done)] {
         using R = Result<std::optional<DuplicateInfo>>;
         auto c = self->ctx_for(req.target.account, false);
-        if (!c || !c->api) return finish(done, R(fail(ErrorCode::NeedsSignIn, "Choose a connected account.")));
+        if (!c || !c->api()) return finish(done, R(fail(ErrorCode::NeedsSignIn, "Choose a connected account.")));
         std::string key;
         if (auto link = parse_drive_link(req.url)) {
             key = "gdrive:" + link->id;
@@ -1333,7 +1333,7 @@ void ServiceImpl::check_duplicate(SaveRequest req, Callback<std::optional<Duplic
             key = plan->source_key;
         }
         if (key.empty()) return finish(done, R(std::nullopt));
-        auto found = c->api->find_by_app_property("mpvx_src", key);
+        auto found = c->api()->find_by_app_property("mpvx_src", key);
         if (!found || found->files.empty()) return finish(done, R(std::nullopt));
         const auto& f = found->files.front();
         DuplicateInfo d;
@@ -1342,7 +1342,7 @@ void ServiceImpl::check_duplicate(SaveRequest req, Callback<std::optional<Duplic
         d.created_at = f.createdTime ? parse_rfc3339_ns(*f.createdTime) / 1'000'000'000 : 0;
         d.folder_name = "Drive";
         if (f.parents && !f.parents->empty()) {
-            if (auto p = c->api->get_file(f.parents->front(), "name"); p && p->name) d.folder_name = *p->name;
+            if (auto p = c->api()->get_file(f.parents->front(), "name"); p && p->name) d.folder_name = *p->name;
         }
         finish(done, R(std::optional<DuplicateInfo>(std::move(d))));
     });
@@ -1389,8 +1389,8 @@ void ServiceImpl::save(SaveRequest req, Callback<std::vector<std::string>> done)
             base.kind = "copy";
             base.page_url = link->id;
             base.title = req.title;
-            if (c && c->api) {
-                if (auto f = c->api->get_file(link->id, "name,size"); f && f->name) {
+            if (c && c->api()) {
+                if (auto f = c->api()->get_file(link->id, "name,size"); f && f->name) {
                     base.title = *f->name;
                     base.total_bytes = f->size ? parse_u64(*f->size).value_or(0) : 0;
                 }

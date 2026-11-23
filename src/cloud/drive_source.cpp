@@ -180,27 +180,31 @@ bool DriveSource::serves(std::string_view playback_uri) const {
 std::unique_ptr<RangeReader> DriveSource::open_range(std::string_view playback_uri) {
     const auto u = parse_cloud_uri(playback_uri);
     if (!u || u->account != root_.account || availability() != SourceAvailability::Ready) return nullptr;
+    auto api = ctx_->api();
+    if (!api) return nullptr;
     const auto n = ctx_->index->node(u->id);
     if (!n || n->size == 0) return nullptr;
-    return std::make_unique<DriveRangeReader>(ctx_->api, u->id, n->size);
+    return std::make_unique<DriveRangeReader>(std::move(api), u->id, n->size);
 }
 
 std::optional<std::string> DriveSource::thumbnail_bytes(std::string_view playback_uri) {
     const auto u = parse_cloud_uri(playback_uri);
     if (!u || availability() != SourceAvailability::Ready) return std::nullopt;
+    const auto api = ctx_->api();
+    if (!api) return std::nullopt;
     auto n = ctx_->index->node(u->id);
     std::string link = n ? n->thumb : std::string();
     if (!link.empty()) {
-        if (auto bytes = ctx_->api->fetch_thumbnail(link)) return std::move(*bytes);
+        if (auto bytes = api->fetch_thumbnail(link)) return std::move(*bytes);
     }
     // Links expire after a few hours (and are never cached on disk): ask for a fresh one.
-    auto f = ctx_->api->get_file(u->id, "thumbnailLink");
+    auto f = api->get_file(u->id, "thumbnailLink");
     if (!f || !f->thumbnailLink) return std::nullopt;  // not processed yet: retried later (§6.6)
     if (n) {
         n->thumb = *f->thumbnailLink;
         ctx_->index->upsert(*n);
     }
-    auto bytes = ctx_->api->fetch_thumbnail(*f->thumbnailLink);
+    auto bytes = api->fetch_thumbnail(*f->thumbnailLink);
     if (!bytes) return std::nullopt;
     return std::move(*bytes);
 }
@@ -208,6 +212,8 @@ std::optional<std::string> DriveSource::thumbnail_bytes(std::string_view playbac
 std::optional<std::string> DriveSource::sidecar_cover_bytes(std::string_view playback_uri) {
     const auto u = parse_cloud_uri(playback_uri);
     if (!u || availability() != SourceAvailability::Ready) return std::nullopt;
+    const auto api = ctx_->api();
+    if (!api) return std::nullopt;
     const auto n = ctx_->index->node(u->id);
     if (!n || n->parents.empty()) return std::nullopt;
     const auto dot = n->name.rfind('.');
@@ -227,14 +233,20 @@ std::optional<std::string> DriveSource::sidecar_cover_bytes(std::string_view pla
         return true;
     });
     if (pick.empty()) return std::nullopt;
-    auto bytes = ctx_->api->fetch_url(std::format("{}/files/{}?alt=media&supportsAllDrives=true", ctx_->api->endpoints().api, pick),
+    auto bytes = api->fetch_url(std::format("{}/files/{}?alt=media&supportsAllDrives=true", api->endpoints().api, pick),
                                       /*auth=*/true, 8u << 20);
     if (!bytes) return std::nullopt;
     return std::move(*bytes);
 }
 
 bool DriveSource::allow_frame_grab() const {
-    return availability() == SourceAvailability::Ready && (!ctx_->frame_grabs_allowed || ctx_->frame_grabs_allowed());
+    return remote_ready() && (!ctx_->frame_grabs_allowed || ctx_->frame_grabs_allowed());
+}
+
+// A saved account starts out Refreshing (shown as Ready) before its tokens load, so readiness
+// also needs the API client.
+bool DriveSource::remote_ready() const {
+    return availability() == SourceAvailability::Ready && ctx_->api() != nullptr;
 }
 
 std::string DriveSource::badge_path() const {

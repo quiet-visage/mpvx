@@ -200,7 +200,7 @@ TEST_CASE("DriveSource enumerates from the index only", "[cloud][index][source]"
     idx->upsert(v);
     auto ctx = std::make_shared<AccountContext>();
     ctx->account = "0123";
-    ctx->api = api_for(g);
+    ctx->set_api(api_for(g));
     ctx->index = idx;
     ctx->info = [] {
         Account a;
@@ -248,6 +248,37 @@ TEST_CASE("DriveSource enumerates from the index only", "[cloud][index][source]"
     REQUIRE_FALSE(folder_root.contains("gdrive://0123/root"));
 }
 
+TEST_CASE("DriveSource before the account's tokens load", "[cloud][index][source]") {
+    // A saved account starts Refreshing (shown as Ready) while check_account loads its tokens on
+    // the io thread; thumbnail jobs reaching the source then must not touch the missing client.
+    auto idx = std::make_shared<DriveIndex>("0123", "/nonexistent/x.json");
+    idx->set_root_id("ROOT");
+    auto v = video("v1", "Ep01", {"ROOT"}, 4242);
+    v.thumb = "https://lh3.example/thumb";
+    idx->upsert(v);
+    auto ctx = std::make_shared<AccountContext>();
+    ctx->account = "0123";
+    ctx->index = idx;
+    ctx->info = [] {
+        Account a;
+        a.id = "0123";
+        a.state = AccountState::Refreshing;
+        a.can_read = true;
+        return std::optional<Account>(a);
+    };
+    DriveSource src(ctx, *parse_cloud_uri("gdrive://0123/root"));
+    REQUIRE(src.availability() == SourceAvailability::Ready);  // the sidebar doesn't flicker
+    REQUIRE_FALSE(src.remote_ready());
+    REQUIRE_FALSE(src.allow_frame_grab());
+    REQUIRE_FALSE(src.thumbnail_bytes("gdrive://0123/file/v1"));
+    REQUIRE_FALSE(src.sidecar_cover_bytes("gdrive://0123/file/v1"));
+    REQUIRE(src.open_range("gdrive://0123/file/v1") == nullptr);
+
+    test::FakeGoogle g;
+    ctx->set_api(api_for(g));
+    REQUIRE(src.remote_ready());
+}
+
 TEST_CASE("Library scan mixes local and Drive roots", "[cloud][index][source]") {
     test::CloudTempDir tmp("mixed");
     const auto local = tmp.path / "Videos";
@@ -260,7 +291,7 @@ TEST_CASE("Library scan mixes local and Drive roots", "[cloud][index][source]") 
     idx->upsert(video("v1", "Show.S01E02.mkv", {"A"}, 10));
     auto ctx = std::make_shared<AccountContext>();
     ctx->account = "0123";
-    ctx->api = api_for(g);
+    ctx->set_api(api_for(g));
     ctx->index = idx;
     ctx->info = [] {
         Account a;
