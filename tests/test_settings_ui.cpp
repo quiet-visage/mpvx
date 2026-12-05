@@ -80,7 +80,11 @@ struct Harness {
              .back_in_settings = [weak] {
                  if (auto s = weak.lock()) s->close();
                  return true;
-             }});
+             },
+             .toggle_autoplay = {},
+             .dismiss_end_hud = {},
+             .add_to_playlist = {},
+             .toggle_queue = {}});
         store->on_keymap_changed = [this] {
             keys->set_keymap(store->config().keybinds);
             settings->on_keymap_changed();
@@ -333,7 +337,7 @@ TEST_CASE("Global shortcuts suppressed in Settings", "[ui][settings]") {
 TEST_CASE("Setting rows are generated from the field table", "[ui][settings]") {
     Harness h;
     h.settings->open(mpvx::SettingsPage::Playback);
-    REQUIRE(h.ui->get_settings_rows()->row_count() == 7);
+    REQUIRE(h.ui->get_settings_rows()->row_count() == 14);  // + 5 Resume fields (watch-history spec §3.4)
     const auto seek = field("playback", "seek_step_s");
     auto r = h.row(seek);
     REQUIRE(r.has_value());
@@ -432,6 +436,7 @@ TEST_CASE("Search finds settings across categories", "[ui][settings]") {
 
 TEST_CASE("Destructive actions need an inline confirmation", "[ui][settings]") {
     Harness h;
+    h.tall();
     h.settings->open(mpvx::SettingsPage::Library);
     REQUIRE(h.click("Clear history…"));
     REQUIRE(h.history_cleared == 0);
@@ -548,9 +553,9 @@ TEST_CASE("Capture flow", "[ui][settings][keybinds]") {
         h.press(slint::platform::key_codes::Tab);
         REQUIRE(h.capture().state == CaptureState::Rejected);
         REQUIRE(std::string(h.capture().message) == "Tab is reserved for keyboard navigation");
-        h.press("p");
+        h.press("o");  // P is Add to playlist by default (playlists spec §6)
         REQUIRE(h.capture().state == CaptureState::Idle);
-        REQUIRE(h.bound(mpvx::Action::Previous) == std::vector<std::string>{"P"});
+        REQUIRE(h.bound(mpvx::Action::Previous) == std::vector<std::string>{"O"});
     }
     SECTION("Ctrl+, mid-capture is captured, not executed") {
         REQUIRE(h.click_button("Set shortcut for Previous"));
@@ -730,7 +735,7 @@ TEST_CASE("Keybind filtering by label, key name and pressed key", "[ui][settings
     h.ui->invoke_settings_breadcrumb_clicked(1);
     REQUIRE(h.crumbs() == std::vector<std::string>{"Settings", "Keybinds"});
     REQUIRE(std::string(h.ui->get_settings_search_query()).empty());
-    REQUIRE(h.keybind_labels().size() == mpvx::kActionCount + 9);  // every action + 9 group headers
+    REQUIRE(h.keybind_labels().size() == mpvx::kActionCount + 10);  // every action + 10 group headers (+ Playlists)
 }
 
 TEST_CASE("Scroll-spy breadcrumb", "[ui][settings][keybinds]") {
@@ -828,8 +833,8 @@ TEST_CASE("Capture takes focus from the settings search field", "[ui][settings][
     REQUIRE(h.click_button("Set shortcut for Stop"));
     h.advance(50);
     REQUIRE_FALSE(h.ui->get_settings_search_focused());  // capture took the focus
-    h.press("q");  // now captured, not typed
-    REQUIRE(h.bound(mpvx::Action::Stop) == std::vector<std::string>{"Q"});
+    h.press("o");  // now captured, not typed (Q is Show Up Next by default)
+    REQUIRE(h.bound(mpvx::Action::Stop) == std::vector<std::string>{"O"});
     REQUIRE(std::string(h.ui->get_settings_search_query()).empty());
 }
 
@@ -1029,4 +1034,77 @@ TEST_CASE("Library folders row: add, remove and nesting", "[ui][settings][roots]
 
     std::error_code ec;
     std::filesystem::remove_all(base, ec);
+}
+
+TEST_CASE("General ThemePicker previews switch dark and light themes live", "[ui][settings][themes]") {
+    Harness h;
+    h.tall();
+    h.settings->open(mpvx::SettingsPage::General);
+    h.advance(300);
+
+    // Clicking a dark theme preview card updates config and Theme live.
+    REQUIRE(h.click_button("Nord dark theme"));
+    REQUIRE(h.store->config().interface.dark_theme == mpvx::DarkTheme::Nord);
+    REQUIRE(h.ui->global<Theme>().get_dark_theme() == static_cast<int>(mpvx::DarkTheme::Nord));
+
+    // Clicking a light theme preview card updates config and Theme live.
+    REQUIRE(h.click_button("Solarized Light light theme"));
+    REQUIRE(h.store->config().interface.light_theme == mpvx::LightTheme::SolarizedLight);
+    REQUIRE(h.ui->global<Theme>().get_light_theme() == static_cast<int>(mpvx::LightTheme::SolarizedLight));
+
+    // Reset button restores the default dark theme.
+    REQUIRE(h.click_button("Reset Dark theme to Obsidian"));
+    REQUIRE(h.store->config().interface.dark_theme == mpvx::DarkTheme::Obsidian);
+    REQUIRE(h.ui->global<Theme>().get_dark_theme() == 0);
+
+    // Search still finds both theme settings by name.
+    h.settings->set_search("theme");
+    REQUIRE(h.row(field("interface", "dark_theme")).has_value());
+    REQUIRE(h.row(field("interface", "light_theme")).has_value());
+}
+
+TEST_CASE("Settings Playback Resume and Library Watch history controls propagate live and prune missing",
+          "[ui][settings][watch_history][G5][H5]") {
+    std::vector<mpvx::WatchHistoryConfig> pushed;
+    int prune_calls = 0;
+    Harness h(mpvx::parse_config(""), [&](mpvx::app::SettingsRuntime& rt) {
+        rt.set_watch_history_config = [&](const mpvx::WatchHistoryConfig& c) { pushed.push_back(c); };
+        rt.prune_missing_watch_history = [&](std::function<void(std::size_t)> done) {
+            ++prune_calls;
+            if (done) done(3);
+        };
+    });
+    h.tall();
+
+    // Playback -> Resume group fields exist and propagate live
+    h.settings->open(mpvx::SettingsPage::Playback);
+    h.advance(300);
+    const auto rewind_id = field("playback", "resume_rewind_s");
+    const auto start_cap_id = field("playback", "resume_start_cap_s");
+    REQUIRE(h.row(rewind_id).has_value());
+    REQUIRE(h.row(start_cap_id).has_value());
+
+    h.ui->invoke_setting_number_changed(rewind_id, 5.0f);
+    REQUIRE(h.store->config().playback.resume_rewind_s == 5);
+    REQUIRE_FALSE(pushed.empty());
+
+    h.ui->invoke_setting_number_changed(start_cap_id, 90.0f);
+    REQUIRE(h.store->config().playback.resume_start_cap_s == 90);
+    REQUIRE(pushed.back().policy.start_max_sec == 90.0);
+
+    // Library -> Watch history controls + Prune missing history action & toast
+    h.settings->open(mpvx::SettingsPage::Library);
+    h.advance(300);
+    const auto track_id = field("library", "record_watch_history");
+    const auto prune_id = field("library", "prune_missing_watch_history");
+    REQUIRE(h.row(track_id).has_value());
+    REQUIRE(h.row(prune_id).has_value());
+
+    h.ui->invoke_setting_bool_changed(track_id, false);
+    REQUIRE_FALSE(h.store->config().library.record_watch_history);
+    REQUIRE_FALSE(pushed.back().record_watch_history);
+
+    h.ui->invoke_setting_action(prune_id);
+    REQUIRE(prune_calls == 1);
+    REQUIRE(std::string(h.ui->get_toast_text()) == "Removed 3 missing entries from watch history.");
 }

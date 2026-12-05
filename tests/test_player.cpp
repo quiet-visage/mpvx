@@ -1,6 +1,7 @@
 #include "mpvx/core.hpp"
 #include "mpvx/player.hpp"
 #include "mpvx/renderer.hpp"
+#include "mpvx/watch_history.hpp"
 
 #include <mpv/client.h>
 #include <mpv/stream_cb.h>
@@ -10,6 +11,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <mutex>
@@ -300,10 +303,12 @@ TEST_CASE("Player LoopMode transitions", "[player][loop]") {
     REQUIRE(player.loop_mode() == mpvx::LoopMode::File);
     REQUIRE(wait_mpv_prop_equals(player.handle(), "loop-file", "inf"));
 
-    // File -> Playlist
+    // File -> Playlist. With fewer than two mpv entries mpvx wraps its own queue, so mpv's
+    // loop-playlist stays off (docs/playlists-queue-spec.md §3.5, R1).
     REQUIRE(player.set_loop_mode(mpvx::LoopMode::Playlist).has_value());
     REQUIRE(player.loop_mode() == mpvx::LoopMode::Playlist);
-    REQUIRE(wait_mpv_prop_equals(player.handle(), "loop-playlist", "inf"));
+    REQUIRE(wait_mpv_prop_equals(player.handle(), "loop-file", "no"));
+    REQUIRE(wait_mpv_prop_equals(player.handle(), "loop-playlist", "no"));
 
     // Playlist -> Off
     REQUIRE(player.set_loop_mode(mpvx::LoopMode::Off).has_value());
@@ -682,5 +687,311 @@ TEST_CASE("Player tells playlist advance from real idleness", "[player][state][m
     REQUIRE(idle_active_at_idle.size() >= 2);
     REQUIRE_FALSE(idle_active_at_idle.front()); // advancing to entry 2 is not idleness
     REQUIRE(idle_active_at_idle.back());        // the playlist ran out
+    player.shutdown();
+}
+
+// ------------------------------------------------------------------ end of file (§3.3, §3.5)
+
+namespace {
+
+// A short silent PCM WAV (seekable, unlike lavfi sources), written to the system temp dir.
+std::string write_silent_wav(const std::string& name, double seconds) {
+    const std::string path = (std::filesystem::temp_directory_path() / name).string();
+    constexpr uint32_t sample_rate = 8000;
+    const auto num_samples = static_cast<uint32_t>(sample_rate * seconds);
+    const uint32_t data_size = num_samples;
+    const uint32_t riff_size = 36 + data_size;
+    constexpr uint32_t fmt_size = 16;
+    constexpr uint16_t audio_format = 1;
+    constexpr uint16_t num_channels = 1;
+    constexpr uint32_t byte_rate = sample_rate;
+    constexpr uint16_t block_align = 1;
+    constexpr uint16_t bits_per_sample = 8;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write("RIFF", 4);
+    out.write(reinterpret_cast<const char*>(&riff_size), 4);
+    out.write("WAVEfmt ", 8);
+    out.write(reinterpret_cast<const char*>(&fmt_size), 4);
+    out.write(reinterpret_cast<const char*>(&audio_format), 2);
+    out.write(reinterpret_cast<const char*>(&num_channels), 2);
+    out.write(reinterpret_cast<const char*>(&sample_rate), 4);
+    out.write(reinterpret_cast<const char*>(&byte_rate), 4);
+    out.write(reinterpret_cast<const char*>(&block_align), 2);
+    out.write(reinterpret_cast<const char*>(&bits_per_sample), 2);
+    out.write("data", 4);
+    out.write(reinterpret_cast<const char*>(&data_size), 4);
+    std::vector<char> silence(data_size, static_cast<char>(0x80));
+    out.write(silence.data(), static_cast<std::streamsize>(silence.size()));
+    return path;
+}
+
+template <typename Pred>
+bool wait_for(Pred pred, int budget_ms = 4000) {
+    for (int waited = 0; waited < budget_ms; waited += 10) {
+        if (pred()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return pred();
+}
+
+struct EofProbe {
+    std::atomic<int> count{0};
+    std::atomic<bool> on_test_thread{false};
+    std::thread::id test_thread = std::this_thread::get_id();
+    mpvx::PlayerCallbacks callbacks() {
+        mpvx::PlayerCallbacks cbs;
+        cbs.on_eof_reached = [this] {
+            if (std::this_thread::get_id() == test_thread) on_test_thread.store(true);
+            count.fetch_add(1);
+        };
+        return cbs;
+    }
+};
+
+} // namespace
+
+TEST_CASE("End of file is reported once per end and re-armed by a replay", "[player][eof]") {
+    const std::string wav = write_silent_wav("mpvx_test_eof_0_6s.wav", 0.6);
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+    EofProbe probe;
+    player.set_callbacks(probe.callbacks());
+
+    REQUIRE(player.load_file(wav).has_value());
+    REQUIRE(wait_for([&] { return probe.count.load() == 1; }));
+    // keep-open=yes: still loaded, paused on the last frame, and reported only once.
+    REQUIRE(player.is_file_loaded());
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    REQUIRE(probe.count.load() == 1);
+
+    // play() at EOF restarts from 0:00 (Player::play), which re-arms detection.
+    REQUIRE(player.is_paused());
+    REQUIRE(player.play().has_value());
+    REQUIRE(wait_for([&] { return probe.count.load() == 2; }));
+    REQUIRE_FALSE(probe.on_test_thread.load());  // event thread; main.cpp marshals it (R6)
+    player.shutdown();
+}
+
+TEST_CASE("Loop file never reports the end of the file", "[player][eof]") {
+    const std::string wav = write_silent_wav("mpvx_test_eof_loopfile.wav", 0.3);
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+    EofProbe probe;
+    player.set_callbacks(probe.callbacks());
+    REQUIRE(player.set_loop_mode(mpvx::LoopMode::File).has_value());
+    REQUIRE(player.load_file(wav).has_value());
+    REQUIRE(wait_for([&] { return player.is_file_loaded(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));  // several loops
+    REQUIRE(probe.count.load() == 0);
+    player.shutdown();
+}
+
+TEST_CASE("R1: Loop playlist with one file still reaches the end of the file", "[player][eof][regression][R1]") {
+    // mpvx owns the queue, so mpv's loop-playlist would reload the single file forever and
+    // "Loop queue" would never advance (docs/playlists-queue-spec.md §3.5).
+    const std::string wav = write_silent_wav("mpvx_test_eof_loopplaylist.wav", 0.4);
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+    EofProbe probe;
+    player.set_callbacks(probe.callbacks());
+    REQUIRE(player.set_loop_mode(mpvx::LoopMode::Playlist).has_value());
+    REQUIRE(player.load_file(wav).has_value());
+    REQUIRE(wait_for([&] { return probe.count.load() == 1; }));
+    REQUIRE(player.playlist_count() == 1);
+    REQUIRE(player.loop_mode() == mpvx::LoopMode::Playlist);
+    REQUIRE(wait_mpv_prop_equals(player.handle(), "loop-playlist", "no"));
+
+    // A URL mpv expands itself (several mpv entries) still loops in mpv.
+    const char* append[] = {"loadfile", wav.c_str(), "append", nullptr};
+    REQUIRE(mpv_command(player.handle(), append) >= 0);
+    REQUIRE(wait_for([&] { return player.playlist_count() == 2; }));
+    REQUIRE(wait_mpv_prop_equals(player.handle(), "loop-playlist", "inf"));
+    player.shutdown();
+}
+
+TEST_CASE("R6: A file replaced before its end reports no end; the new file's end is reported", "[player][eof][regression][R6]") {
+    const std::string long_wav = write_silent_wav("mpvx_test_eof_long.wav", 3.0);
+    const std::string short_wav = write_silent_wav("mpvx_test_eof_short.wav", 0.4);
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+    REQUIRE(mpv_stream_cb_add_ro(player.handle(), "slowfail", nullptr, slowfail_open) >= 0);
+    EofProbe probe;
+    player.set_callbacks(probe.callbacks());
+
+    REQUIRE(player.load_file(long_wav).has_value());
+    REQUIRE(wait_for([&] { return player.is_file_loaded(); }));
+    // Replaced by an open that fails: the long file never reached its end.
+    REQUIRE(player.load_file("slowfail://x").has_value());
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    REQUIRE(probe.count.load() == 0);
+
+    REQUIRE(player.load_file(short_wav).has_value());
+    REQUIRE(wait_for([&] { return probe.count.load() == 1; }));
+    player.shutdown();
+}
+
+TEST_CASE("Resume via set_pending_resume starts at target and guards can_record_progress", "[player][resume]") {
+    const std::string wav = write_silent_wav("mpvx_test_resume_5s.wav", 5.0);
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+
+    std::atomic<bool> saw_zero_recordable{false};
+    std::atomic<double> first_recordable_pos{-1.0};
+    mpvx::PlayerCallbacks cbs;
+    cbs.on_time_pos = [&](double pos) {
+        if (player.can_record_progress()) {
+            double expected = -1.0;
+            first_recordable_pos.compare_exchange_strong(expected, pos);
+            if (pos < 2.0) {
+                saw_zero_recordable.store(true);
+            }
+        }
+    };
+    player.set_callbacks(std::move(cbs));
+
+    player.set_pending_resume(2.5);
+    REQUIRE(player.load_file(wav).has_value());
+    REQUIRE(player.current_path() == wav);
+    REQUIRE_FALSE(player.can_record_progress());
+
+    REQUIRE(wait_for([&] { return player.can_record_progress() && first_recordable_pos.load() >= 0.0; }, 5000));
+    REQUIRE_FALSE(saw_zero_recordable.load());
+    REQUIRE(first_recordable_pos.load() >= 2.0);
+    REQUIRE(player.time_pos() >= 2.0);
+
+    REQUIRE(player.stop().has_value());
+    REQUIRE(player.current_path().empty());
+    REQUIRE_FALSE(player.can_record_progress());
+    player.shutdown();
+}
+
+TEST_CASE("Fallback set_pending_resume after load_file seeks to target", "[player][resume]") {
+    const std::string wav = write_silent_wav("mpvx_test_resume_fallback_5s.wav", 5.0);
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+
+    REQUIRE(player.load_file(wav).has_value());
+    player.set_pending_resume(2.5);
+    REQUIRE(wait_for([&] { return player.can_record_progress() && player.time_pos() >= 2.0; }, 5000));
+    player.shutdown();
+}
+
+TEST_CASE("Atomic progress_snapshot stress under rapid load_file switching never crosses file A/B",
+          "[player][snapshot]") {
+    const std::string wav_a = write_silent_wav("mpvx_test_snap_a_2s.wav", 2.0);
+    const std::string wav_b = write_silent_wav("mpvx_test_snap_b_6s.wav", 6.0);
+    const std::string key_a = mpvx::history_key_for(wav_a);
+    const std::string key_b = mpvx::history_key_for(wav_b);
+
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> mismatches{0};
+    auto check_snap = [&](const mpvx::PlaybackProgressSnapshot& s) {
+        if (!s.can_record || s.duration_sec <= 0.0) return;
+        if (s.canonical_key == key_a && s.duration_sec > 3.5) {
+            mismatches.fetch_add(1, std::memory_order_relaxed);
+        } else if (s.canonical_key == key_b && s.duration_sec < 3.5) {
+            mismatches.fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+
+    mpvx::PlayerCallbacks cbs;
+    cbs.on_time_pos = [&](double) { check_snap(player.progress_snapshot()); };
+    player.set_callbacks(std::move(cbs));
+
+    std::thread reader([&]() {
+        while (!stop.load(std::memory_order_relaxed)) {
+            check_snap(player.progress_snapshot());
+        }
+    });
+
+    for (int i = 0; i < 12; ++i) {
+        REQUIRE(player.load_file((i % 2 == 0) ? wav_a : wav_b).has_value());
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    }
+    REQUIRE(wait_for([&] {
+        const auto s = player.progress_snapshot();
+        return s.can_record && s.canonical_key == key_b && s.duration_sec > 5.0;
+    }, 5000));
+
+    stop.store(true, std::memory_order_relaxed);
+    reader.join();
+    REQUIRE(mismatches.load() == 0);
+    player.shutdown();
+}
+
+TEST_CASE("Resumed video clears start= so LoopMode::File wraps to 0:00 and superseded loads preserve resume",
+          "[player][resume][loop][B2][B8]") {
+    const std::string wav_a = write_silent_wav("mpvx_test_loop_a.wav", 3.0);
+    const std::string wav_b = write_silent_wav("mpvx_test_loop_b.wav", 3.0);
+
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+    REQUIRE(player.set_loop_mode(mpvx::LoopMode::File).has_value());
+
+    // Superseded load: load wav_a then immediately replace with resumed wav_b (B2)
+    REQUIRE(player.load_file(wav_a).has_value());
+    player.set_pending_resume(2.2);
+    REQUIRE(player.load_file(wav_b).has_value());
+
+    REQUIRE(wait_for([&] {
+        const auto s = player.progress_snapshot();
+        return s.can_record && s.canonical_key == mpvx::history_key_for(wav_b) && s.position_sec >= 1.8;
+    }, 5000));
+
+    // start= must be cleared to "none" after resume settles (B8)
+    REQUIRE(wait_mpv_prop_equals(player.handle(), "start", "none"));
+
+    // After looping past the 3.0s end, playback must wrap near 0:00 (not 2.2s)
+    REQUIRE(wait_for([&] {
+        const auto s = player.progress_snapshot();
+        return s.can_record && s.position_sec < 1.2;
+    }, 5000));
+
+    player.shutdown();
+}
+
+TEST_CASE("Multi-item mpv playlist attributes progress_snapshot to active item path",
+          "[player][playlist][B10]") {
+    const std::string wav_a = write_silent_wav("mpvx_test_pl_item1.wav", 2.0);
+    const std::string wav_b = write_silent_wav("mpvx_test_pl_item2.wav", 4.0);
+    const std::string key_b = mpvx::history_key_for(wav_b);
+
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+
+    REQUIRE(player.load_file(wav_a).has_value());
+    REQUIRE(wait_for([&] { return player.is_file_loaded(); }, 5000));
+
+    const char* append[] = {"loadfile", wav_b.c_str(), "append", nullptr};
+    REQUIRE(mpv_command(player.handle(), append) >= 0);
+    REQUIRE(wait_for([&] { return player.playlist_count() == 2; }, 5000));
+
+    REQUIRE(player.playlist_next().has_value());
+    REQUIRE(wait_for([&] {
+        const auto s = player.progress_snapshot();
+        return s.can_record && s.canonical_key == key_b && s.duration_sec > 3.0;
+    }, 5000));
+
     player.shutdown();
 }

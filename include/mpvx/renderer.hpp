@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -122,6 +123,9 @@ public:
     [[nodiscard]] int height() const noexcept { return unpack_h(target_.load(std::memory_order_relaxed)); }
     [[nodiscard]] bool is_initialized() const noexcept { return render_ctx_ != nullptr; }
     [[nodiscard]] Stats stats() const noexcept;
+    // Refcounted snapshot of the most recently rendered non-discarded video frame, or nullopt
+    // before the first frame / after suspend_output() / resume_output(NextFrame) / shutdown().
+    [[nodiscard]] std::optional<FrameBuffer> latest_frame() const;
 
     void notify_update() noexcept;
     void render_frame();
@@ -166,6 +170,9 @@ private:
 
     std::mutex cb_mutex_;
     FrameCallback frame_callback_;
+
+    mutable std::mutex latest_frame_mutex_;
+    FrameBuffer latest_frame_{};
 };
 
 } // namespace mpvx

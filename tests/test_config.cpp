@@ -366,6 +366,24 @@ TEST_CASE("Range clamp and enum names", "[config]") {
     REQUIRE(mpvx::set_field(c, field("video", "hwdec"), true).status == mpvx::SetStatus::Invalid);
 }
 
+TEST_CASE("Builtin theme config round-trip and fallback", "[config][themes]") {
+    const auto parsed = mpvx::parse_config(
+        "[interface]\nappearance = \"light\"\ndark_theme = \"nord\"\nlight_theme = \"solarized-light\"\n");
+    REQUIRE_FALSE(mpvx::has_errors_or_warnings(parsed.problems));
+    REQUIRE(parsed.config.interface.appearance == mpvx::Appearance::Light);
+    REQUIRE(parsed.config.interface.dark_theme == mpvx::DarkTheme::Nord);
+    REQUIRE(parsed.config.interface.light_theme == mpvx::LightTheme::SolarizedLight);
+
+    const std::string saved = mpvx::serialize_config(parsed.config, parsed.passthrough);
+    REQUIRE(saved.find("dark_theme = \"nord\"\n") != std::string::npos);
+    REQUIRE(saved.find("light_theme = \"solarized-light\"\n") != std::string::npos);
+
+    const auto bad = mpvx::parse_config("[interface]\ndark_theme = \"nonexistent\"\nlight_theme = \"nope\"\n");
+    REQUIRE(mpvx::has_errors_or_warnings(bad.problems));
+    REQUIRE(bad.config.interface.dark_theme == mpvx::DarkTheme::Obsidian);
+    REQUIRE(bad.config.interface.light_theme == mpvx::LightTheme::Alabaster);
+}
+
 TEST_CASE("Passthrough survives save", "[config]") {
     const auto r = mpvx::parse_config(
         "schema = 1\nfuture_root = 7\n[playback]\nseek_step_s = 10\nfuture_key = [\"a\", # c\n  \"b\"]\n"
@@ -649,4 +667,71 @@ TEST_CASE("gdrive:// URIs parse and format", "[config][roots][cloud]") {
         REQUIRE_FALSE(mpvx::parse_cloud_uri(bad).has_value());
     }
     REQUIRE(mpvx::drive_history_key("abc") == "gdrive:abc");
+}
+
+TEST_CASE("Watch history and resume config fields round-trip, clamp ranges, and hot-reload into LibraryService",
+          "[config][watch_history]") {
+    const std::string toml =
+        "[playback]\n"
+        "resume = false\n"
+        "resume_rewind_s = 7\n"
+        "resume_start_pct = 10\n"
+        "resume_start_cap_s = 90\n"
+        "watched_end_pct = 8\n"
+        "watched_end_cap_s = 180\n"
+        "\n"
+        "[library]\n"
+        "record_watch_history = false\n"
+        "capture_playback_frames = false\n"
+        "max_history_entries = 2500\n"
+        "history_flush_interval_s = 25\n";
+
+    const auto loaded = mpvx::parse_config(toml);
+    REQUIRE_FALSE(mpvx::has_errors_or_warnings(loaded.problems));
+    CHECK_FALSE(loaded.config.playback.resume);
+    CHECK(loaded.config.playback.resume_rewind_s == 7);
+    CHECK(loaded.config.playback.resume_start_pct == 10);
+    CHECK(loaded.config.playback.resume_start_cap_s == 90);
+    CHECK(loaded.config.playback.watched_end_pct == 8);
+    CHECK(loaded.config.playback.watched_end_cap_s == 180);
+    CHECK_FALSE(loaded.config.library.record_watch_history);
+    CHECK_FALSE(loaded.config.library.capture_playback_frames);
+    CHECK(loaded.config.library.max_history_entries == 2500);
+    CHECK(loaded.config.library.history_flush_interval_s == 25);
+
+    const std::string back_text = mpvx::serialize_config(loaded.config, {});
+    const auto back = mpvx::parse_config(back_text);
+    REQUIRE(back.config == loaded.config);
+
+    // Out-of-range values clamp cleanly
+    const auto clamped = mpvx::parse_config(
+        "[playback]\n"
+        "resume_rewind_s = 999\n"
+        "resume_start_pct = 80\n"
+        "watched_end_pct = 0\n"
+        "[library]\n"
+        "max_history_entries = 5\n"
+        "history_flush_interval_s = 2\n");
+    CHECK(clamped.config.playback.resume_rewind_s == 15);
+    CHECK(clamped.config.playback.resume_start_pct == 25);
+    CHECK(clamped.config.playback.watched_end_pct == 1);
+    CHECK(clamped.config.library.max_history_entries == 100);
+    CHECK(clamped.config.library.history_flush_interval_s == 5);
+    CHECK(mpvx::all_fields_valid(clamped.config));
+
+    // ConfigBridge -> LibraryService live policy propagation
+    const mpvx::WatchHistoryConfig whc = mpvx::app::watch_history_config(loaded.config);
+    CHECK_FALSE(whc.resume_enabled);
+    CHECK_FALSE(whc.record_watch_history);
+    CHECK_FALSE(whc.capture_playback_frames);
+    CHECK(whc.max_history_entries == 2500);
+    CHECK(whc.history_flush_interval_ms == 25000);
+    CHECK(whc.policy.start_ratio == 0.10);
+    CHECK(whc.policy.start_max_sec == 90.0);
+    CHECK(whc.policy.end_ratio == 0.08);
+    CHECK(whc.policy.end_max_sec == 180.0);
+
+    mpvx::LibraryService lib;
+    lib.set_watch_history_config(whc);
+    CHECK(lib.watch_history_config() == whc);
 }

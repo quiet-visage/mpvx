@@ -141,7 +141,7 @@ TEST_CASE("Defaults match legacy key-scope", "[keymap]") {
 }
 
 TEST_CASE("Action table is generated from the annotations", "[keymap][reflect]") {
-    STATIC_REQUIRE(mpvx::kActionCount == 41);  // +7 library focus actions (glass spec §11.1)
+    STATIC_REQUIRE(mpvx::kActionCount == 48);  // +7 library focus actions (glass spec §11.1)
     const auto& m = mpvx::action_meta(Action::CycleAudioTrack);
     REQUIRE(std::string_view(m.key) == "cycle_audio_track");
     REQUIRE(std::string_view(m.label) == "Cycle audio track");
@@ -262,7 +262,9 @@ TEST_CASE("Text-field rule", "[keymap][ui]") {
     int settings = 0;
     int focus = 0;
     auto keys = mpvx::app::KeyController::install(ui, mpvx::Keymap::defaults(),
-                                                  {.default_speed = {}, .open_settings = [&] { ++settings; }, .back_in_settings = {}});
+                                                  {.default_speed = {}, .open_settings = [&] { ++settings; }, .back_in_settings = {},
+                                                   .toggle_autoplay = {}, .dismiss_end_hud = {},
+                                                   .add_to_playlist = {}, .toggle_queue = {}});
     ui->on_picker_navigate_up([&] { ++focus; });
     KeyContext ctx{AppViewMode::Picker, MiniState::Hidden, false, true, false};
     REQUIRE_FALSE(keys->handle({"/", false, false, false, false, false}, ctx));
@@ -317,6 +319,73 @@ TEST_CASE("Player keys execute the same callbacks as before", "[keymap][ui]") {
     ui->set_is_fullscreen(false);
     press(Escape);
     REQUIRE(to_picker == 1);
+}
+
+TEST_CASE("R9: On the End HUD, Space and Enter act on it and Esc dismisses it first", "[keymap][ui][regression][R9]") {
+    // docs/playlists-queue-spec.md §4.3: Space must not toggle pause under the HUD, and Esc
+    // dismisses it without leaving the player (a new Back layer before fullscreen / library).
+    ensure_slint_testing_backend();
+    auto ui = MainWindow::create();
+    int dismissed = 0;
+    int toggled_autoplay = 0;
+    auto keys = mpvx::app::KeyController::install(
+        ui, mpvx::Keymap::defaults(),
+        {.default_speed = {},
+         .open_settings = {},
+         .back_in_settings = {},
+         .toggle_autoplay = [&] { ++toggled_autoplay; },
+         .dismiss_end_hud =
+             [&] {
+                 if (!ui->get_end_hud_visible()) return false;
+                 ++dismissed;
+                 ui->set_end_hud_active(false);
+                 return true;
+             },
+         .add_to_playlist = {},
+         .toggle_queue = {}});
+    ui->set_view_mode(AppViewMode::Player);
+    ui->set_end_hud_active(true);
+    ui->set_end_hud_has_next(true);
+    REQUIRE(ui->get_end_hud_visible());
+    int play_pause = 0;
+    int play_next = 0;
+    int replay = 0;
+    int to_picker = 0;
+    ui->on_play_pause_clicked([&] { ++play_pause; });
+    ui->on_end_hud_play_next([&] { ++play_next; });
+    ui->on_end_hud_replay([&] { ++replay; });
+    ui->on_return_to_picker_clicked([&] { ++to_picker; });
+    auto press = [&](std::u8string_view k) {
+        ui->window().dispatch_key_press_event(slint::SharedString(sv(k)));
+        ui->window().dispatch_key_release_event(slint::SharedString(sv(k)));
+    };
+    using namespace slint::platform::key_codes;
+    press(u8" ");
+    press(Return);
+    REQUIRE(play_next == 2);
+    REQUIRE(play_pause == 0);
+    ui->set_end_hud_has_next(false);  // end-of-queue form: the primary button is Replay
+    press(u8" ");
+    REQUIRE(replay == 1);
+    REQUIRE(play_pause == 0);
+
+    press(Escape);
+    REQUIRE(dismissed == 1);
+    REQUIRE(to_picker == 0);
+    REQUIRE_FALSE(ui->get_end_hud_visible());
+    press(u8" ");  // HUD gone: Space is Play / Pause again
+    REQUIRE(play_pause == 1);
+    press(Escape);
+    REQUIRE(to_picker == 1);
+
+    // The HUD shows only in the full player: never over the library or in the mini tile.
+    ui->set_end_hud_active(true);
+    ui->set_view_mode(AppViewMode::Picker);
+    ui->set_mini_state(MiniState::Tile);
+    REQUIRE_FALSE(ui->get_end_hud_visible());
+
+    REQUIRE(keys->execute(mpvx::Action::ToggleAutoplay, KeyContext{AppViewMode::Picker, MiniState::Hidden, false, false, false}));
+    REQUIRE(toggled_autoplay == 1);
 }
 
 TEST_CASE("File semantics", "[keymap][config]") {

@@ -1,4 +1,6 @@
 import { Palette } from "std-widgets.slint";
+import { ThemePalette, ThemePresets } from "themes.slint";
+export { ThemePalette, ThemePresets }
 
 export enum LoopMode {
     Off,
@@ -21,6 +23,8 @@ export enum ActivePopover {
     Chapters,
     Settings,
     AppMenu,
+    AddToPlaylist,   // docs/playlists-queue-spec.md §5.3
+    Queue,           // Up Next (§3.9)
 }
 
 export struct TrackItem {
@@ -61,8 +65,10 @@ export enum AppViewMode {
 export enum PickerNavKind {
     Home,
     ContinueWatching,
+    History,
     Recent,
     Folder,
+    Playlist,   // docs/playlists-queue-spec.md §5.6 (mirrors mpvx::LibraryNavKind)
 }
 
 export enum PickerSortMode {
@@ -80,6 +86,7 @@ export struct VideoEntry {
     duration-sec: float,
     position-sec: float,
     progress: float,
+    resumable: bool,
     watched: bool,
     thumbnail: image,
     has-thumbnail: bool,
@@ -96,6 +103,34 @@ export struct VideoEntry {
     // Scan generation, set only while the thumbnail is missing: each rescan resets the thumbnail
     // queue, and a new value makes a reused card (no init) ask again.
     thumb-request: int,
+    // Playlist views (docs/playlists-queue-spec.md §5.6): the playlist entry (unique even when a
+    // video is in the playlist twice), and an entry whose file is gone.
+    entry-id: string,
+    unavailable: bool,
+    unavailable-reason: string,
+}
+
+// Add-to-playlist popover rows (docs/playlists-queue-spec.md §5.3).
+export struct PlaylistRow {
+    id: string,
+    name: string,
+    count-text: string,   // "1 video" / "N videos"
+    contains: bool,       // ✓: already holds the video
+    create: bool,         // the "Create <name>" row
+}
+
+// Up Next popover rows (docs/playlists-queue-spec.md §3.9).
+export struct QueueRow {
+    title: string,
+    current: bool,   // playing now: raised, no remove button
+    past: bool,      // before the current entry: dimmed
+}
+
+// Sidebar Playlists section (§5.6).
+export struct SidebarPlaylist {
+    id: string,
+    name: string,
+    count-text: string,
 }
 
 export struct FolderNode {
@@ -236,66 +271,68 @@ export global Theme {
     in property <bool> cpu-blur-allowed: false;
     // Appearance (§4.1): 0 system, 1 dark, 2 light (mirrors mpvx::Appearance).
     in property <int> appearance: 0;
+    // Builtin theme presets per polarity (mirror mpvx::DarkTheme / mpvx::LightTheme).
+    in property <int> dark-theme: 0;
+    in property <int> light-theme: 0;
     in property <bool> reduce-transparency: false;
     in property <bool> ambient-enabled: true;
-    // True for one frame during an appearance switch: motion tokens drop to 0 so every surface
-    // cuts at once instead of fading one by one (§14 E15).
+    // True for one frame during an appearance/theme switch: motion tokens drop to 0 so every
+    // surface cuts at once instead of fading one by one (§14 E15).
     in-out property <bool> switching: false;
     // Window size, kept current by MainWindow. A MenuSheet popup covers the whole window so it
     // can animate its own close (glass spec §19.5).
     in-out property <length> window-width: 1280px;
     in-out property <length> window-height: 800px;
 
-    // --- Derived mode ---
+    // --- Derived mode & active palette ---
     out property <bool> dark: root.appearance == 1
         || (root.appearance == 0 && Palette.color-scheme != ColorScheme.light);
+    out property <ThemePalette> palette: root.dark
+        ? ThemePresets.dark-palette(root.dark-theme)
+        : ThemePresets.light-palette(root.light-theme);
     out property <bool> glass: !root.reduce-transparency
         && (root.render-tier == 1 || (root.render-tier == 2 && root.cpu-blur-allowed));
     out property <bool> animate-ambient: root.render-tier == 1 && !root.switching;
     out property <length> glass-blur: root.glass ? 24px : 0px;
 
     // --- Surfaces (§4.2) ---
-    out property <color> canvas-bg: root.dark ? #07080b : #f5f2ec;
-    // Light chrome is whiter and more opaque than the paper, so floating bars read as objects.
-    // Neutral (canvas-hued), translucent chrome: the spatial bleed tints the sidebar, rail,
-    // popovers and settings identically instead of each surface carrying its own cast.
-    out property <color> glass-chrome: root.dark ? #0e0f1380 : #ffffffc7;
-    out property <color> glass-chrome-solid: root.dark ? #101115f2 : #fffffffa;
-    // No blur (software renderer, CPU raster without permission, a surface mid-resize): still
-    // translucent, so the bleed tints every surface alike. Only Reduce transparency is solid.
-    out property <color> glass-chrome-noblur: root.dark ? #0e0f13b8 : #ffffffd9;
+    out property <color> canvas-bg: root.palette.canvas-bg;
+    out property <color> glass-chrome: root.palette.glass-chrome;
+    out property <color> glass-chrome-solid: root.palette.glass-chrome-solid;
+    out property <color> glass-chrome-noblur: root.palette.glass-chrome-noblur;
     out property <color> chrome-fill: root.glass ? root.glass-chrome
         : root.reduce-transparency ? root.glass-chrome-solid : root.glass-chrome-noblur;
-    out property <color> glass-card: root.dark ? #ffffff08 : #ffffff99;
-    out property <color> glass-card-raised: root.dark ? #ffffff12 : #ffffffd9;
-    out property <color> glass-raised: root.dark ? #ffffff14 : #ffffffe6;
-    out property <color> glass-hover: root.dark ? #ffffff0d : #1c19170a;
-    out property <color> hairline: root.dark ? #ffffff14 : #1c19171f;
-    out property <color> hairline-strong: root.dark ? #ffffff33 : #1c191733;
-    out property <color> specular: root.dark ? #ffffff1f : #ffffffe6;
-    out property <color> specular-strong: root.dark ? #ffffff38 : #ffffff;
-    out property <color> field-bg: root.dark ? #ffffff10 : #1c19170a;
-    out property <color> field-bg-hover: root.dark ? #ffffff1a : #1c191712;
-    out property <color> field-bg-pressed: root.dark ? #ffffff26 : #1c19171f;
-    out property <color> field-bg-disabled: root.dark ? #ffffff08 : #1c191705;
-    out property <color> subtle-fill: root.dark ? #ffffff0a : #1c191708;
-    out property <color> knob: #ffffff;
-    out property <color> lift-shadow: root.dark ? #00000073 : #1c191726;
-    out property <color> shadow-strong: root.dark ? #000000cc : #1c191766;
-    out property <color> shadow-soft: root.dark ? #00000099 : #1c191740;
-    out property <color> rail-shadow: root.dark ? #00000066 : #1c19171f;
-    // Opacity of the spatial bleed over the canvas (§6): rich in dark, a watercolor tint in light.
-    out property <float> bleed-strength: root.dark ? 0.62 : 0.20;
+    out property <color> glass-card: root.palette.glass-card;
+    out property <color> glass-card-raised: root.palette.glass-card-raised;
+    out property <color> glass-raised: root.palette.glass-raised;
+    out property <color> glass-hover: root.palette.glass-hover;
+    out property <color> hairline: root.palette.hairline;
+    out property <color> hairline-strong: root.palette.hairline-strong;
+    out property <color> specular: root.palette.specular;
+    out property <color> specular-strong: root.palette.specular-strong;
+    out property <color> field-bg: root.palette.field-bg;
+    out property <color> field-bg-hover: root.palette.field-bg-hover;
+    out property <color> field-bg-pressed: root.palette.field-bg-pressed;
+    out property <color> field-bg-disabled: root.palette.field-bg-disabled;
+    out property <color> subtle-fill: root.palette.subtle-fill;
+    out property <color> knob: root.palette.knob;
+    out property <color> lift-shadow: root.palette.lift-shadow;
+    out property <color> shadow-strong: root.palette.shadow-strong;
+    out property <color> shadow-soft: root.palette.shadow-soft;
+    out property <color> rail-shadow: root.palette.rail-shadow;
+    // Opacity of the spatial bleed over the canvas (§6): tuned per theme.
+    out property <float> bleed-strength: root.palette.bleed-strength;
 
     // --- Text, icons, accent ---
-    out property <color> text-primary: root.dark ? #f5f5f4 : #1c1917;
-    out property <color> text-secondary: root.dark ? #d6d3d1 : #44403c;
-    out property <color> text-muted: root.dark ? #a8a29e : #6b645e;
+    out property <color> text-primary: root.palette.text-primary;
+    out property <color> text-secondary: root.palette.text-secondary;
+    out property <color> text-muted: root.palette.text-muted;
     out property <color> icon-primary: root.text-primary;
-    out property <color> icon-muted: root.dark ? #ffffff99 : #1c191799;
-    out property <color> icon-disabled: root.dark ? #ffffff40 : #1c191740;
+    out property <color> icon-muted: root.palette.icon-muted;
+    out property <color> icon-disabled: root.palette.icon-disabled;
     // Accent is reserved for focus rings, toggles, links and key capture (§8.3).
-    out property <color> accent: root.dark ? #818cf8 : #4f46e5;
+    out property <color> accent: root.palette.accent;
+    out property <color> text-on-accent: root.palette.text-on-accent;
     out property <color> icon-accent: root.accent;
     out property <color> focus-ring: root.accent;
 
@@ -323,44 +360,44 @@ export global Theme {
     out property <color> media-grip: #ffffff66;
     out property <color> media-specular: #ffffff1f;
     out property <color> media-specular-strong: #ffffff38;
-    out property <color> media-accent: #818cf8;
+    out property <color> media-accent: root.palette.media-accent;
     out property <brush> hud-gradient-top: @linear-gradient(180deg, #000000bf 0%, #00000059 55%, #00000000 100%);
     out property <brush> hud-gradient-bottom: @linear-gradient(0deg, #000000d9 0%, #00000073 55%, #00000000 100%);
 
-    // --- Legacy names, kept as aliases so existing components follow the new system ---
+    // --- Derived & legacy tokens (all follow the active palette) ---
     out property <color> window-border: root.hairline;
     out property <color> popover-bg: root.chrome-fill;
     out property <color> popover-border: root.hairline;
     out property <color> popover-item-hover: root.glass-hover;
-    out property <color> popover-item-active: root.glass-raised;   // elevation, not indigo (§8.1)
+    out property <color> popover-item-active: root.glass-raised;   // elevation, not accent (§8.1)
     out property <color> btn-circle-idle: transparent;
-    out property <color> btn-circle-hover: root.dark ? #ffffff1f : #1c191714;
-    out property <color> btn-circle-pressed: root.dark ? #ffffff33 : #1c191724;
+    out property <color> btn-circle-hover: root.palette.btn-circle-hover;
+    out property <color> btn-circle-pressed: root.palette.btn-circle-pressed;
     out property <color> btn-circle-active: root.glass-raised;
     out property <color> seek-track: root.media-track;
     out property <color> seek-fill: root.media-fill;
-    out property <color> seek-ab-fill: #818cf84d;
+    out property <color> seek-ab-fill: root.media-accent.transparentize(0.70);
     out property <color> picker-bg: root.canvas-bg;
     out property <color> sidebar-bg: root.chrome-fill;
     out property <color> sidebar-border: root.hairline;
-    out property <color> card-bg: root.dark ? #0f1117 : #ebe7e0;     // thumbnail placeholder
+    out property <color> card-bg: root.palette.card-bg;           // thumbnail placeholder
     out property <color> card-border: root.hairline;
     out property <color> card-border-hover: root.hairline-strong;
     out property <color> progress-track: root.media-track;
-    out property <color> progress-fill: root.media-fill;              // white, like the seek bar
+    out property <color> progress-fill: root.media-fill;          // white, like the seek bar
     out property <color> pill-bg: root.media-chip;
     out property <color> mini-scrim: root.media-scrim;
     out property <color> settings-row-hover: root.glass-hover;
-    out property <color> settings-flash: root.dark ? #818cf833 : #4f46e529;
-    out property <color> toggle-track-off: root.dark ? #ffffff26 : #1c191726;
+    out property <color> settings-flash: root.accent.transparentize(root.dark ? 0.80 : 0.84);
+    out property <color> toggle-track-off: root.palette.toggle-track-off;
     out property <color> toggle-track-on: root.accent;
-    out property <color> danger: root.dark ? #f87171 : #dc2626;
-    out property <color> danger-bg: root.dark ? #f8717126 : #dc26261a;
-    out property <color> danger-hover-bg: root.dark ? #f8717140 : #dc262633;
-    out property <color> danger-border: root.dark ? #f8717166 : #dc262666;
-    out property <color> banner-warn-bg: root.dark ? #fbbf241f : #f59e0b1f;
-    out property <color> banner-warn-border: root.dark ? #fbbf2466 : #d9770666;
-    out property <color> banner-warn-text: root.dark ? #fcd34d : #92400e;
+    out property <color> danger: root.palette.danger;
+    out property <color> danger-bg: root.danger.transparentize(root.dark ? 0.85 : 0.90);
+    out property <color> danger-hover-bg: root.danger.transparentize(root.dark ? 0.75 : 0.80);
+    out property <color> danger-border: root.danger.transparentize(0.60);
+    out property <color> banner-warn-bg: root.palette.warn-base.transparentize(0.88);
+    out property <color> banner-warn-border: root.palette.warn-base.transparentize(0.60);
+    out property <color> banner-warn-text: root.palette.warn-text;
 
     // --- Motion (§4.4); durations drop to 0 for the one-frame appearance cut ---
     out property <duration> motion-press: root.switching ? 0ms : 80ms;
@@ -462,12 +499,12 @@ export global Theme {
     out property <length> keycap-pad-x: 7px;
     out property <length> keycap-radius: 5px;
     out property <length> keycap-gap: 3px;
-    out property <color> keycap-bg: root.dark ? #ffffff0f : #ffffffb3;
-    out property <color> keycap-border: root.dark ? #ffffff26 : #1c19172e;
-    out property <color> keycap-shade: root.dark ? #00000080 : #1c191726;
+    out property <color> keycap-bg: root.palette.keycap-bg;
+    out property <color> keycap-border: root.palette.keycap-border;
+    out property <color> keycap-shade: root.palette.keycap-shade;
     out property <length> keycap-font-size: 11px;
-    out property <color> keycap-unset-stroke: root.dark ? #ffffff4d : #1c19174d;
-    out property <color> keycap-capture-bg: root.dark ? #818cf81a : #4f46e514;
-    out property <color> keycap-unset-hover-bg: root.dark ? #818cf814 : #4f46e50f;
-    out property <color> keycap-badge-bg: root.dark ? #3a3a44 : #d6d3d1;
+    out property <color> keycap-unset-stroke: root.palette.keycap-unset-stroke;
+    out property <color> keycap-capture-bg: root.accent.transparentize(root.dark ? 0.90 : 0.92);
+    out property <color> keycap-unset-hover-bg: root.accent.transparentize(root.dark ? 0.92 : 0.94);
+    out property <color> keycap-badge-bg: root.palette.keycap-badge-bg;
 }

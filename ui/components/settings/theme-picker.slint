@@ -1,0 +1,379 @@
+import { Theme, ThemePalette, ThemePresets } from "../../theme.slint";
+import { GlassSurface, GlassLevel } from "../glass-surface.slint";
+import { IconButton } from "../icon-button.slint";
+
+// Interactive miniature preview card for a single ThemePalette.
+// Draws a scaled-down mpvx chrome/library scene directly from `palette.*` so the user sees
+// canvas, glass chrome, sidebar, media card, typography, and accent before clicking.
+component ThemePreviewCard inherits Rectangle {
+    in property <ThemePalette> palette;
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 98px;
+    accessible-role: button;
+    accessible-label: root.palette.name + (root.palette.is-dark ? " dark theme" : " light theme");
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    card := Rectangle {
+        y: touch.has-hover ? -2px : 0px;
+        width: 100%;
+        height: 100%;
+        border-radius: 10px;
+        background: root.selected ? Theme.glass-card-raised
+            : touch.has-hover ? Theme.glass-hover : transparent;
+        border-width: root.selected ? 2px : 1px;
+        border-color: root.selected ? Theme.focus-ring
+            : touch.has-hover ? Theme.hairline-strong : Theme.hairline;
+        transform-scale: touch.pressed ? 0.97 : 1.0;
+        animate y { duration: Theme.motion-base; easing: ease-out; }
+        animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+        animate transform-scale { duration: touch.pressed ? Theme.motion-press : Theme.motion-base; easing: ease-out; }
+
+        VerticalLayout {
+            padding: 6px;
+            spacing: 6px;
+
+            // Miniature mpvx window preview
+            mini := Rectangle {
+                vertical-stretch: 1;
+                border-radius: 6px;
+                background: root.palette.canvas-bg;
+                border-width: 1px;
+                border-color: root.palette.hairline;
+                clip: true;
+
+                // Mini floating top rail
+                Rectangle {
+                    x: 4px;
+                    y: 4px;
+                    width: parent.width - 8px;
+                    height: 9px;
+                    border-radius: 4.5px;
+                    background: root.palette.glass-chrome-solid;
+                    border-width: 1px;
+                    border-color: root.palette.hairline;
+
+                    // Mini search pill
+                    Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: 2px;
+                        width: max(18px, parent.width * 0.36);
+                        height: 5px;
+                        border-radius: 2.5px;
+                        background: root.palette.field-bg;
+                    }
+                    // Mini accent indicator dot
+                    Rectangle {
+                        x: parent.width - 9px;
+                        y: 2.5px;
+                        width: 4px;
+                        height: 4px;
+                        border-radius: 2px;
+                        background: root.palette.accent;
+                    }
+                }
+
+                // Mini floating sidebar
+                Rectangle {
+                    x: 4px;
+                    y: 16px;
+                    width: 22px;
+                    height: parent.height - 20px;
+                    border-radius: 4px;
+                    background: root.palette.glass-chrome-solid;
+                    border-width: 1px;
+                    border-color: root.palette.hairline;
+
+                    Rectangle {
+                        x: 3px;
+                        y: 4px;
+                        width: parent.width - 6px;
+                        height: 5px;
+                        border-radius: 2.5px;
+                        background: root.palette.glass-raised;
+                    }
+                    Rectangle {
+                        x: 3px;
+                        y: 12px;
+                        width: parent.width - 8px;
+                        height: 3px;
+                        border-radius: 1.5px;
+                        background: root.palette.text-muted;
+                        opacity: 0.45;
+                    }
+                    Rectangle {
+                        x: 3px;
+                        y: 18px;
+                        width: parent.width - 10px;
+                        height: 3px;
+                        border-radius: 1.5px;
+                        background: root.palette.text-muted;
+                        opacity: 0.35;
+                    }
+                }
+
+                // Mini content pane: video card + accent control pill
+                Rectangle {
+                    x: 30px;
+                    y: 16px;
+                    width: parent.width - 34px;
+                    height: parent.height - 20px;
+
+                    // Mini video card
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: 100%;
+                        height: 26px;
+                        border-radius: 4px;
+                        background: root.palette.glass-card;
+                        border-width: 1px;
+                        border-color: root.palette.hairline;
+
+                        // Mini thumbnail area
+                        Rectangle {
+                            x: 3px;
+                            y: 3px;
+                            width: parent.width - 6px;
+                            height: 12px;
+                            border-radius: 2px;
+                            background: root.palette.card-bg;
+                            clip: true;
+
+                            // Mini progress bar
+                            Rectangle {
+                                x: 0px;
+                                y: parent.height - 2px;
+                                width: parent.width * 0.58;
+                                height: 2px;
+                                background: root.palette.accent;
+                            }
+                        }
+
+                        // Mini primary title line
+                        Rectangle {
+                            x: 3px;
+                            y: 18px;
+                            width: parent.width * 0.62;
+                            height: 3px;
+                            border-radius: 1.5px;
+                            background: root.palette.text-primary;
+                            opacity: 0.85;
+                        }
+                    }
+
+                    // Mini accent pill + muted line
+                    Rectangle {
+                        x: 0px;
+                        y: 30px;
+                        width: 24px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: root.palette.accent;
+
+                        Rectangle {
+                            x: 5px;
+                            y: 3px;
+                            width: 14px;
+                            height: 2px;
+                            border-radius: 1px;
+                            background: root.palette.text-on-accent;
+                        }
+                    }
+                    Rectangle {
+                        x: 28px;
+                        y: 32.5px;
+                        width: max(8px, parent.width - 32px);
+                        height: 3px;
+                        border-radius: 1.5px;
+                        background: root.palette.text-muted;
+                        opacity: 0.4;
+                    }
+                }
+            }
+
+            // Theme label + selected check
+            HorizontalLayout {
+                padding-left: 2px;
+                padding-right: 2px;
+                spacing: 4px;
+                height: 16px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.palette.name;
+                    font-size: 11px;
+                    font-weight: root.selected ? 600 : 500;
+                    color: root.selected ? Theme.text-primary : Theme.text-secondary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.selected : Image {
+                    y: (parent.height - self.height) / 2;
+                    width: 12px;
+                    height: 12px;
+                    source: @image-url("../../assets/icons/check.svg");
+                    colorize: Theme.icon-primary;
+                }
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component PolaritySection inherits Rectangle {
+    in property <string> title;
+    in property <bool> is-dark: true;
+    in property <bool> active-polarity: false;
+    in property <int> selected-index: 0;
+    in property <string> default-name: "";
+    in property <int> flash-serial: 0;
+    callback selected(int);
+    callback reset();
+
+    property <bool> flashing: false;
+    changed flash-serial => {
+        if (root.flash-serial > 0) {
+            root.flashing = true;
+            flash-timer.running = false;
+            flash-timer.running = true;
+        }
+    }
+    flash-timer := Timer {
+        interval: Theme.settings-flash-duration;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.flashing = false;
+        }
+    }
+
+    border-radius: 8px;
+    background: root.flashing ? Theme.settings-flash : transparent;
+    animate background { duration: Theme.motion-base; easing: ease-out; }
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            height: 24px;
+
+            Text {
+                text: root.title;
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+            }
+            if root.active-polarity : Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: active-lbl.preferred-width + 14px;
+                height: 18px;
+                border-radius: 9px;
+                background: Theme.glass-raised;
+                border-width: 1px;
+                border-color: Theme.hairline;
+                active-lbl := Text {
+                    text: "Active";
+                    font-size: 10px;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.selected-index != 0 : IconButton {
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                icon: @image-url("../../assets/icons/rotate-ccw.svg");
+                muted: true;
+                tooltip: "Reset " + root.title + " to " + root.default-name;
+                clicked => { root.reset(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            for i in (root.is-dark ? ThemePresets.dark-count : ThemePresets.light-count) : ThemePreviewCard {
+                horizontal-stretch: 1;
+                palette: root.is-dark ? ThemePresets.dark-palette(i) : ThemePresets.light-palette(i);
+                selected: root.selected-index == i;
+                clicked => { root.selected(i); }
+            }
+        }
+    }
+}
+
+// Visual theme selector on Settings → General: paired Dark & Light builtin themes with live
+// miniature previews. Selection persists through the normal reflected Settings callbacks.
+export component ThemePicker inherits GlassSurface {
+    in property <int> dark-theme: Theme.dark-theme;
+    in property <int> light-theme: Theme.light-theme;
+    in property <int> dark-field-id: -1;
+    in property <int> light-field-id: -1;
+    in property <int> flash-id: -1;
+    in property <int> flash-serial: 0;
+
+    callback choice-changed(int /* field id */, int /* index */);
+    callback reset(int /* field id */);
+
+    level: GlassLevel.Card;
+    radius: Theme.card-radius-outer;
+    height: body.preferred-height + 2 * Theme.card-pad;
+
+    body := VerticalLayout {
+        x: Theme.card-pad;
+        y: Theme.card-pad;
+        width: parent.width - 2 * Theme.card-pad;
+        spacing: 8px;
+
+        PolaritySection {
+            title: "Dark theme";
+            is-dark: true;
+            active-polarity: Theme.dark;
+            selected-index: root.dark-theme;
+            default-name: ThemePresets.dark-palette(0).name;
+            flash-serial: root.flash-id == root.dark-field-id ? root.flash-serial : 0;
+            selected(i) => {
+                if (root.dark-field-id >= 0) {
+                    root.choice-changed(root.dark-field-id, i);
+                }
+            }
+            reset => {
+                if (root.dark-field-id >= 0) {
+                    root.reset(root.dark-field-id);
+                }
+            }
+        }
+
+        PolaritySection {
+            title: "Light theme";
+            is-dark: false;
+            active-polarity: !Theme.dark;
+            selected-index: root.light-theme;
+            default-name: ThemePresets.light-palette(0).name;
+            flash-serial: root.flash-id == root.light-field-id ? root.flash-serial : 0;
+            selected(i) => {
+                if (root.light-field-id >= 0) {
+                    root.choice-changed(root.light-field-id, i);
+                }
+            }
+            reset => {
+                if (root.light-field-id >= 0) {
+                    root.reset(root.light-field-id);
+                }
+            }
+        }
+    }
+}

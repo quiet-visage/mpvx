@@ -1,5 +1,7 @@
 import {
     Theme,
+    ThemePalette,
+    ThemePresets,
     LoopMode,
     AbLoopState,
     ActivePopover,
@@ -27,6 +29,9 @@ import {
     CaptureView,
     ShortcutHints,
     ConfigProblem,
+    PlaylistRow,
+    SidebarPlaylist,
+    QueueRow,
 } from "theme.slint";
 import { SettingsView } from "components/settings/settings-view.slint";
 import { VideoView } from "components/video-view.slint";
@@ -37,14 +42,20 @@ import { VideoPicker } from "components/picker/video-picker.slint";
 import { MiniPill } from "components/mini-pill.slint";
 import { MiniCornerGuides } from "components/mini-corner-guides.slint";
 import { GlassSurface, GlassLevel } from "components/glass-surface.slint";
+import { PopoverOrigin } from "components/popover-surface.slint";
 import { CloudUi, CloudAccountRow, CloudClientRow, BrowserFolderRow, BrowserPlaceRow, TransferRow, PlaylistEntryRow, LibraryFolderRow } from "cloud.slint";
 import { DriveBrowser } from "components/drive-browser.slint";
 import { SaveDialog } from "components/save-dialog.slint";
 import { TransfersPopover } from "components/transfers-popover.slint";
 import { SecondaryButton } from "components/settings/buttons.slint";
+import { EndOfVideoHud } from "components/end-hud.slint";
+import { AddToPlaylistPopover, PlaylistPopoverMode } from "components/playlist-popover.slint";
+import { UpNextPopover } from "components/queue-popover.slint";
 
 export {
     Theme,
+    ThemePalette,
+    ThemePresets,
     CloudUi,
     CloudAccountRow,
     CloudClientRow,
@@ -80,6 +91,10 @@ export {
     CaptureView,
     ShortcutHints,
     ConfigProblem,
+    PlaylistRow,
+    SidebarPlaylist,
+    PlaylistPopoverMode,
+    QueueRow,
 }
 
 export component MainWindow inherits Window {
@@ -105,6 +120,50 @@ export component MainWindow inherits Window {
     // --- Audio & Volume ---
     in property <float> volume: 100.0;           // 0.0 .. 100.0 (or 150.0 boost)
     in property <bool> is-muted: false;
+
+    // --- Watch queue, End-of-video HUD & Autoplay (docs/playlists-queue-spec.md §3, §4) ---
+    in-out property <bool> autoplay: false;          // playback.autoplay
+    in property <bool> has-next: false;              // Next has somewhere to go
+    in property <bool> has-prev: false;              // Previous goes back (false: it restarts)
+    in property <string> next-title: "";
+    in property <string> prev-title: "";
+    in property <bool> end-hud-active: false;        // ended and not dismissed (EndHudController)
+    in property <bool> end-hud-has-next: false;      // false: the end-of-queue form
+    in property <string> end-hud-next-title: "";
+    in property <bool> end-hud-counting: false;
+    in property <float> end-hud-countdown: 0.0;      // 0..1
+    in property <int> end-hud-seconds-left: 0;
+    // Only in the full player: in the mini tile the same state shows as a pulsing line (§3.7),
+    // and expanding the tile reveals the HUD.
+    out property <bool> end-hud-visible: root.end-hud-active && root.view-mode == AppViewMode.Player
+        && root.mini-state == MiniState.Hidden && !root.settings-open;
+
+    // --- Up Next (docs/playlists-queue-spec.md §3.9): QueueController (C++) fills these ---
+    in property <[QueueRow]> queue-rows: [];
+    in property <int> queue-highlight: -1;
+    in property <string> queue-header: "";
+    in property <bool> queue-loading: false;
+    in property <bool> queue-loop: false;
+    in-out property <int> queue-anchor-kind: 0;   // 0 the controls bar's button, 1 the mini tile's
+
+    // --- Playlists (docs/playlists-queue-spec.md §5) ---
+    // Add-to-playlist popover: PlaylistController (C++) fills these.
+    in property <[PlaylistRow]> playlist-rows: [];
+    in property <int> playlist-selected: -1;
+    in property <string> playlist-placeholder: "";
+    in property <bool> playlist-empty-state: false;
+    in property <bool> playlist-confirm: false;
+    in property <string> playlist-confirm-name: "";
+    in property <string> playlist-video-title: "";
+    in property <PlaylistPopoverMode> playlist-popover-mode: PlaylistPopoverMode.Add;
+    in-out property <string> playlist-filter: "";
+    // Where the popover hangs: 0 the controls bar's list-plus, 1 the mini tile's, 2 a point
+    // (card context menu, Next's right-click) at playlist-anchor-x/y.
+    in-out property <int> playlist-anchor-kind: 0;
+    in-out property <length> playlist-anchor-x: 0px;
+    in-out property <length> playlist-anchor-y: 0px;
+    in property <[SidebarPlaylist]> sidebar-playlists: [];
+    in property <string> add-to-playlist-hint: "P";
 
     // --- Loop & A/B Loop ---
     in-out property <LoopMode> loop-mode: LoopMode.Off;
@@ -151,7 +210,7 @@ export component MainWindow inherits Window {
     in property <bool> picker-scanning: false;
 
     property <float> picker-opacity: root.view-mode == AppViewMode.Picker ? 1.0 : 0.0;
-    animate picker-opacity { duration: 220ms; easing: ease-out; }
+    animate picker-opacity { duration: Theme.motion-view; easing: ease-out; }
 
     // --- Mini Player State (docs/mini-player-ui-spec.md §5, §6.2, §12) ---
     // view-mode and mini-state are always assigned together by C++; Player + Tile/Pill is invalid.
@@ -215,7 +274,7 @@ export component MainWindow inherits Window {
 
     // Settled shadow fade-in (§4.5 rule 3): fades in over 160ms, drops instantly.
     property <float> shadow-k: root.mini-shadow;
-    animate shadow-k { duration: root.mini-shadow > 0.5 ? 160ms : 0ms; }
+    animate shadow-k { duration: root.mini-shadow > 0.5 ? Theme.motion-base : 0ms; }
 
     changed mini-w => { root.mini-geometry-changed(); }
     changed mini-h => { root.mini-geometry-changed(); }
@@ -237,6 +296,8 @@ export component MainWindow inherits Window {
     in-out property <string> settings-search-query: "";
     in property <int> settings-flash-id: -1;
     in property <int> settings-flash-serial: 0;
+    in property <int> dark-theme-field-id: -1;
+    in property <int> light-theme-field-id: -1;
     in property <[ConfigProblem]> config-problems: [];
     in property <int> config-problem-count: 0;           // errors + warnings
     in-out property <bool> config-problems-expanded: false;
@@ -264,6 +325,7 @@ export component MainWindow inherits Window {
     in-out property <string> toast-text: "";
     in property <string> toast-action: "";
     in property <int> toast-serial: 0;
+    in property <int> toast-duration-ms: 0;   // 0: the default 6 s (playlist Undo toasts use 5 s)
 
     // --- Saved preferences (docs/configuration-ui-spec.md §6) ---
     in property <int> hud-hide-delay-ms: 2500;     // interface.hud_hide_delay_ms
@@ -278,7 +340,8 @@ export component MainWindow inherits Window {
                              || controls-bar.has-hover
                              || controls-bar.is-scrubbing
                              || root.active-popover != ActivePopover.None
-                             || root.settings-open;
+                             || root.settings-open
+                             || root.end-hud-visible;
 
     // --- Callbacks to C++ Backend ---
     callback play-pause-clicked();
@@ -292,6 +355,31 @@ export component MainWindow inherits Window {
     callback ab-loop-cycled();
     callback ab-loop-cleared();
     callback loop-mode-cycled();
+    callback autoplay-toggled(bool);
+    callback end-hud-library();
+    callback end-hud-play-next();
+    callback end-hud-replay();
+    // Playlists (§5.3–§5.8). playlist-popover-requested: "" = the playing video; the caller sets
+    // playlist-anchor-* first.
+    callback playlist-popover-requested(string /* path */);
+    callback playlist-filter-edited(string);
+    callback playlist-move(int);
+    callback playlist-activate();
+    callback playlist-row-clicked(int);
+    callback playlist-field-submitted();
+    callback playlist-confirm-add-again();
+    callback playlist-confirm-cancel();
+    callback save-queue-requested();
+    callback queue-popover-requested();   // toggles Up Next; the caller sets queue-anchor-kind
+    callback queue-jump(int);
+    callback queue-remove(int);
+    callback queue-move(int);
+    callback picker-queue-action(string /* path */, string /* next | append */, string /* section */);
+    callback playlist-create-requested(string /* name */);
+    callback playlist-entry-action(string /* entry id */, string /* remove | up | down | top */);
+    callback playlist-play-clicked();
+    callback playlist-rename-requested(string);
+    callback playlist-delete-requested();
     callback subtitle-track-selected(int);       // -1 for "Off" (sid=no)
     callback load-external-subtitle-clicked();
     callback audio-track-selected(int);
@@ -313,7 +401,9 @@ export component MainWindow inherits Window {
     callback picker-folder-toggled(string /* path */);
     callback picker-breadcrumb-clicked(int /* index */);
     callback picker-navigate-up();
-    callback picker-video-clicked(string /* path */, bool /* resume */);
+    // section: the card's focus section ("hero", "cw", "grid", shelf folder path): the queue
+    // it starts (docs/playlists-queue-spec.md §3.1, §7.4).
+    callback picker-video-clicked(string /* path */, bool /* resume */, string /* section */);
     callback picker-mark-watched(string /* path */, bool /* watched */);
     callback picker-reveal-in-file-manager(string /* path */);
     callback picker-request-thumbnail(string /* cache_key_hex */, string /* path */);
@@ -490,14 +580,16 @@ export component MainWindow inherits Window {
     }
 
     changed active-popover => {
-        if (root.active-popover != ActivePopover.OpenUrlModal) {
+        // Text-entry popovers keep their own field focused.
+        if (root.active-popover != ActivePopover.OpenUrlModal && root.active-popover != ActivePopover.AddToPlaylist
+                && root.active-popover != ActivePopover.Queue) {
             key-scope.focus();
         }
     }
 
     // Toast auto-dismiss: restarted by every new toast (toast-serial).
     toast-timer := Timer {
-        interval: 6s;
+        interval: root.toast-duration-ms > 0 ? root.toast-duration-ms * 1ms : 6s;
         running: false;
         triggered => {
             self.running = false;
@@ -640,13 +732,28 @@ export component MainWindow inherits Window {
             folder-toggled(path) => { root.picker-folder-toggled(path); }
             breadcrumb-clicked(idx) => { root.picker-breadcrumb-clicked(idx); }
             open-library-settings => { root.settings-opened(SettingsCategory.Library); }
-            video-clicked(path, resume) => { root.picker-video-clicked(path, resume); }
+            video-clicked(path, resume, section) => { root.picker-video-clicked(path, resume, section); }
             mark-watched(path, watched) => { root.picker-mark-watched(path, watched); }
             reveal-in-file-manager(path) => { root.picker-reveal-in-file-manager(path); }
             request-thumbnail(id, path) => { root.picker-request-thumbnail(id, path); }
             grid-columns-changed(cols) => { root.picker-grid-columns-changed(cols); }
             open-file-clicked => { root.open-file-clicked(); }
             open-folder-clicked => { root.picker-open-external-folder(); }
+            add-to-playlist-hint: root.add-to-playlist-hint;
+            sidebar-playlists: root.sidebar-playlists;
+            current-folder-path: root.current-folder-path;
+            add-to-playlist(path, x, y) => {
+                root.playlist-anchor-kind = 2;
+                root.playlist-anchor-x = x;
+                root.playlist-anchor-y = y;
+                root.playlist-popover-requested(path);
+            }
+            playlist-entry-action(id, verb) => { root.playlist-entry-action(id, verb); }
+            queue-action(path, verb, section) => { root.picker-queue-action(path, verb, section); }
+            playlist-create-requested(name) => { root.playlist-create-requested(name); }
+            playlist-play-clicked => { root.playlist-play-clicked(); }
+            playlist-rename-requested(name) => { root.playlist-rename-requested(name); }
+            playlist-delete-requested => { root.playlist-delete-requested(); }
         }
 
         // 1b. Corner Drop-Zone Targets (shown beneath the dragged mini tile, v2 §12.2)
@@ -713,8 +820,8 @@ export component MainWindow inherits Window {
             drop-shadow-blur: (root.shadow-k > 0.0 || self.drag-shadow) ? 32px : 0px;
             drop-shadow-offset-y: self.drag-lifted ? 18px : 12px;
             drop-shadow-color: self.drag-lifted ? Theme.shadow-strong : Theme.shadow-soft.transparentize(1.0 - root.shadow-k);
-            animate drop-shadow-offset-y { duration: 140ms; easing: ease-out; }
-            animate drop-shadow-color { duration: 140ms; easing: ease-out; }
+            animate drop-shadow-offset-y { duration: Theme.motion-base; easing: ease-out; }
+            animate drop-shadow-color { duration: Theme.motion-base; easing: ease-out; }
 
             // Outside a morph, VideoView fades in over the picker (plain crossfade when no
             // mini player is involved, e.g. opening a file from an empty picker).
@@ -729,6 +836,17 @@ export component MainWindow inherits Window {
             hud-visible: root.hud-visible || root.hud-locked;
             mini-mode: root.mini-t > 0.5;
             suppress-clicks: expand-click-guard.running;
+            mini-autoplay-pending: root.end-hud-counting;
+            mini-chrome-pinned: (root.active-popover == ActivePopover.AddToPlaylist && root.playlist-anchor-kind == 1)
+                || (root.active-popover == ActivePopover.Queue && root.queue-anchor-kind == 1);
+            mini-queue-clicked => {
+                root.queue-anchor-kind = 1;
+                root.queue-popover-requested();
+            }
+            mini-add-to-playlist-clicked => {
+                root.playlist-anchor-kind = 1;
+                root.playlist-popover-requested("");
+            }
             mini-chrome-visible: root.mini-state == MiniState.Tile && root.mini-t >= 0.95 && root.collapse-t == 0.0 && !root.mini-closing;
             mini-dragging: root.mini-dragging;
             mini-snapping: root.mini-snapping;
@@ -815,6 +933,26 @@ export component MainWindow inherits Window {
             expand-clicked => { root.mini-expand-clicked(); }
         }
 
+        // 3a. End-of-video HUD (docs/playlists-queue-spec.md §4). Below the top bar and controls,
+        // which stay usable (seeking dismisses it); its scrim keeps clicks off the video.
+        if root.end-hud-visible : EndOfVideoHud {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            has-next: root.end-hud-has-next;
+            next-title: root.end-hud-next-title;
+            autoplay: root.autoplay;
+            counting: root.end-hud-counting;
+            countdown: root.end-hud-countdown;
+            seconds-left: root.end-hud-seconds-left;
+            library-clicked => { root.end-hud-library(); }
+            play-next-clicked => { root.end-hud-play-next(); }
+            replay-clicked => { root.end-hud-replay(); }
+            autoplay-toggled(v) => { root.autoplay-toggled(v); }
+            pointer-activity => { root.reset-hud-timer(); }
+        }
+
         // 3b. Settings (full-window overlay below the TopBar; never changes view-mode or
         // mini-state, docs/configuration-ui-spec.md §5.1). Created on open, destroyed once its
         // close fade has finished.
@@ -845,6 +983,8 @@ export component MainWindow inherits Window {
             about-renderer-demoted: root.about-renderer-demoted;
             flash-id: root.settings-flash-id;
             flash-serial: root.settings-flash-serial;
+            dark-theme-field-id: root.dark-theme-field-id;
+            light-theme-field-id: root.light-theme-field-id;
             keybind-rows: root.keybind-rows;
             capture: root.keybind-capture;
             scroll-serial: root.settings-scroll-serial;
@@ -900,6 +1040,10 @@ export component MainWindow inherits Window {
             is-maximized: root.is-maximized;
             is-fullscreen: root.is-fullscreen;
             view-mode: root.view-mode;
+            sort-hidden: root.active-nav-kind == PickerNavKind.Playlist
+                      || root.active-nav-kind == PickerNavKind.ContinueWatching
+                      || root.active-nav-kind == PickerNavKind.History
+                      || root.active-nav-kind == PickerNavKind.Recent;
             sidebar-open: root.sidebar-open;
             has-video: root.has-video;
             picker-search-query <=> root.picker-search-query;
@@ -911,7 +1055,7 @@ export component MainWindow inherits Window {
             settings-key-search-active <=> root.settings-key-search-active;
             hints: root.shortcut-hints;
             opacity: (root.view-mode == AppViewMode.Picker || root.settings-open || root.hud-visible || root.hud-locked) ? 1.0 : 0.0;
-            animate opacity { duration: 220ms; easing: ease-out; }
+            animate opacity { duration: Theme.motion-view; easing: ease-out; }
 
             pointer-activity => { root.reset-hud-timer(); }
             minimize-clicked => { root.minimize-clicked(); }
@@ -969,6 +1113,11 @@ export component MainWindow inherits Window {
             is-muted: root.is-muted;
             has-subtitles-enabled: root.has-subtitles-enabled;
             loop-mode: root.loop-mode;
+            autoplay: root.autoplay;
+            has-next: root.has-next;
+            has-prev: root.has-prev;
+            next-title: root.next-title;
+            prev-title: root.prev-title;
             ab-loop-state: root.ab-loop-state;
             ab-loop-a-norm: root.ab-loop-a-norm;
             ab-loop-b-norm: root.ab-loop-b-norm;
@@ -976,7 +1125,7 @@ export component MainWindow inherits Window {
             is-fullscreen: root.is-fullscreen;
             active-popover <=> root.active-popover;
             opacity: (root.view-mode == AppViewMode.Player && (root.hud-visible || root.hud-locked)) ? 1.0 : 0.0;
-            animate opacity { duration: 220ms; easing: ease-out; }
+            animate opacity { duration: Theme.motion-view; easing: ease-out; }
 
             pointer-activity => { root.reset-hud-timer(); }
             prev-clicked => { root.prev-clicked(); }
@@ -987,6 +1136,15 @@ export component MainWindow inherits Window {
             ab-loop-cycled => { root.ab-loop-cycled(); }
             ab-loop-cleared => { root.ab-loop-cleared(); }
             loop-mode-cycled => { root.loop-mode-cycled(); }
+            autoplay-toggled(v) => { root.autoplay-toggled(v); }
+            add-to-playlist-clicked => {
+                root.playlist-anchor-kind = 0;
+                root.playlist-popover-requested("");
+            }
+            queue-clicked => {
+                root.queue-anchor-kind = 0;
+                root.queue-popover-requested();
+            }
             fullscreen-toggled => { root.fullscreen-toggled(); }
             seek-requested(pos) => { root.seek-requested(pos); }
         }
@@ -1027,6 +1185,71 @@ export component MainWindow inherits Window {
             mini-fps-cap-changed(enabled) => { root.mini-fps-cap-changed(enabled); }
         }
 
+        // Add to playlist / Save queue as playlist (docs/playlists-queue-spec.md §5.3, §5.8). At
+        // window level: it opens over the player, the mini tile and the library alike.
+        if root.active-popover == ActivePopover.AddToPlaylist : AddToPlaylistPopover {
+            property <bool> mini-above: root.mini-at-bottom;
+            origin: root.playlist-anchor-kind == 0 ? PopoverOrigin.Bottom
+                : root.playlist-anchor-kind == 1 ? (self.mini-above ? PopoverOrigin.Bottom : PopoverOrigin.Top)
+                : PopoverOrigin.Top;
+            property <length> want-x: root.playlist-anchor-kind == 0 ? controls-bar.playlist-anchor-x - self.width / 2
+                : root.playlist-anchor-kind == 1 ? root.mini-tile-x + root.mini-w - self.width
+                : root.playlist-anchor-x;
+            property <length> want-y: root.playlist-anchor-kind == 0 ? parent.height - Theme.bottom-gradient-height - self.height + 12px
+                : root.playlist-anchor-kind == 1 ? (self.mini-above ? root.mini-tile-y - self.height - 8px : root.mini-tile-y + root.mini-h + 8px)
+                // A point: below it, or flipped above when it would leave the window.
+                : root.playlist-anchor-y + self.height + 12px > parent.height ? root.playlist-anchor-y - self.height : root.playlist-anchor-y;
+            x: clamp(self.want-x, 16px, max(16px, parent.width - self.width - 16px));
+            y: clamp(self.want-y, Theme.rail-bottom + 8px, max(Theme.rail-bottom + 8px, parent.height - self.height - 12px)) + self.drift;
+            anchor-x: clamp(self.want-x + self.width / 2 - self.x, 0px, self.width);
+
+            mode: root.playlist-popover-mode;
+            rows: root.playlist-rows;
+            selected: root.playlist-selected;
+            placeholder: root.playlist-placeholder;
+            empty-state: root.playlist-empty-state;
+            confirm: root.playlist-confirm;
+            confirm-playlist: root.playlist-confirm-name;
+            video-title: root.playlist-video-title;
+            filter <=> root.playlist-filter;
+            filter-edited(t) => { root.playlist-filter-edited(t); }
+            move(d) => { root.playlist-move(d); }
+            activate => { root.playlist-activate(); }
+            row-clicked(i) => { root.playlist-row-clicked(i); }
+            field-submitted => { root.playlist-field-submitted(); }
+            confirm-add-again => { root.playlist-confirm-add-again(); }
+            confirm-cancel => { root.playlist-confirm-cancel(); }
+            dismissed => { root.active-popover = ActivePopover.None; }
+        }
+
+        // Up Next (docs/playlists-queue-spec.md §3.9): above the controls bar's button, or beside
+        // the mini tile.
+        if root.active-popover == ActivePopover.Queue : UpNextPopover {
+            property <bool> at-tile: root.queue-anchor-kind == 1;
+            origin: !self.at-tile || root.mini-at-bottom ? PopoverOrigin.Bottom : PopoverOrigin.Top;
+            property <length> want-x: self.at-tile ? root.mini-tile-x + root.mini-w - self.width
+                : controls-bar.queue-anchor-x - self.width / 2;
+            property <length> want-y: !self.at-tile ? parent.height - Theme.bottom-gradient-height - self.height + 12px
+                : root.mini-at-bottom ? root.mini-tile-y - self.height - 8px : root.mini-tile-y + root.mini-h + 8px;
+            x: clamp(self.want-x, 16px, max(16px, parent.width - self.width - 16px));
+            y: clamp(self.want-y, Theme.rail-bottom + 8px, max(Theme.rail-bottom + 8px, parent.height - self.height - 12px)) + self.drift;
+            anchor-x: clamp(self.want-x + self.width / 2 - self.x, 0px, self.width);
+            rows: root.queue-rows;
+            highlight: root.queue-highlight;
+            header: root.queue-header;
+            loading: root.queue-loading;
+            loop-on: root.queue-loop;
+            jump(i) => { root.queue-jump(i); }
+            remove(i) => { root.queue-remove(i); }
+            move(d) => { root.queue-move(d); }
+            save-requested => {
+                // The save form opens where Up Next was (§5.8).
+                root.playlist-anchor-kind = root.queue-anchor-kind;
+                root.save-queue-requested();
+            }
+            dismissed => { root.active-popover = ActivePopover.None; }
+        }
+
         // Toast (§3.6): non-blocking, bottom centre, auto-dismissed after 6s.
         if root.toast-text != "" : GlassSurface {
             x: (parent.width - self.width) / 2;
@@ -1065,7 +1288,7 @@ export component MainWindow inherits Window {
                         text: root.toast-action;
                         font-size: 12px;
                         font-weight: 600;
-                        color: Theme.icon-accent;
+                        color: Theme.accent;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -1160,6 +1383,20 @@ export component MainWindow inherits Window {
 
         key-pressed(event) => {
             root.reset-hud-timer();
+            // End-of-video HUD (§4.3, R9): Enter / Space activate its primary button (Play next,
+            // or Replay) and never reach PlayPause. Esc goes through Back (KeyController).
+            if (root.end-hud-visible && root.active-popover == ActivePopover.None
+                    && (event.text == Key.Return || event.text == " ")
+                    && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
+                if (!event.repeat) {
+                    if (root.end-hud-has-next) {
+                        root.end-hud-play-next();
+                    } else {
+                        root.end-hud-replay();
+                    }
+                }
+                return accept;
+            }
             return root.key-input(
                 {
                     text: event.text,

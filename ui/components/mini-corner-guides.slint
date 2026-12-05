@@ -21,7 +21,7 @@ component CornerGuideSlot inherits GlassSurface {
         border-width: 1px;
         border-color: root.is-target ? Theme.hairline-strong : Theme.hairline;
 
-        animate width { duration: 160ms; easing: ease-out-back; }
+        animate width { duration: Theme.motion-base; easing: ease-out-back; }
         animate background { duration: Theme.motion-base; easing: ease-out; }
         animate border-color { duration: Theme.motion-base; easing: ease-out; }
 
@@ -33,7 +33,7 @@ component CornerGuideSlot inherits GlassSurface {
             border-radius: self.width / 2;
             background: root.is-target ? Theme.text-primary : Theme.icon-disabled;
 
-            animate width { duration: 160ms; easing: ease-out-back; }
+            animate width { duration: Theme.motion-base; easing: ease-out-back; }
             animate background { duration: Theme.motion-base; easing: ease-out; }
         }
     }
@@ -48,7 +48,7 @@ export component MiniCornerGuides inherits Rectangle {
 
     opacity: root.active ? 1.0 : 0.0;
     visible: self.opacity > 0.01;
-    animate opacity { duration: root.active ? 120ms : 160ms; easing: ease-out; }
+    animate opacity { duration: root.active ? Theme.motion-fast : Theme.motion-base; easing: ease-out; }
 
     CornerGuideSlot {
         x: Theme.mini-margin;

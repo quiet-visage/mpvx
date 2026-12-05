@@ -6,6 +6,7 @@ import {
     FolderNode,
     ShelfSection,
     VideoGridRow,
+    SidebarPlaylist,
 } from "../../theme.slint";
 import { PickerSidebar } from "sidebar.slint";
 import { VideoCard } from "video-card.slint";
@@ -13,8 +14,33 @@ import { ShelfRow } from "shelf-row.slint";
 import { HeroStage } from "hero-stage.slint";
 import { Breadcrumbs } from "../breadcrumbs.slint";
 import { PopoverSurface } from "../popover-surface.slint";
+import { PlaylistActions } from "playlist-actions.slint";
 
 // Library (docs/video-picker-ui-spec.md, restyled by docs/glass-visual-language-ui-spec.md).
+// One context-menu row (34px, the card menu's look).
+component ContextItem inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 34px;
+    border-radius: 8px;
+    background: touch.has-hover ? Theme.popover-item-hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        x: 10px;
+        text: root.label;
+        accessible-role: none;
+        font-size: 13px;
+        color: Theme.text-primary;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component VideoPicker inherits Rectangle {
     in property <bool> sidebar-open: true;
     in property <PickerNavKind> active-nav-kind: PickerNavKind.Home;
@@ -50,8 +76,23 @@ export component VideoPicker inherits Rectangle {
     callback folder-toggled(string /* path */);
     callback breadcrumb-clicked(int /* index */);
     callback open-library-settings();  // empty state link when the library folder is missing
-    callback video-clicked(string /* path */, bool /* resume */);
+    // Playlist view (docs/playlists-queue-spec.md §5.6)
+    in property <string> add-to-playlist-hint: "P";   // the user's binding, for the empty state
+    in property <[SidebarPlaylist]> sidebar-playlists: [];
+    in property <string> current-folder-path: "";
+    callback playlist-create-requested(string);
+    callback playlist-play-clicked();
+    callback playlist-rename-requested(string);
+    callback playlist-delete-requested();
+    property <bool> in-playlist: root.active-nav-kind == PickerNavKind.Playlist;
+    property <string> playlist-name: root.breadcrumbs.length > 0 ? root.breadcrumbs[root.breadcrumbs.length - 1] : "";
+    // section: "hero", "cw", "grid" or a shelf folder path; picks the queue (playlists spec §3.1).
+    callback video-clicked(string /* path */, bool /* resume */, string /* section */);
     callback mark-watched(string /* path */, bool /* watched */);
+    // Playlists (docs/playlists-queue-spec.md §5.5, §5.6): x, y = where the menu was opened.
+    callback add-to-playlist(string /* path */, length, length);
+    callback playlist-entry-action(string /* entry id */, string /* remove | up | down | top */);
+    callback queue-action(string /* path */, string /* next | append */, string /* section */);  // §3.9.3
     callback reveal-in-file-manager(string /* path */);
     callback request-thumbnail(string /* id */, string /* path */);
     callback grid-columns-changed(int /* columns */);
@@ -85,6 +126,7 @@ export component VideoPicker inherits Rectangle {
         }
     }
     property <VideoEntry> context-entry;
+    property <string> context-section;  // section of the card the menu was opened on
     property <length> context-x: 0px;
     property <length> context-y: 0px;
     property <length> focus-anchor-x: 0px;
@@ -96,6 +138,7 @@ export component VideoPicker inherits Rectangle {
             return;
         }
         root.context-entry = root.focused-entry;
+        root.context-section = root.focused-section;
         root.context-x = root.focus-anchor-x + 8px;
         root.context-y = root.focus-anchor-y + 38px;
         root.context-menu-open = true;
@@ -116,6 +159,7 @@ export component VideoPicker inherits Rectangle {
     out property <length> avail: max(0px, root.width - root.pane-x - root.pad-l - root.pad-r);
     // Home is already named by the sidebar selection: no "videos" header above the stage.
     property <bool> show-crumbs: root.breadcrumbs.length > 0 && root.active-nav-kind != PickerNavKind.Home;
+    property <length> playlist-actions-w: 300px;  // room kept beside the crumbs for PlaylistActions
     property <length> crumbs-h: root.show-crumbs ? 44px : 0px;
 
     // Grid model: Slint requests, C++ acknowledges (§10.7 G1/G4/G5).
@@ -303,8 +347,21 @@ export component VideoPicker inherits Rectangle {
                 colorize: Theme.icon-disabled;
             }
 
+            if root.in-playlist && root.search-query == "" : HorizontalLayout {
+                alignment: center;
+                PlaylistActions {
+                    name: root.playlist-name;
+                    can-play: false;
+                    rename-requested(n) => { root.playlist-rename-requested(n); }
+                    delete-confirmed => { root.playlist-delete-requested(); }
+                }
+            }
+
             Text {
-                text: root.library-root-missing && root.search-query == "" ? "Library folder not found"
+                text: root.in-playlist && root.search-query == "" ? "This playlist is empty"
+                    : root.active-nav-kind == PickerNavKind.History && root.search-query == "" ? "No watch history yet"
+                    : root.active-nav-kind == PickerNavKind.ContinueWatching && root.search-query == "" ? "Nothing to continue watching"
+                    : root.library-root-missing && root.search-query == "" ? "Library folder not found"
                     : root.search-query != "" ? "No matching videos found" : "No videos in this folder";
                 font-size: 15px;
                 font-weight: 600;
@@ -313,7 +370,10 @@ export component VideoPicker inherits Rectangle {
             }
 
             Text {
-                text: root.library-root-missing && root.search-query == "" ? "The library folder was moved or removed."
+                text: root.in-playlist && root.search-query == "" ? "Press " + root.add-to-playlist-hint + " while watching to add videos"
+                    : root.active-nav-kind == PickerNavKind.History && root.search-query == "" ? "Videos you watch will appear here"
+                    : root.active-nav-kind == PickerNavKind.ContinueWatching && root.search-query == "" ? "Videos you're part-way through will appear here"
+                    : root.library-root-missing && root.search-query == "" ? "The library folder was moved or removed."
                     : root.search-query != "" ? "Try clearing the search filter" : "Open a file or choose another folder from the sidebar";
                 font-size: 12px;
                 color: Theme.text-muted;
@@ -378,10 +438,18 @@ export component VideoPicker inherits Rectangle {
                 if grid-row.row-index == 0 && root.show-crumbs : Breadcrumbs {
                     x: root.pad-l;
                     y: root.content-top;
-                    width: root.avail;
+                    width: root.avail - (root.in-playlist ? root.playlist-actions-w : 0px);
                     crumbs: root.breadcrumbs;
                     location-label: root.breadcrumb-label;
                     crumb-clicked(idx) => { root.breadcrumb-clicked(idx); }
+                }
+                if grid-row.row-index == 0 && root.in-playlist : PlaylistActions {
+                    x: root.pad-l + root.avail - self.width;
+                    y: root.content-top + 8px;
+                    name: root.playlist-name;
+                    play-clicked => { root.playlist-play-clicked(); }
+                    rename-requested(n) => { root.playlist-rename-requested(n); }
+                    delete-confirmed => { root.playlist-delete-requested(); }
                 }
 
                 HorizontalLayout {
@@ -395,8 +463,8 @@ export component VideoPicker inherits Rectangle {
                     for item in grid-row.items : VideoCard {
                         entry: item;
                         card-width: root.card-w;
-                        focused: root.focused-section == "grid" && root.focused-id == item.id;
-                        clicked(path, resume) => { root.video-clicked(path, resume); }
+                        focused: root.focused-section == "grid" && root.focused-id == (item.entry-id != "" ? item.entry-id : item.id);
+                        clicked(path, resume) => { root.video-clicked(path, resume, item.entry-id != "" ? "entry:" + item.entry-id : "grid"); }
                         request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
                         hover-changed(e, h) => { root.on-hover(e, h); }
                         focus-scroll-request(ax, ay, w, h) => {
@@ -404,6 +472,7 @@ export component VideoPicker inherits Rectangle {
                             root.focus-anchor-y = ay;
                         }
                         context-menu-requested(e, cx, cy) => {
+                            root.context-section = e.entry-id != "" ? "entry:" + e.entry-id : "grid";
                             root.context-entry = e;
                             root.context-x = cx;
                             root.context-y = cy;
@@ -447,7 +516,7 @@ export component VideoPicker inherits Rectangle {
                 still: root.hero-still;
                 has-still: root.has-hero-still;
                 focused: root.focused-section == "hero";
-                play(path, resume) => { root.video-clicked(path, resume); }
+                play(path, resume) => { root.video-clicked(path, resume, "hero"); }
                 hover-changed(e, h) => { root.on-hover(e, h); }
                 focus-scroll-request(ax, ay, w, h) => { mixed-flick.reveal(ax, ay, h); }
             }
@@ -479,13 +548,14 @@ export component VideoPicker inherits Rectangle {
                     focused-id: root.focused-id;
                     show-see-all: false;
                     card-width: root.card-w;
-                    video-clicked(path, resume) => { root.video-clicked(path, resume); }
+                    video-clicked(path, resume, section) => { root.video-clicked(path, resume, section); }
                     request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
                     hover-changed(e, h) => { root.on-hover(e, h); }
                     scrolled => { root.clear-hover(); }
                     focus-scroll-request(ax, ay, w, h) => { mixed-flick.reveal(ax, ay, h); }
                     first-visible-changed(key, idx) => { root.shelf-first-visible-changed(key, idx); }
                     context-menu-requested(e, cx, cy) => {
+                        root.context-section = "cw";
                         root.context-entry = e;
                         root.context-x = cx;
                         root.context-y = cy;
@@ -510,12 +580,13 @@ export component VideoPicker inherits Rectangle {
                             for item in grid-row.items : VideoCard {
                                 entry: item;
                                 card-width: root.card-w;
-                                focused: root.focused-section == "grid" && root.focused-id == item.id;
-                                clicked(path, resume) => { root.video-clicked(path, resume); }
+                                focused: root.focused-section == "grid" && root.focused-id == (item.entry-id != "" ? item.entry-id : item.id);
+                                clicked(path, resume) => { root.video-clicked(path, resume, item.entry-id != "" ? "entry:" + item.entry-id : "grid"); }
                                 request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
                                 hover-changed(e, h) => { root.on-hover(e, h); }
                                 focus-scroll-request(ax, ay, w, h) => { mixed-flick.reveal(ax, ay, h); }
                                 context-menu-requested(e, cx, cy) => {
+                                    root.context-section = e.entry-id != "" ? "entry:" + e.entry-id : "grid";
                                     root.context-entry = e;
                                     root.context-x = cx;
                                     root.context-y = cy;
@@ -533,13 +604,14 @@ export component VideoPicker inherits Rectangle {
                     focused-id: root.focused-id;
                     card-width: root.card-w;
                     see-all-clicked(fp) => { root.nav-selected(PickerNavKind.Folder, fp); }
-                    video-clicked(path, resume) => { root.video-clicked(path, resume); }
+                    video-clicked(path, resume, section) => { root.video-clicked(path, resume, section); }
                     request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
                     hover-changed(e, h) => { root.on-hover(e, h); }
                     scrolled => { root.clear-hover(); }
                     focus-scroll-request(ax, ay, w, h) => { mixed-flick.reveal(ax, ay, h); }
                     first-visible-changed(key, idx) => { root.shelf-first-visible-changed(key, idx); }
                     context-menu-requested(e, cx, cy) => {
+                        root.context-section = shelf.folder-path;
                         root.context-entry = e;
                         root.context-x = cx;
                         root.context-y = cy;
@@ -565,6 +637,9 @@ export component VideoPicker inherits Rectangle {
         open: root.sidebar-open;
         active-nav-kind: root.active-nav-kind;
         folders: root.folders;
+        playlists: root.sidebar-playlists;
+        current-folder-path: root.current-folder-path;
+        playlist-create-requested(name) => { root.playlist-create-requested(name); }
 
         nav-selected(kind, path) => { root.nav-selected(kind, path); }
         folder-toggled(path) => { root.folder-toggled(path); }
@@ -577,79 +652,106 @@ export component VideoPicker inherits Rectangle {
         clicked => { root.context-menu-open = false; }
     }
 
+    // In a playlist view the menu also edits the playlist (docs/playlists-queue-spec.md §5.6).
+    // In History / Continue Watching, watch-state actions expose reset & removal (watch-history spec §7.1).
+    property <bool> context-in-playlist: root.active-nav-kind == PickerNavKind.Playlist && root.context-entry.entry-id != "";
+    property <bool> context-in-history: root.active-nav-kind == PickerNavKind.History;
+    property <bool> context-show-mark-watched: !root.context-entry.watched && !root.context-entry.unavailable;
+    property <bool> context-show-reset: root.context-in-history || root.context-entry.watched || root.context-entry.resumable;
+    property <int> context-item-count: 5
+        + (root.context-show-mark-watched ? 1 : 0)
+        + (root.context-show-reset ? 1 : 0)
+        + (root.context-in-playlist ? 4 : 0);
     if root.context-menu-open || root.context-menu-held : PopoverSurface {
         open: root.context-menu-open;
         // Unfolds from the click point (its top-left corner, unless clamped to the edge).
         anchor-x: clamp(root.context-x - self.x, 0px, self.width);
         x: clamp(root.context-x, 12px, root.width - self.width - 12px);
         y: clamp(root.context-y, Theme.rail-bottom + 8px, root.height - self.height - 12px) + self.drift;
-        width: 200px;
-        height: 118px;
+        width: 224px;
+        height: root.context-item-count * 36px - 2px + 12px;
 
         VerticalLayout {
             padding: 6px;
             spacing: 2px;
 
-            // Play from beginning
-            Rectangle {
-                height: 34px;
-                border-radius: 8px;
-                background: ctx-play-touch.has-hover ? Theme.popover-item-hover : transparent;
-                Text {
-                    x: 10px;
-                    text: "Play from beginning";
-                    font-size: 13px;
-                    color: Theme.text-primary;
-                    vertical-alignment: center;
-                }
-                ctx-play-touch := TouchArea {
-                    mouse-cursor: MouseCursor.pointer;
-                    clicked => {
-                        root.context-menu-open = false;
-                        root.video-clicked(root.context-entry.path, false);
-                    }
+            ContextItem {
+                label: "Play from beginning";
+                clicked => {
+                    root.context-menu-open = false;
+                    root.video-clicked(root.context-entry.path, false, root.context-section);
                 }
             }
-
-            // Mark as watched / Reset progress
-            Rectangle {
-                height: 34px;
-                border-radius: 8px;
-                background: ctx-watch-touch.has-hover ? Theme.popover-item-hover : transparent;
-                Text {
-                    x: 10px;
-                    text: root.context-entry.watched ? "Reset watch progress" : "Mark as watched";
-                    font-size: 13px;
-                    color: Theme.text-primary;
-                    vertical-alignment: center;
-                }
-                ctx-watch-touch := TouchArea {
-                    mouse-cursor: MouseCursor.pointer;
-                    clicked => {
-                        root.context-menu-open = false;
-                        root.mark-watched(root.context-entry.path, !root.context-entry.watched);
-                    }
+            ContextItem {
+                label: "Play next";
+                clicked => {
+                    root.context-menu-open = false;
+                    root.queue-action(root.context-entry.path, "next", root.context-section);
                 }
             }
-
-            // Reveal in file manager
-            Rectangle {
-                height: 34px;
-                border-radius: 8px;
-                background: ctx-reveal-touch.has-hover ? Theme.popover-item-hover : transparent;
-                Text {
-                    x: 10px;
-                    text: "Reveal in file manager";
-                    font-size: 13px;
-                    color: Theme.text-primary;
-                    vertical-alignment: center;
+            ContextItem {
+                label: "Add to queue";
+                clicked => {
+                    root.context-menu-open = false;
+                    root.queue-action(root.context-entry.path, "append", root.context-section);
                 }
-                ctx-reveal-touch := TouchArea {
-                    mouse-cursor: MouseCursor.pointer;
-                    clicked => {
-                        root.context-menu-open = false;
-                        root.reveal-in-file-manager(root.context-entry.path);
-                    }
+            }
+            ContextItem {
+                label: "Add to playlist…";
+                clicked => {
+                    root.context-menu-open = false;
+                    root.add-to-playlist(root.context-entry.path, root.context-x, root.context-y);
+                }
+            }
+            if root.context-show-mark-watched : ContextItem {
+                label: "Mark as watched";
+                clicked => {
+                    root.context-menu-open = false;
+                    root.mark-watched(root.context-entry.path, true);
+                }
+            }
+            if root.context-show-reset : ContextItem {
+                label: root.context-in-history ? "Remove from history"
+                    : root.active-nav-kind == PickerNavKind.ContinueWatching ? "Remove from Continue Watching"
+                    : "Reset watch progress";
+                clicked => {
+                    root.context-menu-open = false;
+                    root.mark-watched(root.context-entry.path, false);
+                }
+            }
+            ContextItem {
+                label: "Reveal in file manager";
+                clicked => {
+                    root.context-menu-open = false;
+                    root.reveal-in-file-manager(root.context-entry.path);
+                }
+            }
+            if root.context-in-playlist : ContextItem {
+                label: "Remove from playlist";
+                clicked => {
+                    root.context-menu-open = false;
+                    root.playlist-entry-action(root.context-entry.entry-id, "remove");
+                }
+            }
+            if root.context-in-playlist : ContextItem {
+                label: "Move up";
+                clicked => {
+                    root.context-menu-open = false;
+                    root.playlist-entry-action(root.context-entry.entry-id, "up");
+                }
+            }
+            if root.context-in-playlist : ContextItem {
+                label: "Move down";
+                clicked => {
+                    root.context-menu-open = false;
+                    root.playlist-entry-action(root.context-entry.entry-id, "down");
+                }
+            }
+            if root.context-in-playlist : ContextItem {
+                label: "Move to top";
+                clicked => {
+                    root.context-menu-open = false;
+                    root.playlist-entry-action(root.context-entry.entry-id, "top");
                 }
             }
         }

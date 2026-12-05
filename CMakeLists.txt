@@ -65,6 +65,7 @@ add_library(mpvx_core
     src/player.cpp
     src/renderer.cpp
     src/library.cpp
+    src/watch_history.cpp
     src/fs_util.cpp
     src/file_dialog.cpp
     src/media_meta.cpp
@@ -73,6 +74,8 @@ add_library(mpvx_core
     src/keymap.cpp
     src/cloud_uri.cpp
     src/local_source.cpp
+    src/queue.cpp
+    src/playlists.cpp
 )
 
 target_include_directories(mpvx_core
@@ -148,6 +151,11 @@ set(MPVX_APP_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/keybinds_controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/settings_controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/cloud_controller.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/queue_builder.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/end_hud_controller.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/playlist_picker.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/playlist_controller.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/queue_controller.cpp
 )
 
 add_executable(mpvx

@@ -83,7 +83,7 @@ export component HeroStage inherits Rectangle {
     callback hover-changed(VideoEntry, bool);
     callback focus-scroll-request(length, length, length, length);
 
-    property <bool> resumable: root.entry.progress >= 0.05 && root.entry.progress < 0.95 && !root.entry.watched;
+    property <bool> resumable: root.entry.resumable;
     // One metadata line: episode, resolution, codec, runtime.
     property <string> meta: Theme.dot-join(Theme.dot-join(Theme.dot-join(root.entry.episode-line, root.entry.res-label),
         root.entry.codec-label), root.entry.duration-text != "--:--" ? root.entry.duration-text : "");
@@ -155,7 +155,7 @@ export component HeroStage inherits Rectangle {
             overflow: elide;
         }
 
-        if root.entry.progress > 0.0 && root.entry.progress < 0.95 : Rectangle {
+        if root.resumable : Rectangle {
             height: 2px;
             width: 220px;
             background: Theme.hairline-strong;
@@ -179,7 +179,7 @@ export component HeroStage inherits Rectangle {
                 text: root.resumable ? "Resume · " + root.entry.subtitle : "Play";
                 clicked => { root.play(root.entry.path, root.resumable); }
             }
-            if root.entry.progress > 0.0 : HeroButton {
+            if root.resumable : HeroButton {
                 text: "Play from start";
                 clicked => { root.play(root.entry.path, false); }
             }

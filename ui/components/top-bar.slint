@@ -53,6 +53,7 @@ export component TopBar inherits Rectangle {
     in property <bool> is-maximized: false;
     in property <bool> is-fullscreen: false;
     in property <AppViewMode> view-mode: AppViewMode.Player;
+    in property <bool> sort-hidden: false;
     in property <bool> sidebar-open: true;
     in property <bool> has-video: false;
     in-out property <string> picker-search-query: "";
@@ -303,7 +304,8 @@ export component TopBar inherits Rectangle {
                 y: (parent.height - self.height) / 2;
             }
 
-            if root.view-mode == AppViewMode.Picker && !root.settings-open : RailPill {
+            // A playlist keeps its own order (docs/playlists-queue-spec.md §5.6): no sort control.
+            if root.view-mode == AppViewMode.Picker && !root.settings-open && !root.sort-hidden : RailPill {
                 y: (parent.height - self.height) / 2;
                 text: root.picker-sort-mode == PickerSortMode.Name ? "Sort: Name"
                     : root.picker-sort-mode == PickerSortMode.Recent ? "Sort: Recent"

@@ -24,6 +24,15 @@ namespace mpvx {
 // 90/270 degree rotation). Returns {0, 0} for anything that is not a valid map.
 [[nodiscard]] VideoDisplaySize parse_video_out_params_node(const mpv_node& root);
 
+struct PlaybackProgressSnapshot {
+    std::string path;           // raw playback path / URI (for UI & display)
+    std::string canonical_key;  // pre-computed watch-history key (0 syscalls on time-pos hot path)
+    double position_sec{0.0};
+    double duration_sec{0.0};
+    uint64_t load_gen{0};
+    bool can_record{false};
+};
+
 // Options applied before mpv_initialize, so the first file never starts with the wrong
 // decoder or track (docs/configuration-ui-spec.md §9.2). Defaults match mpvx's built-ins.
 struct PlayerOptions {
@@ -68,6 +77,9 @@ public:
     // Playlist & Relative Navigation
     [[nodiscard]] Result<void> playlist_prev();
     [[nodiscard]] Result<void> playlist_next();
+    // mpv's own playlist-count: 1 for every file mpvx loads (loadfile replace), more only for
+    // a URL mpv expanded itself (docs/playlists-queue-spec.md §3.6).
+    [[nodiscard]] int64_t playlist_count() const noexcept;
     [[nodiscard]] Result<void> seek_relative(double delta_seconds);
 
     // Track Selection & External Subtitles
@@ -125,6 +137,13 @@ public:
     [[nodiscard]] bool is_file_loaded() const noexcept;
     // load_file() was called and the file hasn't loaded or failed yet.
     [[nodiscard]] bool is_opening() const noexcept;
+    // True once the current file is loaded, past initial open, and any pending resume seek has
+    // settled: safe to record time_pos() into watch history without clobbering a resume target.
+    [[nodiscard]] bool can_record_progress() const noexcept;
+    // Atomic snapshot of playback identity, position, duration, load generation, and recordability.
+    [[nodiscard]] PlaybackProgressSnapshot progress_snapshot() const;
+    // Path/URI of the file currently opening or loaded (thread-safe; empty when stopped/idle).
+    [[nodiscard]] std::string current_path() const;
     [[nodiscard]] std::string media_title() const;
     [[nodiscard]] VideoDisplaySize video_display_size() const noexcept;
     // yt-dlp JSON from mpv's ytdl hook for the current file (user-data/mpv/ytdl/json-subprocess-result),
@@ -145,6 +164,11 @@ private:
     void set_buffering_state(bool buffering);
     void recompute_buffering_state();
     void publish_video_size(VideoDisplaySize size, bool notify_if_unchanged);
+    // Writes loop-file / loop-playlist for loop_mode_ and the current playlist-count (§3.5).
+    [[nodiscard]] Result<void> apply_loop_properties(LoopMode mode);
+    void clear_start_option_after_resume();  // event thread (§4.3)
+    void sync_effective_playlist_item(std::string_view item_path);  // event thread (§4.4)
+    void maybe_report_eof();  // event thread
 
     mpv_handle* mpv_{nullptr};
     std::atomic<bool> running_{false};
@@ -175,7 +199,16 @@ private:
     std::atomic<double> speed_{1.0};
     std::atomic<int> current_chapter_{-1};
     std::atomic<int64_t> playlist_pos_{0};
+    std::atomic<int64_t> playlist_count_{0};
+    // End-of-file edge state (event thread only, §3.3). mpv sets eof-reached when the demuxer
+    // runs out, while buffered audio still plays; keep-open pauses at the real end. So the end is
+    // reported when both observed values hold.
+    bool eof_notified_{false};
+    bool eof_observed_{false};
+    bool pause_observed_{false};
+    bool resume_fallback_seek_{false};  // event thread only: waiting for fallback seek's MPV_EVENT_SEEK
     std::atomic<double> pending_resume_sec_{-1.0};
+    std::atomic<bool> resume_in_flight_{false};
     std::atomic<LoopMode> loop_mode_{LoopMode::Off};
     std::atomic<AbLoopState> ab_loop_state_{AbLoopState::Off};
     std::atomic<uint64_t> video_size_{0}; // (width << 32) | height
@@ -189,6 +222,19 @@ private:
     std::optional<double> ab_loop_b_;
     std::vector<MediaTrack> tracks_;
     std::vector<Chapter> chapters_;
+    // Snapshot-coherent playback state (all guarded by mutex_, spec §4.1)
+    std::string current_path_;
+    std::string current_history_key_;
+    std::string effective_path_;
+    std::string effective_history_key_;
+    double snap_time_pos_{0.0};
+    double snap_duration_{0.0};
+    uint64_t snap_load_gen_{0};
+    uint64_t snap_started_gen_{0};
+    bool snap_file_loaded_{false};
+    bool snap_opening_{false};
+    bool snap_resume_in_flight_{false};
+    std::string observed_path_;  // event thread only (mpv `path` property for multi-item playlists)
     std::string media_title_;
     std::string ytdl_json_;    // guarded by mutex_
     std::string ytdl_format_;  // guarded by mutex_

@@ -1,6 +1,9 @@
 // gdrive:// streaming (docs/google-drive-spec.md §5, §12.1 "DriveStream", §12.2 libmpv integration).
 #include "cloud/drive_stream.hpp"
 #include "cloud/oauth.hpp"
+#include "mpvx/library.hpp"
+#include "mpvx/player.hpp"
+#include "mpvx/renderer.hpp"
 #include "support/cloud_test_util.hpp"
 #include "support/fake_google.hpp"
 
@@ -283,5 +286,145 @@ TEST_CASE("libmpv plays and seeks a gdrive:// file, surviving a 401", "[cloud][s
     REQUIRE(svc->last_stream_error(missing)->message == "This file is no longer available to me@example.com.");
 
     mpv_terminate_destroy(h);
+    svc->shutdown();
+}
+
+TEST_CASE("thumbnail_at_size rewrites Drive thumbnail size suffix", "[cloud][api]") {
+    REQUIRE(thumbnail_at_320("https://lh3.googleusercontent.com/abc=s220") ==
+            "https://lh3.googleusercontent.com/abc=s320");
+    REQUIRE(thumbnail_at_size("https://lh3.googleusercontent.com/abc=s220", 1280) ==
+            "https://lh3.googleusercontent.com/abc=s1280");
+    REQUIRE(thumbnail_at_size("https://lh3.googleusercontent.com/abc", 1280) ==
+            "https://lh3.googleusercontent.com/abc=s1280");
+}
+
+TEST_CASE("End-to-end gdrive:// resume starts at saved position without 0.0 clobber and stores captured frame",
+          "[cloud][stream][resume][integration]") {
+    std::ifstream in(std::filesystem::path(MPVX_TEST_DATA_DIR) / "clip.mkv", std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const std::string clip = ss.str();
+    REQUIRE(clip.size() > 10'000);
+
+    test::CloudTempDir tmp("gdrive_resume");
+    test::FakeGoogle g;
+    g.add_file({.id = "clipR1", .name = "Resume Clip.mkv", .mime = "video/x-matroska",
+                .parents = {"0ARootFolder"}, .content = clip});
+    CloudOptions o;
+    o.state_dir = tmp.path / "state";
+    o.cache_dir = tmp.path / "cache";
+    o.endpoints = g.endpoints();
+    o.force_file_secrets = true;
+    o.open_browser = test::fake_browser(g);
+    o.backoff_scale = 0.0;
+    auto svc = CloudService::create(o);
+    REQUIRE(await<std::string>([&](Callback<std::string> cb) {
+        svc->import_client(test::read_fixture("client_secret_installed.json"), cb);
+    }));
+    auto acct = await<Account>([&](Callback<Account> cb) {
+        svc->sign_in("c1", std::nullopt, ScopeSet::ReadAndAppFiles, cb);
+    });
+    REQUIRE(acct);
+
+    const std::string root_uri = std::format("gdrive://{}/root", acct->id);
+    const std::string file_uri = std::format("gdrive://{}/file/clipR1", acct->id);
+
+    // Sync Drive index so LibraryService can resolve file_uri -> cache_key.
+    svc->refresh(/*force=*/true);
+
+    std::mutex ui_mu;
+    std::condition_variable ui_cv;
+    bool got_thumb = false;
+    bool got_hero = false;
+    std::string captured_id_hex;
+
+    mpvx::LibraryService library;
+    library.set_source_factory([&](std::string_view uri) { return svc->make_source(uri); });
+    mpvx::LibraryServiceCallbacks lib_cbs;
+    lib_cbs.on_thumbnail_updates = [&](std::vector<mpvx::ThumbnailUpdate> updates) {
+        std::lock_guard lock(ui_mu);
+        for (const auto& u : updates) {
+            if (u.path == file_uri && u.has_pixels) {
+                got_thumb = true;
+                captured_id_hex = u.id_hex;
+            }
+        }
+        ui_cv.notify_all();
+    };
+    lib_cbs.on_hero_still = [&](uint64_t, slint::SharedPixelBuffer<slint::Rgba8Pixel>) {
+        std::lock_guard lock(ui_mu);
+        got_hero = true;
+        ui_cv.notify_all();
+    };
+    lib_cbs.on_schedule_ui_flush = [&]() { library.flush_pending_updates_on_gui_thread(); };
+    library.initialize(std::move(lib_cbs), {root_uri}, tmp.path / "lib_state", tmp.path / "lib_cache", true);
+
+    // Wait for Drive index to contain clipR1.
+    REQUIRE(test::wait_until([&] {
+        auto src = svc->make_source(root_uri);
+        bool found = false;
+        if (src) src->visit_file(file_uri, [&](mpvx::SourceEntry&) { found = true; return false; });
+        return found;
+    }, std::chrono::seconds(10)));
+
+    mpvx::Player player;
+    mpvx::PlayerOptions opts;
+    opts.on_handle_created = [&](mpv_handle* h) { svc->register_gdrive(h, /*is_player=*/true); };
+    REQUIRE(player.initialize(opts).has_value());
+    mpv_set_property_string(player.handle(), "ao", "null");
+    mpvx::VideoRenderer renderer;
+    REQUIRE(renderer.initialize(player.handle(), 320, 180).has_value());
+
+    // 1. Play gdrive:// clip, seek to 50%, capture rendered frame and record progress.
+    REQUIRE(player.load_file(file_uri).has_value());
+    REQUIRE(test::wait_until([&] { return player.can_record_progress() && player.duration() > 9.0; },
+                             std::chrono::seconds(10)));
+    const double target_sec = player.duration() * 0.5;
+    REQUIRE(player.seek(target_sec, true).has_value());
+    REQUIRE(test::wait_until([&] {
+        return std::abs(player.time_pos() - target_sec) < 1.5 && renderer.latest_frame().has_value();
+    }, std::chrono::seconds(10)));
+
+    const double saved_pos = player.time_pos();
+    const double saved_dur = player.duration();
+    library.record_playback_progress(file_uri, saved_pos, saved_dur, true);
+    auto captured = renderer.latest_frame();
+    REQUIRE(captured.has_value());
+    library.save_playback_frame(file_uri, std::move(*captured));
+
+    {
+        std::unique_lock lock(ui_mu);
+        REQUIRE(ui_cv.wait_for(lock, std::chrono::seconds(10), [&] { return got_thumb && got_hero; }));
+    }
+    REQUIRE_FALSE(captured_id_hex.empty());
+    REQUIRE(std::filesystem::exists(tmp.path / "lib_cache" / "thumbnails" / (captured_id_hex + ".mpxt")));
+    REQUIRE(std::filesystem::exists(tmp.path / "lib_cache" / "thumbnails" / (captured_id_hex + ".mpxh")));
+
+    // 2. Stop and resume from saved watch entry: must land near saved_pos and never record ~0.0.
+    renderer.suspend_output();
+    REQUIRE(player.stop().has_value());
+    REQUIRE(test::wait_until([&] { return player.state() == mpvx::PlaybackState::Idle; }, std::chrono::seconds(5)));
+
+    std::atomic<bool> saw_clobber_zero{false};
+    mpvx::PlayerCallbacks pcbs;
+    pcbs.on_time_pos = [&](double pos) {
+        if (player.can_record_progress() && pos < 1.0) {
+            saw_clobber_zero.store(true);
+        }
+    };
+    player.set_callbacks(std::move(pcbs));
+
+    const auto entry = library.get_watch_entry(file_uri);
+    REQUIRE(entry.has_value());
+    REQUIRE(entry->is_in_progress());
+    player.set_pending_resume(entry->position_sec);
+    REQUIRE(player.load_file(file_uri).has_value());
+    REQUIRE(test::wait_until([&] { return player.can_record_progress(); }, std::chrono::seconds(10)));
+    REQUIRE_FALSE(saw_clobber_zero.load());
+    REQUIRE(std::abs(player.time_pos() - saved_pos) < 2.0);
+
+    renderer.shutdown();
+    player.shutdown();
+    library.shutdown();
     svc->shutdown();
 }

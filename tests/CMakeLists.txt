@@ -3,6 +3,7 @@ add_executable(mpvx_tests
     test_renderer.cpp
     test_controls_ui.cpp
     test_library.cpp
+    test_watch_history.cpp
     test_picker_ui.cpp
     test_mini_player_ui.cpp
     test_reflect.cpp
@@ -13,6 +14,11 @@ add_executable(mpvx_tests
     test_media_meta.cpp
     test_file_dialog.cpp
     test_glass_ui.cpp
+    test_queue.cpp
+    test_end_hud_ui.cpp
+    test_playlists.cpp
+    test_playlist_ui.cpp
+    test_queue_ui.cpp
     ${MPVX_APP_SOURCES}
 )
 if(MPVX_ENABLE_CLOUD)

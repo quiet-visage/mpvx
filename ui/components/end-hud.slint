@@ -1,0 +1,162 @@
+import { Theme } from "../theme.slint";
+import { GlassSurface } from "glass-surface.slint";
+import { AutoplaySwitch } from "autoplay-switch.slint";
+
+// One HUD action: icon + label on a media chip. `primary` raises it; `fill` (0..1) draws the
+// Autoplay countdown behind the label (§4.1).
+component HudButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <string> full-text;   // tooltip / accessible label when `text` is elided
+    in property <bool> primary: false;
+    in property <float> fill: 0.0;
+    in property <length> max-label-width: 320px;
+    callback clicked();
+    out property <bool> has-hover: touch.has-hover;
+
+    height: 40px;
+    width: row.preferred-width;
+    border-radius: 20px;
+    clip: true;
+    background: touch.pressed ? Theme.media-btn-pressed
+              : touch.has-hover ? Theme.media-btn-hover
+              : root.primary ? Theme.media-btn-active : Theme.media-chip;
+    border-width: 1px;
+    border-color: root.primary ? Theme.media-hairline-strong : Theme.media-hairline;
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: root.full-text != "" ? root.full-text : root.text;
+    accessible-action-default => { root.clicked(); }
+
+    if root.fill > 0.0 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width * clamp(root.fill, 0.0, 1.0);
+        height: parent.height;
+        background: Theme.media-accent.transparentize(0.75);
+    }
+
+    row := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 16px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 16px;
+                height: 16px;
+                colorize: Theme.media-icon;
+            }
+        }
+        Text {
+            text: root.text;
+            accessible-role: none;
+            max-width: root.max-label-width;
+            overflow: elide;
+            font-size: 13px;
+            font-weight: root.primary ? 600 : 500;
+            color: Theme.media-text;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// End-of-video HUD (docs/playlists-queue-spec.md §4): over the player, on a dimmed scrim.
+// Shown by MainWindow only in the full player; C++ (EndHudController) owns the state.
+export component EndOfVideoHud inherits Rectangle {
+    in property <bool> has-next: false;
+    in property <string> next-title: "";
+    in property <bool> autoplay: false;
+    in property <bool> counting: false;
+    in property <float> countdown: 0.0;   // 0..1
+    in property <int> seconds-left: 0;
+    callback library-clicked();
+    callback play-next-clicked();
+    callback replay-clicked();
+    callback autoplay-toggled(bool);
+    callback pointer-activity();
+    out property <bool> has-hover: library-btn.has-hover || primary-hover || switch-hover;
+
+    property <bool> primary-hover: false;
+    property <bool> switch-hover: false;
+    property <string> next-label: root.counting
+        ? "Playing next in " + root.seconds-left + " s: " + root.next-title
+        : "Play next: " + root.next-title;
+
+    background: Theme.media-scrim;
+    accessible-role: groupbox;
+    accessible-label: root.has-next ? "Video ended" : "You've reached the end";
+
+    // Eats clicks on the scrim (they must not toggle pause under the HUD).
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.move) {
+                root.pointer-activity();
+            }
+        }
+    }
+
+    card := GlassSurface {
+        media: true;
+        radius: 24px;
+        width: min(parent.width - 32px, max(content.preferred-width, root.has-next ? 560px : 0px));
+        height: content.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+
+        content := VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+            alignment: center;
+
+            Text {
+                text: root.has-next ? "Video ended" : "You've reached the end";
+                accessible-role: none;
+                font-size: 13px;
+                color: Theme.media-text-secondary;
+                horizontal-alignment: center;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+                library-btn := HudButton {
+                    icon: @image-url("../assets/icons/house.svg");
+                    text: "Go to library";
+                    clicked => { root.library-clicked(); }
+                }
+                if root.has-next : HudButton {
+                    icon: @image-url("../assets/icons/skip-forward.svg");
+                    text: root.next-label;
+                    full-text: root.next-label;
+                    primary: true;
+                    fill: root.counting ? root.countdown : 0.0;
+                    clicked => { root.play-next-clicked(); }
+                    changed has-hover => { root.primary-hover = self.has-hover; }
+                }
+                if root.has-next : VerticalLayout {
+                    alignment: center;
+                    AutoplaySwitch {
+                        checked: root.autoplay;
+                        toggled(v) => { root.autoplay-toggled(v); }
+                        changed has-hover => { root.switch-hover = self.has-hover; }
+                    }
+                }
+                if !root.has-next : HudButton {
+                    icon: @image-url("../assets/icons/rotate-ccw.svg");
+                    text: "Replay";
+                    primary: true;
+                    clicked => { root.replay-clicked(); }
+                    changed has-hover => { root.primary-hover = self.has-hover; }
+                }
+            }
+        }
+    }
+}

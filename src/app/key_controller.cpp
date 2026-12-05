@@ -93,6 +93,10 @@ bool KeyController::execute(Action action, const KeyContext& ctx) {
         case Action::SpeedDown:
             set_speed(w, w.get_playback_speed() - kSpeedStep);
             return true;
+        case Action::ToggleAutoplay:
+            if (!hooks_.toggle_autoplay) return false;
+            hooks_.toggle_autoplay();
+            return true;
         case Action::ResetSpeed:
             set_speed(w, hooks_.default_speed ? hooks_.default_speed() : 1.0);
             return true;
@@ -143,6 +147,9 @@ bool KeyController::execute(Action action, const KeyContext& ctx) {
             if (ctx.view == AppViewMode::Player) {
                 if (w.get_active_popover() != ActivePopover::None) {
                     w.set_active_popover(ActivePopover::None);
+                } else if (hooks_.dismiss_end_hud && hooks_.dismiss_end_hud()) {
+                    // End-of-video HUD: dismissed, the player stays paused on the last frame
+                    // (docs/playlists-queue-spec.md §4.3, R9).
                 } else if (w.get_is_fullscreen()) {
                     w.invoke_fullscreen_toggled();
                 } else {
@@ -218,6 +225,26 @@ bool KeyController::execute(Action action, const KeyContext& ctx) {
         case Action::PauseAndMinimize:
             if (ctx.mini != MiniState::Tile) return false;
             w.invoke_mini_minimize_clicked();
+            return true;
+        case Action::ShowQueue:
+            if (!hooks_.toggle_queue || ctx.view != AppViewMode::Player) return false;
+            hooks_.toggle_queue(false);
+            return true;
+        case Action::MiniShowQueue:
+            if (!hooks_.toggle_queue || ctx.mini != MiniState::Tile) return false;
+            hooks_.toggle_queue(true);
+            return true;
+        case Action::AddToPlaylist:
+        case Action::QuickAddToPlaylist:
+            if (!hooks_.add_to_playlist || ctx.view != AppViewMode::Player) return false;
+            w.set_playlist_anchor_kind(0);  // the controls bar's list-plus
+            hooks_.add_to_playlist(action == Action::QuickAddToPlaylist);
+            return true;
+        case Action::MiniAddToPlaylist:
+        case Action::MiniQuickAddToPlaylist:
+            if (!hooks_.add_to_playlist || ctx.mini != MiniState::Tile) return false;
+            w.set_playlist_anchor_kind(1);  // the tile's list-plus
+            hooks_.add_to_playlist(action == Action::MiniQuickAddToPlaylist);
             return true;
         case Action::OpenSettings:
             if (!hooks_.open_settings) return false;

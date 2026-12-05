@@ -258,6 +258,7 @@ enum class Group : uint8_t {
     Window     [[=cfg::label("Window")]],
     Library    [[=cfg::label("Library")]],
     MiniPlayer [[=cfg::label("Mini Player")]],
+    Playlists  [[=cfg::label("Playlists")]],
     General    [[=cfg::label("General")]],
 };
 
@@ -311,6 +312,9 @@ enum class Action : uint16_t {
     SpeedUp      [[=cfg::label("Speed up"), =Group::Playback, =Ctx::Player, =Repeat::Allow]],
     SpeedDown    [[=cfg::label("Speed down"), =Group::Playback, =Ctx::Player, =Repeat::Allow]],
     ResetSpeed   [[=cfg::label("Reset speed"), =Group::Playback, =Ctx::Player]],
+    // A setting, not a player command, so it works from the library too (playlists spec §6).
+    ToggleAutoplay [[=cfg::label("Toggle autoplay"), =Group::Playback, =Ctx::Global]],
+    ShowQueue      [[=cfg::label("Show Up Next"), =Group::Playback, =Ctx::Player, =bind("Q")]],  // §3.9
     // Seeking
     SeekBackward [[=cfg::label("Seek backward"), =Group::Seeking, =Ctx::Player, =Repeat::Allow, =bind("Left")]],
     SeekForward  [[=cfg::label("Seek forward"), =Group::Seeking, =Ctx::Player, =Repeat::Allow, =bind("Right")]],
@@ -351,6 +355,13 @@ enum class Action : uint16_t {
     // Mini Player
     MiniPlayPause    [[=cfg::label("Play / Pause (mini)"), =Group::MiniPlayer, =Ctx::Mini, =bind("Space")]],
     PauseAndMinimize [[=cfg::label("Pause and minimize"), =Group::MiniPlayer, =Ctx::Mini, =bind("Ctrl+W")]],
+    MiniShowQueue    [[=cfg::label("Show Up Next (mini)"), =Group::MiniPlayer, =Ctx::Mini, =bind("Q")]],
+    // Playlists (docs/playlists-queue-spec.md §5.5, §6). One context per action, so the mini
+    // player has its own twins, like MiniPlayPause. All contiguous: one Keybinds group.
+    AddToPlaylist          [[=cfg::label("Add to playlist"), =Group::Playlists, =Ctx::Player, =bind("P")]],
+    QuickAddToPlaylist     [[=cfg::label("Quick add to playlist"), =Group::Playlists, =Ctx::Player, =bind("Shift+P")]],
+    MiniAddToPlaylist      [[=cfg::label("Add to playlist (mini)"), =Group::Playlists, =Ctx::Mini, =bind("P")]],
+    MiniQuickAddToPlaylist [[=cfg::label("Quick add to playlist (mini)"), =Group::Playlists, =Ctx::Mini, =bind("Shift+P")]],
     // General
     OpenSettings [[=cfg::label("Open settings"), =Group::General, =Ctx::Global, =bind("Ctrl+,")]],
     MediaInfo    [[=cfg::label("Media info"), =Group::General, =Ctx::Global]],

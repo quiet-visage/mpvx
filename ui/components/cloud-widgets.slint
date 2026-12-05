@@ -16,7 +16,7 @@ export component CloudTextField inherits Rectangle {
     border-radius: 6px;
     background: Theme.field-bg;
     border-width: 1px;
-    border-color: root.error ? Theme.danger : input.has-focus ? Theme.focus-ring : Theme.sidebar-border;
+    border-color: root.error ? Theme.danger : input.has-focus ? Theme.focus-ring : Theme.hairline;
 
     input := TextInput {
         x: 10px;
@@ -64,7 +64,7 @@ export component PrimaryButton inherits Rectangle {
         accessible-role: none;
         font-size: 12px;
         font-weight: 600;
-        color: root.enabled ? Theme.media-text-secondary : Theme.text-muted;
+        color: root.enabled ? Theme.text-on-accent : Theme.text-muted;
         horizontal-alignment: center;
         vertical-alignment: center;
     }

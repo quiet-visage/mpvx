@@ -71,8 +71,8 @@ public:
                                      std::optional<uint64_t> total);
     Result<UploadProgress> query_upload(const std::string& session, std::optional<uint64_t> total);
 
-    // Thumbnail bytes (tier 0, §6.6): Bearer header, size suffix replaced by =s320.
-    Result<std::string> fetch_thumbnail(std::string_view thumbnail_link);
+    // Thumbnail bytes (tier 0, §6.6): Bearer header, size suffix replaced by =s<max_dim>.
+    Result<std::string> fetch_thumbnail(std::string_view thumbnail_link, uint32_t max_dim = 320);
     Result<std::string> fetch_url(std::string_view url, bool auth, std::size_t max_bytes);
 
     [[nodiscard]] const Endpoints& endpoints() const noexcept { return ep_; }
@@ -85,7 +85,8 @@ private:
     const std::atomic<bool>* cancel_;
 };
 
-// "…=s220" → "…=s320" (or appends it).
+// "…=s220" → "…=s<max_dim>" (or appends it).
+[[nodiscard]] std::string thumbnail_at_size(std::string_view link, uint32_t max_dim);
 [[nodiscard]] std::string thumbnail_at_320(std::string_view link);
 // Content-Range "bytes a-b/total" → total (nullopt if '*' or malformed).
 [[nodiscard]] std::optional<uint64_t> content_range_total(std::string_view header);

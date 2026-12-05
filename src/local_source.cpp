@@ -1,4 +1,5 @@
 #include "mpvx/library_source.hpp"
+#include "fs_util.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -59,7 +60,15 @@ std::string strip_trailing_slashes(std::string s) {
 
 } // namespace
 
-LocalSource::LocalSource(fs::path root) : root_(std::move(root)), root_str_(strip_trailing_slashes(root_.string())) {}
+LocalSource::LocalSource(fs::path root)
+    : root_(std::move(root))
+    , root_str_(strip_trailing_slashes(root_.string()))
+    , canonical_root_(canonicalize_local_path(root_str_))
+{
+    if (canonical_root_.empty()) {
+        canonical_root_ = root_str_;
+    }
+}
 
 std::string LocalSource::display_name() const {
     const fs::path p(root_str_);
@@ -72,7 +81,38 @@ SourceAvailability LocalSource::availability() const {
 }
 
 bool LocalSource::contains(std::string_view folder) const {
-    return lexically_within(strip_trailing_slashes(std::string(folder)), root_str_);
+    const std::string f = strip_trailing_slashes(std::string(folder));
+    if (lexically_within(f, root_str_) || lexically_within(f, canonical_root_)) {
+        return true;
+    }
+    if (f.empty() || f.front() != '/') return false;
+    const std::string cf = canonicalize_local_path(f);
+    return !cf.empty() && lexically_within(cf, canonical_root_);
+}
+
+std::string LocalSource::history_key(const SourceEntry& e) const {
+    if (e.is_symlink) {
+        std::string c = canonicalize_local_path(e.id);
+        return c.empty() ? std::string(e.id) : c;
+    }
+    if (root_str_ == canonical_root_) {
+        return std::string(e.id);
+    }
+    if (e.id == root_str_) {
+        return canonical_root_;
+    }
+    if (root_str_ == "/" && e.id.starts_with('/')) {
+        return std::string(e.id);
+    }
+    if (e.id.size() > root_str_.size() && e.id.starts_with(root_str_) && e.id[root_str_.size()] == '/') {
+        std::string out;
+        out.reserve(canonical_root_.size() + (e.id.size() - root_str_.size()));
+        out.append(canonical_root_);
+        out.append(e.id.substr(root_str_.size()));
+        return out;
+    }
+    std::string c = canonicalize_local_path(e.id);
+    return c.empty() ? std::string(e.id) : c;
 }
 
 std::string LocalSource::parent_folder(std::string_view folder) const {
@@ -102,7 +142,7 @@ std::vector<LibrarySource::Crumb> LocalSource::crumbs(std::string_view folder) c
 
 namespace {
 
-bool visit_entry(const fs::directory_entry& de, bool is_dir, bool is_file, EntryVisitor& visit) {
+bool visit_entry(const fs::directory_entry& de, bool is_dir, bool is_file, bool is_symlink, EntryVisitor& visit) {
     const std::string path = de.path().string();
     const std::string name = de.path().filename().string();
     SourceEntry e;
@@ -110,11 +150,34 @@ bool visit_entry(const fs::directory_entry& de, bool is_dir, bool is_file, Entry
     e.name = name;
     e.is_dir = is_dir;
     e.is_file = is_file;
+    e.is_symlink = is_symlink;
     e.native = &de;
     return visit(e);
 }
 
 } // namespace
+
+std::optional<std::string> LocalSource::parent_of_file(std::string_view playback_uri) const {
+    if (playback_uri.empty() || playback_uri.front() != '/') return std::nullopt;
+    return fs::path(playback_uri).parent_path().string();
+}
+
+bool LocalSource::visit_file(std::string_view playback_uri, EntryVisitor visit) {
+    if (playback_uri.empty() || playback_uri.front() != '/') return false;
+    std::error_code ec;
+    const fs::directory_entry de(fs::path(playback_uri), ec);
+    if (ec || !de.is_regular_file(ec) || ec) return false;
+    std::error_code sec;
+    const bool sym = de.is_symlink(sec);
+    (void)visit_entry(de, /*is_dir=*/false, /*is_file=*/true, sym, visit);
+    return true;
+}
+
+bool LocalSource::visit_history_key(std::string_view key, EntryVisitor visit) {
+    // Local keys are canonical paths. Check against both root_str_ and canonical_root_.
+    if (key.empty() || key.front() != '/' || !contains(fs::path(key).parent_path().string())) return false;
+    return visit_file(key, visit);
+}
 
 void LocalSource::list(std::string_view folder, EntryVisitor visit) {
     std::error_code ec;
@@ -123,7 +186,7 @@ void LocalSource::list(std::string_view folder, EntryVisitor visit) {
         if (de.is_symlink(tec)) continue;
         const bool is_dir = de.is_directory(tec);
         const bool is_file = !is_dir && de.is_regular_file(tec);
-        if (!visit_entry(de, is_dir, is_file, visit)) return;
+        if (!visit_entry(de, is_dir, is_file, /*is_symlink=*/false, visit)) return;
     }
 }
 
@@ -136,9 +199,10 @@ void LocalSource::walk(std::string_view folder, std::size_t budget, EntryVisitor
         std::error_code tec;
         // is_regular_file follows symlinks; the iterator itself never descends into a
         // symlinked directory (follow_directory_symlink is not set).
+        const bool is_sym = de.is_symlink(tec);
         const bool is_file = de.is_regular_file(tec);
-        const bool is_dir = !is_file && !de.is_symlink(tec) && de.is_directory(tec);
-        if (!visit_entry(de, is_dir, is_file, visit)) return;
+        const bool is_dir = !is_file && !is_sym && de.is_directory(tec);
+        if (!visit_entry(de, is_dir, is_file, is_sym, visit)) return;
     }
 }
 

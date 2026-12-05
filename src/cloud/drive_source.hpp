@@ -49,7 +49,11 @@ public:
     [[nodiscard]] std::string history_key(const SourceEntry& e) const override;
     [[nodiscard]] std::unique_ptr<RangeReader> open_range(std::string_view playback_uri) override;
     [[nodiscard]] bool serves(std::string_view playback_uri) const override;
-    [[nodiscard]] std::optional<std::string> thumbnail_bytes(std::string_view playback_uri) override;
+    [[nodiscard]] std::optional<std::string> parent_of_file(std::string_view playback_uri) const override;
+    bool visit_file(std::string_view playback_uri, EntryVisitor visit) override;
+    bool visit_history_key(std::string_view key, EntryVisitor visit) override;
+    [[nodiscard]] std::optional<std::string> thumbnail_bytes(
+        std::string_view playback_uri, uint32_t max_dim = 320) override;
     [[nodiscard]] std::optional<std::string> sidecar_cover_bytes(std::string_view playback_uri) override;
     [[nodiscard]] bool allow_frame_grab() const override;
     [[nodiscard]] bool remote_ready() const override;

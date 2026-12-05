@@ -1,0 +1,288 @@
+import { Theme, PlaylistRow } from "../theme.slint";
+import { PopoverSurface, PopoverOrigin } from "popover-surface.slint";
+
+// Add to playlist (docs/playlists-queue-spec.md §5.3, §5.4, §5.8). Keyboard focus stays in the
+// name field; Up/Down move a highlight over the rows, Enter acts on it. C++ (PlaylistController)
+// owns the rows, the filter and what Enter does; this file only draws them.
+export enum PlaylistPopoverMode { Add, SaveQueue }
+
+component PlaylistRowView inherits Rectangle {
+    in property <PlaylistRow> item;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 32px;
+    border-radius: 6px;
+    background: touch.has-hover ? Theme.popover-item-hover : root.selected ? Theme.popover-item-active : transparent;
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.item.create ? "Create \"" + root.item.name + "\""
+        : root.item.name + ", " + root.item.count-text + (root.item.contains ? ", already added" : "");
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.item.create ? "+  Create \"" + root.item.name + "\"" : root.item.name;
+            accessible-role: none;
+            font-size: 12px;
+            font-weight: root.selected ? 600 : 400;
+            color: Theme.text-primary;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if !root.item.create : Text {
+            text: root.item.count-text;
+            accessible-role: none;
+            font-size: 11px;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            width: 15px;
+            if root.item.contains : Image {
+                source: @image-url("../assets/icons/check.svg");
+                width: 15px;
+                height: 15px;
+                y: (parent.height - self.height) / 2;
+                colorize: Theme.icon-primary;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ConfirmButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> focused: false;
+    callback clicked();
+    height: 28px;
+    width: label.preferred-width + 24px;
+    border-radius: 6px;
+    background: touch.has-hover ? Theme.field-bg-hover : root.primary ? Theme.popover-item-active : Theme.field-bg;
+    border-width: root.focused ? 2px : 1px;
+    border-color: root.focused ? Theme.focus-ring : Theme.popover-border;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    label := Text {
+        text: root.text;
+        accessible-role: none;
+        font-size: 12px;
+        font-weight: root.primary ? 600 : 500;
+        color: Theme.text-primary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AddToPlaylistPopover inherits PopoverSurface {
+    in property <PlaylistPopoverMode> mode: PlaylistPopoverMode.Add;
+    in property <[PlaylistRow]> rows: [];
+    in property <int> selected: -1;
+    in property <string> placeholder: "";      // the suggested name
+    in property <bool> empty-state: false;      // no playlists yet
+    in property <bool> confirm: false;          // duplicate confirmation (§5.4)
+    in property <string> confirm-playlist: "";
+    in property <string> video-title: "";
+    in-out property <string> filter: "";
+    callback filter-edited(string);
+    callback move(int);
+    callback activate();                         // Enter on the field
+    callback row-clicked(int);
+    callback field-submitted();                  // the ↵ button
+    callback confirm-add-again();
+    callback confirm-cancel();
+    callback dismissed();                        // Esc outside the confirmation
+
+    property <length> row-pitch: 34px;
+    property <int> visible-rows: min(root.rows.length, 8);
+
+    width: 320px;
+    height: layout.preferred-height;
+    accessible-role: groupbox;
+    accessible-label: root.mode == PlaylistPopoverMode.SaveQueue ? "Save queue as playlist" : "Add to playlist";
+
+    TouchArea {}  // clicks inside never reach the backdrop
+
+    layout := VerticalLayout {
+        padding: 6px;
+        spacing: 4px;
+
+        // Each state focuses its own key target when it appears (ids inside `if` can't be reached
+        // from outside it).
+        if !root.confirm : VerticalLayout {
+            spacing: 4px;
+            init => { field.focus(); }
+            HorizontalLayout {
+                padding-left: 10px;
+                height: 24px;
+                Text {
+                    text: root.mode == PlaylistPopoverMode.SaveQueue ? "SAVE QUEUE AS PLAYLIST" : "ADD TO PLAYLIST";
+                    accessible-role: none;
+                    font-size: 10px;
+                    font-weight: 700;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                height: 34px;
+                border-radius: 6px;
+                background: Theme.field-bg;
+                border-width: 1px;
+                border-color: field.has-focus ? Theme.focus-ring : Theme.popover-border;
+
+                keys := FocusScope {
+                    capture-key-pressed(event) => {
+                        if (event.text == Key.UpArrow) {
+                            root.move(-1);
+                            return accept;
+                        }
+                        if (event.text == Key.DownArrow) {
+                            root.move(1);
+                            return accept;
+                        }
+                        if (event.text == Key.Return) {
+                            root.activate();
+                            return accept;
+                        }
+                        if (event.text == Key.Escape) {
+                            root.dismissed();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    field := TextInput {
+                        x: 10px;
+                        width: parent.width - 44px;
+                        height: 100%;
+                        text <=> root.filter;
+                        font-size: 12px;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accessible-role: text-input;
+                        accessible-label: "New playlist name";
+                        edited => { root.filter-edited(self.text); }
+                    }
+                    if root.filter == "" : Text {
+                        x: 10px;
+                        width: parent.width - 44px;
+                        height: 100%;
+                        text: root.placeholder != "" ? root.placeholder : "New playlist…";
+                        accessible-role: none;
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                Rectangle {
+                    x: parent.width - self.width - 4px;
+                    y: 4px;
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 5px;
+                    background: submit-touch.has-hover ? Theme.popover-item-hover : transparent;
+                    accessible-role: button;
+                    accessible-label: "Create playlist";
+                    accessible-action-default => { root.field-submitted(); }
+                    Text {
+                        text: "↵";
+                        accessible-role: none;
+                        font-size: 13px;
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    submit-touch := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.field-submitted(); }
+                    }
+                }
+            }
+            if root.empty-state && root.mode == PlaylistPopoverMode.Add : HorizontalLayout {
+                padding-left: 10px;
+                height: 26px;
+                Text {
+                    text: "Name your first playlist";
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+            if root.mode == PlaylistPopoverMode.Add && root.rows.length > 0 : Flickable {
+                height: root.visible-rows * root.row-pitch - 2px;
+                viewport-height: root.rows.length * root.row-pitch - 2px;
+                // Keep the highlighted row in view as Up/Down move it.
+                viewport-y: -max(0px, (root.selected + 1) * root.row-pitch - 2px - self.height);
+                VerticalLayout {
+                    spacing: 2px;
+                    for r[i] in root.rows : PlaylistRowView {
+                        item: r;
+                        selected: i == root.selected;
+                        clicked => { root.row-clicked(i); }
+                    }
+                }
+            }
+        }
+
+        if root.confirm : VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            init => { confirm-keys.focus(); }
+            Text {
+                text: "Already in \"" + root.confirm-playlist + "\"";
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.text-primary;
+                overflow: elide;
+            }
+            Text {
+                text: "Add \"" + root.video-title + "\" again?";
+                font-size: 12px;
+                color: Theme.text-muted;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                padding-top: 4px;
+                // Enter and Esc both mean Cancel: Add again must be picked deliberately (§5.4).
+                confirm-keys := FocusScope {
+                    width: 0px;
+                    capture-key-pressed(event) => {
+                        if (event.text == Key.Return || event.text == Key.Escape || event.text == " ") {
+                            root.confirm-cancel();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                ConfirmButton {
+                    text: "Cancel";
+                    focused: true;
+                    clicked => { root.confirm-cancel(); }
+                }
+                ConfirmButton {
+                    text: "Add again";
+                    primary: true;
+                    clicked => { root.confirm-add-again(); }
+                }
+            }
+        }
+    }
+}

@@ -502,3 +502,41 @@ TEST_CASE("Player mini profile hides subs/OSD and restores the user's prior valu
 
     player.shutdown();
 }
+
+TEST_CASE("VideoRenderer latest_frame captures rendered frames and clears on suspend, NextFrame, and shutdown",
+          "[renderer][capture]") {
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpvx::VideoRenderer renderer;
+    REQUIRE(renderer.initialize(player.handle(), 160, 120).has_value());
+
+    REQUIRE_FALSE(renderer.latest_frame().has_value());
+
+    REQUIRE(player.load_file("av://lavfi:testsrc=size=160x120:rate=30").has_value());
+    REQUIRE(wait_until([&] { return renderer.latest_frame().has_value(); }, 3000ms));
+    {
+        const auto frame = renderer.latest_frame();
+        REQUIRE(frame.has_value());
+        REQUIRE(frame->width() == 160);
+        REQUIRE(frame->height() == 120);
+        REQUIRE(frame->begin()[0].a == 255);
+    }
+
+    // Suspending before stop must clear latest_frame and keep libmpv's clear frame out.
+    renderer.suspend_output();
+    REQUIRE_FALSE(renderer.latest_frame().has_value());
+    REQUIRE(player.stop().has_value());
+    REQUIRE(wait_until([&] { return player.state() == mpvx::PlaybackState::Idle; }, 2000ms));
+    std::this_thread::sleep_for(150ms);
+    REQUIRE_FALSE(renderer.latest_frame().has_value());
+
+    // ResumeFrom::NextFrame keeps latest_frame empty until a new frame renders.
+    renderer.resume_output(mpvx::VideoRenderer::ResumeFrom::NextFrame);
+    REQUIRE_FALSE(renderer.latest_frame().has_value());
+    REQUIRE(player.load_file("av://lavfi:smptebars=size=160x120:rate=30").has_value());
+    REQUIRE(wait_until([&] { return renderer.latest_frame().has_value(); }, 3000ms));
+
+    renderer.shutdown();
+    REQUIRE_FALSE(renderer.latest_frame().has_value());
+    player.shutdown();
+}

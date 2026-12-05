@@ -14,6 +14,8 @@ endfunction()
 
 mpvx_fuzz_executable(mpvx_fuzz_config fuzz_config.cpp fuzz_driver_main.cpp)
 mpvx_fuzz_executable(mpvx_fuzz_chord fuzz_chord.cpp fuzz_driver_main.cpp)
+mpvx_fuzz_executable(mpvx_fuzz_playlist_parse fuzz_playlist_parse.cpp fuzz_driver_main.cpp)
+mpvx_fuzz_executable(mpvx_fuzz_watch_history fuzz_watch_history.cpp fuzz_driver_main.cpp)
 mpvx_fuzz_executable(mpvx_fuzz_dict fuzz_dict_main.cpp)
 mpvx_fuzz_executable(mpvx_toml_dump toml_dump_main.cpp)
 
@@ -46,6 +48,22 @@ add_test(NAME fuzz_chord_smoke
         --dict ${MPVX_FUZZ_DICT}
         --iterations 200000 --seed 1 --max-len 64)
 set_tests_properties(fuzz_chord_smoke PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}" TIMEOUT 300)
+
+# Playlist files (docs/playlists-queue-spec.md §5.2, §8): limits and round-trip.
+add_test(NAME fuzz_playlist_parse_smoke
+    COMMAND mpvx_fuzz_playlist_parse
+        --corpus ${MPVX_FUZZ_CORPUS}/playlist
+        --regressions ${MPVX_FUZZ_REGRESSIONS}/playlist
+        --iterations 100000 --seed 1 --max-len 4096)
+set_tests_properties(fuzz_playlist_parse_smoke PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}" TIMEOUT 300)
+
+# Watch history TSV & path canonicalization (docs/watch-history-resume-spec.md §9.2).
+add_test(NAME fuzz_watch_history_smoke
+    COMMAND mpvx_fuzz_watch_history
+        --corpus ${MPVX_FUZZ_CORPUS}/watch_history
+        --regressions ${MPVX_FUZZ_REGRESSIONS}/watch_history
+        --iterations 100000 --seed 1 --max-len 8192)
+set_tests_properties(fuzz_watch_history_smoke PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}" TIMEOUT 300)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)

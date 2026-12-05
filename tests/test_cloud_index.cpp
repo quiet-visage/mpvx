@@ -10,6 +10,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <condition_variable>
+#include <format>
 #include <fstream>
 #include <mutex>
 
@@ -328,5 +329,58 @@ TEST_CASE("Library scan mixes local and Drive roots", "[cloud][index][source]") 
     // Watch history for Drive items is keyed by file id, without the account.
     svc.record_playback_progress("gdrive://0123/file/v1", 30, 100, true);
     REQUIRE(svc.get_watch_entry("gdrive://9999/file/v1")->position_sec == 30);
+    svc.shutdown();
+}
+
+TEST_CASE("Continue Watching finds the Drive video watched last, past the shelf previews", "[cloud][index][source][regression]") {
+    // The reported bug: on a large Drive root, Home's Continue Watching (and the hero) stayed on
+    // an older in-progress video that sorts early, because the row was filtered out of each
+    // shelf's first 20 cards by title.
+    test::CloudTempDir tmp("cw_drive");
+    test::FakeGoogle g;
+    auto idx = std::make_shared<DriveIndex>("0123", tmp.path / "idx.json");
+    idx->set_root_id("ROOT");
+    idx->upsert(folder("S", "Show", {"ROOT"}));
+    for (int i = 1; i <= 30; ++i) idx->upsert(video(std::format("e{:02}", i), std::format("Show.S01E{:02}.mkv", i), {"S"}, 10));
+    auto ctx = std::make_shared<AccountContext>();
+    ctx->account = "0123";
+    ctx->set_api(api_for(g));
+    ctx->index = idx;
+    ctx->info = [] {
+        Account a;
+        a.id = "0123";
+        a.state = AccountState::Connected;
+        a.can_read = true;
+        return std::optional<Account>(a);
+    };
+    std::filesystem::create_directories(tmp.path / "state");
+    std::ofstream(tmp.path / "state" / "watch-history.tsv") << "gdrive:e01\t300\t1000\t1000\t0\n"
+                                                            << "gdrive:e28\t300\t1000\t2000\t0\n"
+                                                            << "gdrive:gone\t300\t1000\t3000\t0\n";
+
+    LibraryService svc;
+    svc.set_source_factory([ctx](std::string_view uri) -> std::shared_ptr<LibrarySource> {
+        return std::make_shared<DriveSource>(ctx, *parse_cloud_uri(uri));
+    });
+    std::mutex mu;
+    std::condition_variable cv;
+    std::shared_ptr<const LibraryViewSnapshot> last;
+    LibraryServiceCallbacks cbs;
+    cbs.on_snapshot = [&](std::shared_ptr<const LibraryViewSnapshot> s) {
+        std::lock_guard lock(mu);
+        last = std::move(s);
+        cv.notify_all();
+    };
+    cbs.on_schedule_ui_flush = [&] { svc.flush_pending_updates_on_gui_thread(); };
+    svc.initialize(std::move(cbs), {"gdrive://0123/root"}, tmp.path / "state", tmp.path / "cache", false);
+    {
+        std::unique_lock lock(mu);
+        REQUIRE(cv.wait_for(lock, std::chrono::seconds(5), [&] { return last && last->shelves_complete; }));
+        REQUIRE(last->shelves.size() == 1);
+        REQUIRE(last->shelves[0].items.size() == kShelfPreviewCap);  // e28 isn't among the previews
+        REQUIRE(last->continue_watching.size() == 2);
+        REQUIRE(last->arena.view(last->continue_watching[0].path) == "gdrive://0123/file/e28");
+        REQUIRE(last->arena.view(last->continue_watching[1].path) == "gdrive://0123/file/e01");
+    }
     svc.shutdown();
 }

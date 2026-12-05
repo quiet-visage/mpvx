@@ -17,6 +17,7 @@
 namespace mpvx::app {
 
 [[nodiscard]] PlayerOptions player_options(const Config& cfg, const State& state);
+[[nodiscard]] WatchHistoryConfig watch_history_config(const Config& cfg) noexcept;
 
 // Preferences the UI reads directly (HUD delay, seek/volume steps, volume limit).
 void apply_preferences(MainWindow& ui, const Config& cfg);

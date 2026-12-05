@@ -1,9 +1,10 @@
 import { Theme } from "../theme.slint";
+import { GlassSurface, GlassLevel } from "glass-surface.slint";
 import { IconButton } from "icon-button.slint";
 
 // Minimized mini player (docs/mini-player-ui-spec.md §3.5). Playback is always paused
 // while the pill is showing.
-export component MiniPill inherits Rectangle {
+export component MiniPill inherits GlassSurface {
     in property <string> title: "";
 
     // Width the pill wants for its title, clamped to the token range (§3.5).
@@ -14,10 +15,8 @@ export component MiniPill inherits Rectangle {
     callback expand-clicked();    // ⤢: straight to the full player, still paused
 
     height: Theme.mini-pill-height;
-    border-radius: Theme.mini-pill-radius;
-    background: Theme.popover-bg;
-    border-width: 1px;
-    border-color: Theme.popover-border;
+    level: GlassLevel.Chrome;
+    radius: Theme.mini-pill-radius;
 
     accessible-role: button;
     accessible-label: "Mini player minimized: " + root.title + ". Activate to restore.";

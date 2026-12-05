@@ -1,6 +1,7 @@
 import { Theme, LoopMode, AbLoopState, ActivePopover, ChapterItem } from "../theme.slint";
 import { IconButton } from "icon-button.slint";
 import { SeekBar } from "seek-bar.slint";
+import { AutoplaySwitch } from "autoplay-switch.slint";
 
 export component ControlsBar inherits Rectangle {
     in property <bool> is-playing: false;
@@ -16,7 +17,16 @@ export component ControlsBar inherits Rectangle {
     out property <length> subtitles-anchor-x: sub-btn.absolute-position.x + sub-btn.width / 2;
     out property <length> audio-anchor-x: audio-btn.absolute-position.x + audio-btn.width / 2;
     out property <length> chapters-anchor-x: chapters-btn.absolute-position.x + chapters-btn.width / 2;
+    out property <length> playlist-anchor-x: playlist-btn.absolute-position.x + playlist-btn.width / 2;
+    out property <length> queue-anchor-x: queue-btn.absolute-position.x + queue-btn.width / 2;
     in property <LoopMode> loop-mode: LoopMode.Off;
+    // Watch queue (docs/playlists-queue-spec.md §3.2, §3.4). Previous stays enabled: at the first
+    // entry it restarts the video; has-prev only changes its label.
+    in property <bool> autoplay: false;
+    in property <bool> has-next: false;
+    in property <bool> has-prev: false;
+    in property <string> next-title: "";
+    in property <string> prev-title: "";
     in property <AbLoopState> ab-loop-state: AbLoopState.Off;
     in property <float> ab-loop-a-norm: -1.0;
     in property <float> ab-loop-b-norm: -1.0;
@@ -38,6 +48,9 @@ export component ControlsBar inherits Rectangle {
                                 || audio-btn.has-hover
                                 || ab-btn.has-hover
                                 || loop-btn.has-hover
+                                || autoplay-switch.has-hover
+                                || playlist-btn.has-hover
+                                || queue-btn.has-hover
                                 || chapters-btn.has-hover
                                 || settings-btn.has-hover
                                 || fs-btn.has-hover
@@ -52,6 +65,9 @@ export component ControlsBar inherits Rectangle {
     callback ab-loop-cycled();
     callback ab-loop-cleared();
     callback loop-mode-cycled();
+    callback autoplay-toggled(bool);
+    callback add-to-playlist-clicked();   // playlists spec §5.5
+    callback queue-clicked();             // Up Next (§3.9)
     callback fullscreen-toggled();
     callback seek-requested(float);
     callback pointer-activity();
@@ -93,7 +109,7 @@ export component ControlsBar inherits Rectangle {
 
                     media: true;
                     icon: @image-url("../assets/icons/skip-back.svg");
-                    tooltip: "Previous";
+                    tooltip: root.has-prev ? "Previous: " + root.prev-title : "Restart";
                     clicked => {
                         root.pointer-activity();
                         root.prev-clicked();
@@ -117,11 +133,13 @@ export component ControlsBar inherits Rectangle {
 
                     media: true;
                     icon: @image-url("../assets/icons/skip-forward.svg");
-                    tooltip: "Next";
+                    enabled: root.has-next;
+                    tooltip: root.has-next ? "Next: " + root.next-title : "Next";
                     clicked => {
                         root.pointer-activity();
                         root.next-clicked();
                     }
+
                 }
 
                 // Volume Button + Inline Expanding Volume Drawer
@@ -156,7 +174,7 @@ export component ControlsBar inherits Rectangle {
                         width: root.volume-drawer-open ? 76px : 0px;
                         height: 34px;
                         clip: true;
-                        animate width { duration: 150ms; easing: ease-out; }
+                        animate width { duration: Theme.motion-base; easing: ease-out; }
 
                         Rectangle {
                             x: 6px;
@@ -274,13 +292,45 @@ export component ControlsBar inherits Rectangle {
                     }
                 }
 
+                queue-btn := IconButton {
+                    media: true;
+                    icon: @image-url("../assets/icons/list-ordered.svg");
+                    tooltip: "Up Next";
+                    active: root.active-popover == ActivePopover.Queue;
+                    clicked => {
+                        root.pointer-activity();
+                        root.queue-clicked();
+                    }
+                }
+
+                playlist-btn := IconButton {
+                    media: true;
+                    icon: @image-url("../assets/icons/list-plus.svg");
+                    tooltip: "Add to playlist";
+                    active: root.active-popover == ActivePopover.AddToPlaylist;
+                    clicked => {
+                        root.pointer-activity();
+                        root.add-to-playlist-clicked();
+                    }
+                }
+
+                autoplay-switch := AutoplaySwitch {
+                    checked: root.autoplay;
+                    toggled(v) => {
+                        root.pointer-activity();
+                        root.autoplay-toggled(v);
+                    }
+                }
+
                 loop-btn := IconButton {
 
                     media: true;
                     icon: root.loop-mode == LoopMode.File
                         ? @image-url("../assets/icons/repeat-1.svg")
                         : @image-url("../assets/icons/repeat.svg");
-                    tooltip: "Loop Mode";
+                    // Playlist mode loops mpvx's queue (§3.5).
+                    tooltip: root.loop-mode == LoopMode.File ? "Loop file"
+                        : root.loop-mode == LoopMode.Playlist ? "Loop queue" : "Loop Mode";
                     active: root.loop-mode != LoopMode.Off;
                     accent: root.loop-mode != LoopMode.Off;
                     clicked => {

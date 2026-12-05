@@ -178,6 +178,35 @@ bool DriveSource::serves(std::string_view playback_uri) const {
     return u && u->kind == CloudUriKind::File && u->account == root_.account;
 }
 
+std::optional<std::string> DriveSource::parent_of_file(std::string_view playback_uri) const {
+    const auto u = parse_cloud_uri(playback_uri);
+    if (!u || u->kind != CloudUriKind::File || u->account != root_.account) return std::nullopt;
+    const auto node = ctx_->index->node(u->id);
+    if (!node || node->parents.empty()) return std::nullopt;
+    const std::string& parent = node->parents.front();
+    if (parent == root_folder_id()) return root_str_;
+    return format_cloud_uri({CloudUriKind::Folder, root_.account, parent});
+}
+
+bool DriveSource::visit_file(std::string_view playback_uri, EntryVisitor visit) {
+    const auto u = parse_cloud_uri(playback_uri);
+    if (!u || u->kind != CloudUriKind::File || u->account != root_.account) return false;
+    // Trashed and removed files are erased from the index, so a lookup is the availability check.
+    const auto node = ctx_->index->node(u->id);
+    if (!node || node->kind != NodeKind::Video) return false;
+    SourceEntry e = entry_for(*node);  // native points at `node`, alive for the visit
+    (void)visit(e);
+    return true;
+}
+
+bool DriveSource::visit_history_key(std::string_view key, EntryVisitor visit) {
+    // "gdrive:<fileId>" carries no account (§6.8): any source whose account's index still
+    // holds the file can play it, the same rule playlist entries follow (visit_file).
+    const std::string_view id = key.starts_with("gdrive:") ? key.substr(7) : std::string_view();
+    if (!is_drive_id(id)) return false;
+    return visit_file(format_cloud_uri({CloudUriKind::File, root_.account, std::string(id)}), visit);
+}
+
 std::unique_ptr<RangeReader> DriveSource::open_range(std::string_view playback_uri) {
     const auto u = parse_cloud_uri(playback_uri);
     if (!u || u->account != root_.account || availability() != SourceAvailability::Ready) return nullptr;
@@ -188,7 +217,7 @@ std::unique_ptr<RangeReader> DriveSource::open_range(std::string_view playback_u
     return std::make_unique<DriveRangeReader>(std::move(api), u->id, n->size);
 }
 
-std::optional<std::string> DriveSource::thumbnail_bytes(std::string_view playback_uri) {
+std::optional<std::string> DriveSource::thumbnail_bytes(std::string_view playback_uri, uint32_t max_dim) {
     const auto u = parse_cloud_uri(playback_uri);
     if (!u || availability() != SourceAvailability::Ready) return std::nullopt;
     const auto api = ctx_->api();
@@ -196,7 +225,7 @@ std::optional<std::string> DriveSource::thumbnail_bytes(std::string_view playbac
     auto n = ctx_->index->node(u->id);
     std::string link = n ? n->thumb : std::string();
     if (!link.empty()) {
-        if (auto bytes = api->fetch_thumbnail(link)) return std::move(*bytes);
+        if (auto bytes = api->fetch_thumbnail(link, max_dim)) return std::move(*bytes);
     }
     // Links expire after a few hours (and are never cached on disk): ask for a fresh one.
     auto f = api->get_file(u->id, "thumbnailLink");
@@ -205,7 +234,7 @@ std::optional<std::string> DriveSource::thumbnail_bytes(std::string_view playbac
         n->thumb = *f->thumbnailLink;
         ctx_->index->upsert(*n);
     }
-    auto bytes = api->fetch_thumbnail(*f->thumbnailLink);
+    auto bytes = api->fetch_thumbnail(*f->thumbnailLink, max_dim);
     if (!bytes) return std::nullopt;
     return std::move(*bytes);
 }

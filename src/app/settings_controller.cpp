@@ -116,6 +116,13 @@ void SettingsController::wire(MainWindow& ui) {
     ui.set_config_problems(problems_);
     ui.set_config_path(slint::SharedString(store_->path().string()));
     ui.set_about_build(slint::SharedString(build_string()));
+    for (const FieldMeta& f : config_fields()) {
+        if (std::string_view(f.section) == "interface" && std::string_view(f.key) == "dark_theme") {
+            ui.set_dark_theme_field_id(f.id);
+        } else if (std::string_view(f.section) == "interface" && std::string_view(f.key) == "light_theme") {
+            ui.set_light_theme_field_id(f.id);
+        }
+    }
     rebuild_problems();
     keybinds_->install(ui);
 
@@ -392,6 +399,8 @@ SettingRow SettingsController::make_row(FieldId id) const {
         if (key == "clear_thumbnail_cache") {
             r.value_text = slint::SharedString(cache_size_text_.empty() ? std::string("Clear cache")
                                                                         : std::format("Clear cache ({})", cache_size_text_));
+        } else if (key == "prune_missing_watch_history") {
+            r.value_text = "Prune missing";
         } else {
             r.value_text = slint::SharedString(std::string(f.label) == "Clear watch history" ? "Clear history…" : "Clear…");
         }
@@ -443,6 +452,12 @@ void SettingsController::rebuild_rows() {
         std::string_view last_group;
         for (const FieldMeta& f : config_fields()) {
             if (page_of(f.category) != page_) continue;
+            // dark_theme and light_theme are rendered by the visual ThemePicker on General
+            // (still included in Settings search results and Overview summaries).
+            if (page_ == SettingsPage::General && std::string_view(f.section) == "interface" &&
+                (std::string_view(f.key) == "dark_theme" || std::string_view(f.key) == "light_theme")) {
+                continue;
+            }
             SettingRow r = make_row(f.id);
             if (std::string_view(f.group) == last_group) r.group = "";
             last_group = f.group;
@@ -612,8 +627,16 @@ void SettingsController::apply(FieldId id, const Config& prev, const Config& cur
         if (rt_.set_mpv_property) rt_.set_mpv_property(name, std::move(value));
     };
 
-    if (sec == "interface" || (sec == "playback" && (key == "seek_step_s" || key == "volume_step"))) {
+    if (sec == "interface" || (sec == "playback" && (key == "seek_step_s" || key == "volume_step" ||
+                                                     key == "autoplay_delay"))) {
         apply_preferences(ui, cur);
+        return;
+    }
+    if (sec == "playback" && key == "autoplay") {
+        apply_preferences(ui, cur);
+        if (rt_.autoplay_changed && prev.playback.autoplay != cur.playback.autoplay) {
+            rt_.autoplay_changed(cur.playback.autoplay);
+        }
         return;
     }
     if (sec == "playback" && key == "volume_max") {
@@ -685,8 +708,18 @@ void SettingsController::apply(FieldId id, const Config& prev, const Config& cur
         if (rt_.set_cloud_config) rt_.set_cloud_config(cur.cloud);
         return;
     }
+    if (sec == "playback" && (key == "resume" || key == "resume_rewind_s" || key == "resume_start_pct" ||
+                              key == "resume_start_cap_s" || key == "watched_end_pct" || key == "watched_end_cap_s")) {
+        if (rt_.set_watch_history_config) rt_.set_watch_history_config(watch_history_config(cur));
+        return;
+    }
     if (sec == "library" && key == "thumbnails") {
         if (rt_.set_thumbnails_enabled) rt_.set_thumbnails_enabled(cur.library.thumbnails);
+        return;
+    }
+    if (sec == "library" && (key == "record_watch_history" || key == "capture_playback_frames" ||
+                             key == "max_history_entries" || key == "history_flush_interval_s")) {
+        if (rt_.set_watch_history_config) rt_.set_watch_history_config(watch_history_config(cur));
         return;
     }
 }
@@ -802,6 +835,21 @@ void SettingsController::on_action(FieldId id) {
         if (rt_.clear_thumbnail_cache) rt_.clear_thumbnail_cache();
         cache_size_text_ = format_bytes(0);
         update_row(id);
+    } else if (key == "prune_missing_watch_history") {
+        if (rt_.prune_missing_watch_history) {
+            rt_.prune_missing_watch_history([weak = weak_from_this()](std::size_t removed) {
+                auto self = weak.lock();
+                if (!self) return;
+                if (removed == 0) {
+                    self->show_toast("No missing entries found.", "", ToastKind::None);
+                } else if (removed == 1) {
+                    self->show_toast("Removed 1 missing entry from watch history.", "", ToastKind::None);
+                } else {
+                    self->show_toast(std::format("Removed {} missing entries from watch history.", removed),
+                                     "", ToastKind::None);
+                }
+            });
+        }
     } else if (key == "clear_watch_history") {
         if (rt_.clear_watch_history) rt_.clear_watch_history();
         show_toast("Watch history cleared.", "", ToastKind::None);
@@ -856,11 +904,20 @@ void SettingsController::show_startup_problems() {
 
 void SettingsController::show_toast(std::string text, std::string action, ToastKind kind) {
     toast_ = kind;
+    if (kind != ToastKind::Custom) toast_custom_action_ = nullptr;
     if (auto ui = ui_.lock()) {
+        if (kind != ToastKind::Custom) (*ui)->set_toast_duration_ms(0);
         (*ui)->set_toast_text(slint::SharedString(text));
         (*ui)->set_toast_action(slint::SharedString(action));
         (*ui)->set_toast_serial(++toast_serial_);
     }
+}
+
+void SettingsController::show_action_toast(std::string text, std::string action, std::function<void()> on_action,
+                                           std::chrono::milliseconds duration) {
+    toast_custom_action_ = std::move(on_action);
+    if (auto ui = ui_.lock()) (*ui)->set_toast_duration_ms(static_cast<int>(duration.count()));
+    show_toast(std::move(text), std::move(action), ToastKind::Custom);
 }
 
 void SettingsController::show_notice(std::string text) { show_toast(std::move(text), "", ToastKind::None); }
@@ -886,6 +943,9 @@ void SettingsController::on_toast_action() {
                 applying_undo_ = false;
                 undo_.reset();
             }
+            break;
+        case ToastKind::Custom:
+            if (auto fn = std::exchange(toast_custom_action_, nullptr)) fn();
             break;
         case ToastKind::None:
             break;

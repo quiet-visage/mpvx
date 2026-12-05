@@ -80,6 +80,10 @@ void VideoRenderer::shutdown() {
     ring_ = {};
     ring_index_ = 0;
     last_handoff_ = {};
+    {
+        std::lock_guard lock(latest_frame_mutex_);
+        latest_frame_ = {};
+    }
 }
 
 void VideoRenderer::set_target_size(int width, int height) {
@@ -96,15 +100,21 @@ void VideoRenderer::request_redraw() noexcept {
 }
 
 void VideoRenderer::suspend_output() noexcept {
+    std::lock_guard lock(latest_frame_mutex_);
     output_enabled_.store(false, std::memory_order_release);
     has_frame_.store(false, std::memory_order_release);
+    latest_frame_ = {};
 }
 
 void VideoRenderer::resume_output(ResumeFrom from) noexcept {
-    if (from == ResumeFrom::NextFrame) {
-        has_frame_.store(false, std::memory_order_release); // before enabling delivery
+    {
+        std::lock_guard lock(latest_frame_mutex_);
+        if (from == ResumeFrom::NextFrame) {
+            has_frame_.store(false, std::memory_order_release); // before enabling delivery
+            latest_frame_ = {};
+        }
+        output_enabled_.store(true, std::memory_order_release);
     }
-    output_enabled_.store(true, std::memory_order_release);
     request_redraw(); // no-op without a frame since the last suspend/NextFrame resume
 }
 
@@ -128,6 +138,14 @@ VideoRenderer::Stats VideoRenderer::stats() const noexcept {
         .buffer_allocations = buffer_allocations_.load(std::memory_order_relaxed),
         .frames_delivered = frames_delivered_.load(std::memory_order_relaxed),
     };
+}
+
+std::optional<VideoRenderer::FrameBuffer> VideoRenderer::latest_frame() const {
+    std::lock_guard lock(latest_frame_mutex_);
+    if (latest_frame_.width() == 0 || latest_frame_.height() == 0) {
+        return std::nullopt;
+    }
+    return latest_frame_;
 }
 
 void VideoRenderer::notify_update() noexcept {
@@ -231,6 +249,12 @@ void VideoRenderer::render_frame() {
     const size_t total = static_cast<size_t>(w) * static_cast<size_t>(h);
     for (size_t i = 0; i < total; ++i) {
         px[i].a = 255;
+    }
+    {
+        std::lock_guard lock(latest_frame_mutex_);
+        if (output_enabled_.load(std::memory_order_relaxed)) {
+            latest_frame_ = buffer;
+        }
     }
 
     frames_rendered_.fetch_add(1, std::memory_order_relaxed);

@@ -4,6 +4,9 @@
 #include "mpvx/file_dialog.hpp"
 #include "mpvx/library_source.hpp"
 #include "mpvx/media_meta.hpp"
+#include "mpvx/playlists.hpp"
+#include "mpvx/queue.hpp"
+#include "mpvx/watch_history.hpp"
 
 #include <slint.h>
 #include <sys/types.h>
@@ -38,13 +41,25 @@ inline constexpr size_t kL1PixelCacheCapacity = 128;
 inline constexpr size_t kViewportLifoCapacity = 64;
 inline constexpr size_t kShelfPreviewCap = 20;
 inline constexpr size_t kShelfTraversalBudget = 500;
+inline constexpr size_t kContinueWatchingHomeCap = 20;
+inline constexpr size_t kHistoryViewLimit = 500;
+
+// MediaIndexRecord::flags bit assignments (bits 8..15 hold VideoCodec in media_meta.hpp).
+inline constexpr uint32_t kIndexFlagHasThumb = 1u << 0;
+inline constexpr uint32_t kIndexFlagArtworkCover = 1u << 1;
+inline constexpr uint32_t kIndexFlagPlaybackFrame = 1u << 2;
 
 enum class LibraryNavKind : uint8_t {
     Home,
     ContinueWatching,
-    Recent,
+    History,   // All watched + in-progress items, sorted by last_watched_at desc (watch-history spec §6.1)
+    Recent,    // Newest files by mtime_ns desc (sidebar label: "Recently Added")
     Folder,
+    Playlist,  // current folder = playlist id (docs/playlists-queue-spec.md §5.6)
 };
+
+// Breadcrumb path of a playlist view's own crumb ("playlist:<id>").
+inline constexpr std::string_view kPlaylistCrumbPrefix = "playlist:";
 
 enum class LibrarySortMode : uint8_t {
     Name,
@@ -74,25 +89,6 @@ struct StringArena {
     }
 };
 
-struct WatchHistoryEntry {
-    double position_sec{0.0};
-    double duration_sec{0.0};
-    int64_t last_watched_at{0};
-    bool watched{false};
-
-    [[nodiscard]] constexpr float progress() const noexcept {
-        if (watched) return 1.0f;
-        if (duration_sec <= 0.0 || position_sec <= 0.0) return 0.0f;
-        const double ratio = position_sec / duration_sec;
-        return static_cast<float>(ratio > 1.0 ? 1.0 : ratio);
-    }
-
-    [[nodiscard]] constexpr bool is_in_progress() const noexcept {
-        const float p = progress();
-        return !watched && p >= 0.05f && p < 0.95f;
-    }
-};
-
 struct ScannedVideoItem {
     uint64_t cache_key{0};
     StringSlice id_hex;
@@ -103,6 +99,7 @@ struct ScannedVideoItem {
     double duration_sec{0.0};
     double position_sec{0.0};
     float progress{0.0f};
+    bool resumable{false};
     bool watched{false};
     int64_t mtime_ns{0};
     uint64_t file_size{0};
@@ -114,6 +111,11 @@ struct ScannedVideoItem {
     StringSlice res_label;      // "4K", "1080p", ... (probe, else filename hint)
     StringSlice codec_label;    // "HEVC", "H.264", ... (probe, else filename hint)
     uint32_t ambient_rgba{0};   // packed, see media_meta.hpp
+    // Playlist views (docs/playlists-queue-spec.md §5.6): the entry this card shows (a playlist
+    // can hold a video twice, so the cache key isn't unique there), and whether its file is gone.
+    StringSlice entry_id;
+    bool unavailable{false};
+    StringSlice unavailable_reason;
 };
 
 struct ScannedFolderNode {
@@ -152,6 +154,27 @@ struct LibraryViewSnapshot {
     std::vector<ScannedVideoItem> continue_watching;
     std::vector<ScannedVideoItem> direct_videos;
     std::vector<ScannedShelf> shelves;
+    // The search filter this snapshot was built with: queue building applies the filter that
+    // is on screen, not one typed since (docs/playlists-queue-spec.md §3.1, R4).
+    StringSlice search_query;
+};
+
+// A queue the picker can't build from its snapshot (docs/playlists-queue-spec.md §3.1.1).
+struct QueueQuery {
+    enum class Kind : uint8_t {
+        Siblings,     // `path` is a playback path: its folder's videos (non-recursive)
+        ShelfFolder,  // `path` is a folder: the shelf's recursive walk (kShelfTraversalBudget)
+    };
+    Kind kind{Kind::Siblings};
+    std::string path;
+    LibrarySortMode sort{LibrarySortMode::Name};
+    std::string search;
+};
+
+struct QueueResolution {
+    std::vector<QueueItem> items;  // in display order; empty if the folder couldn't be listed
+    std::string folder;            // the folder listed
+    std::string folder_name;       // its display name ("" if unknown)
 };
 
 struct ThumbnailUpdate {
@@ -171,6 +194,8 @@ struct ThumbnailUpdate {
     // 32×18 spatial ambient bleed (glass spec §6), computed on the worker only.
     bool has_bleed{false};
     slint::SharedPixelBuffer<slint::Rgba8Pixel> bleed;
+    // True when a playback-captured thumbnail was reverted (evicts cached_images_ on GUI thread).
+    bool invalidated{false};
 };
 
 struct alignas(8) MediaIndexHeader {
@@ -264,6 +289,9 @@ static_assert(sizeof(MpxtHeader) == 16);
 [[nodiscard]] std::filesystem::path resolve_xdg_state_dir(std::string_view home_dir = {});
 [[nodiscard]] std::filesystem::path resolve_xdg_cache_dir(std::string_view home_dir = {});
 [[nodiscard]] std::filesystem::path resolve_xdg_config_dir(std::string_view home_dir = {});
+// $XDG_DATA_HOME/mpvx, default ~/.local/share/mpvx: user data such as playlists
+// (docs/playlists-queue-spec.md §5.2).
+[[nodiscard]] std::filesystem::path resolve_xdg_data_dir(std::string_view home_dir = {});
 
 [[nodiscard]] StringSlice normalize_video_title_to(std::string_view filename, StringArena& arena);
 [[nodiscard]] std::string normalize_video_title(std::string_view filename);
@@ -272,16 +300,13 @@ static_assert(sizeof(MpxtHeader) == 16);
     const WatchHistoryEntry& watch,
     std::string_view ext_upper,
     uint64_t file_size_bytes,
-    StringArena& arena);
+    StringArena& arena,
+    const WatchThresholdPolicy& policy = kDefaultWatchThresholdPolicy);
 [[nodiscard]] std::string format_video_subtitle(
     const WatchHistoryEntry& watch,
     std::string_view ext_upper,
-    uint64_t file_size_bytes);
-
-[[nodiscard]] std::unordered_map<std::string, WatchHistoryEntry>
-parse_watch_history(std::string_view content);
-[[nodiscard]] std::string
-serialize_watch_history(const std::unordered_map<std::string, WatchHistoryEntry>& entries);
+    uint64_t file_size_bytes,
+    const WatchThresholdPolicy& policy = kDefaultWatchThresholdPolicy);
 
 struct VideoTrackProbeResult {
     int embedded_thumb_vid{-1};
@@ -431,13 +456,39 @@ public:
     // pending one. Keyed by cache_key, not the navigation epoch, so a quick round trip through
     // another folder does not cancel it (§14 E4).
     void request_hero_still(uint64_t cache_key, std::string id_hex, std::string path);
+    // Builds a queue list on the scanner thread, ahead of any pending scan, and calls `done`
+    // there (wrap it in slint::invoke_from_event_loop). Not cancelled by navigation: the
+    // caller checks its queue generation (§3.1.1).
+    void resolve_queue(QueueQuery query, std::function<void(QueueResolution)> done);
+    // Source of playlist views (LibraryNavKind::Playlist). Set before initialize().
+    void set_playlist_reader(std::shared_ptr<const PlaylistReader> reader);
+
+    void set_watch_history_config(WatchHistoryConfig cfg);
+    [[nodiscard]] WatchHistoryConfig watch_history_config() const;
+    [[nodiscard]] WatchHistoryStats watch_history_stats() const;
+    [[nodiscard]] uint64_t history_clear_epoch() const noexcept;
+    [[nodiscard]] bool history_load_failed() const noexcept;
 
     void record_playback_progress(
         std::string_view path,
         double position_sec,
         double duration_sec,
-        bool force_flush = false);
+        bool force_flush = false,
+        bool key_is_canonical = false);
+    // Authoritative EOF completion (watch-history spec §3.3).
+    void record_playback_completed(
+        std::string_view path,
+        double duration_sec,
+        std::string_view canonical_key = {});
+    // Persists a live-rendered playback frame as the item's thumbnail (.mpxt) and hero still
+    // (.mpxh), updating L1 cache and pushing UI updates off the GUI thread.
+    void save_playback_frame(
+        std::string_view path,
+        slint::SharedPixelBuffer<slint::Rgba8Pixel> frame);
     void mark_watched(std::string_view path, bool watched);
+    void remove_watch_entry(std::string_view path);
+    // Removes missing local file entries on T3; `on_done` runs on T3 with removed count.
+    void prune_missing_watch_history(std::function<void(std::size_t)> on_done);
     [[nodiscard]] std::optional<WatchHistoryEntry> get_watch_entry(std::string_view path) const;
 
     void open_external_folder_dialog(std::function<void(DialogResult)> on_finished);
@@ -516,6 +567,14 @@ private:
     // nothing: skipped for 24 h, so an off-screen file waiting for a frame grab isn't probed over
     // the network again on every rescan.
     std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> remote_probe_failed_;
+    std::unordered_set<uint64_t> hero_failed_keys_;  // guarded by remote_fail_mutex_
+    struct CapturedFrameJob {
+        std::string path;
+        slint::SharedPixelBuffer<slint::Rgba8Pixel> frame;
+    };
+    void process_captured_frame(const CapturedFrameJob& job, bool notify_ui);
+    [[nodiscard]] std::optional<std::pair<uint64_t, std::string>> resolve_cache_key_for(std::string_view path) const;
+    [[nodiscard]] double in_progress_position_for(std::string_view path) const;
     SourceList sources_;  // guarded by cmd_mutex_; replaced as a whole
     std::filesystem::path state_dir_;
     std::filesystem::path cache_dir_;
@@ -535,9 +594,23 @@ private:
     std::string current_folder_;
     std::string search_query_;
     std::unordered_set<std::string> expanded_folders_;
+    enum class PendingHistoryFlush : uint8_t {
+        None,
+        NonDurable,
+        Durable,
+    };
+
+    void schedule_history_flush(FlushMode mode);
+    void queue_playback_frame_invalidation(std::string_view path);
+    void invalidate_playback_frame_on_scanner(std::string_view path);
+    [[nodiscard]] std::string cached_history_key_for(std::string_view path) const;
+    void clear_canonical_cache();
+
     bool pending_rescan_{true};
-    bool pending_history_flush_{false};
+    PendingHistoryFlush pending_history_flush_mode_{PendingHistoryFlush::None};
     bool pending_index_flush_{false};
+    std::function<void(std::size_t)> pending_prune_cb_;
+    std::vector<std::string> pending_frame_invalidations_;
     struct PendingWrite {
         std::filesystem::path path;
         std::string data;
@@ -548,23 +621,39 @@ private:
     std::vector<PendingWrite> pending_writes_;
     bool pending_clear_thumbnails_{false};
     std::function<void(uint64_t)> pending_cache_size_;
+    struct QueueJob {
+        QueueQuery query;
+        std::function<void(QueueResolution)> done;
+    };
+    std::vector<QueueJob> pending_queue_jobs_;
+    std::shared_ptr<const PlaylistReader> playlist_reader_;  // guarded by cmd_mutex_
+    [[nodiscard]] QueueResolution run_queue_job(const QueueQuery& query) const;
     std::atomic<bool> thumbnails_enabled_{true};
 
-    // Watch history & media index (owned by T3; short lock only for snapshot reads)
+    // Watch history domain store (own leaf mutex; CoW immutable snapshots for T3 scans)
+    WatchHistoryStore history_store_;
+    std::atomic<int64_t> last_history_flush_ms_{0};
+
+    // Bounded 256-entry canonical-path lookup cache for ad-hoc calls (spec §5.2)
+    static constexpr std::size_t kCanonicalCacheCapacity = 256;
+    mutable std::mutex canonical_cache_mutex_;
+    mutable std::list<std::string> canonical_cache_order_;
+    mutable std::unordered_map<std::string, std::pair<std::string, std::list<std::string>::iterator>,
+                               TransparentStringHash, std::equal_to<>> canonical_cache_;
+
+    // Media index (owned by T3; short lock only for snapshot reads)
     mutable std::mutex state_mutex_;
-    std::unordered_map<std::string, WatchHistoryEntry> watch_history_;
     std::unordered_map<uint64_t, MediaIndexRecord> media_index_;
-    bool history_dirty_{false};
     bool index_dirty_{false};
     // Lazy ambient fills batch their index flush (glass spec §14 E2). Guarded by state_mutex_.
     std::chrono::steady_clock::time_point last_lazy_index_flush_{};
     // Adds width/height/codec/ambient from the media index; computes ambient if missing.
     void attach_media_meta(ThumbnailUpdate& u, bool may_compute);
-    int64_t last_history_flush_ms_{0};
 
     // Thumbnail queue & L1 pixel LRU cache (protected by queue_mutex_, never held across I/O)
     mutable std::mutex queue_mutex_;
     std::condition_variable_any queue_cv_;
+    std::deque<CapturedFrameJob> captured_frame_jobs_;  // guarded by queue_mutex_
     std::optional<ThumbnailJob> hero_job_;  // guarded by queue_mutex_
     ThumbnailScheduler scheduler_;
     std::list<uint64_t> lru_order_;

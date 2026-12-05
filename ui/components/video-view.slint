@@ -18,6 +18,8 @@ export component VideoView inherits Rectangle {
     in property <string> media-title: "";
     in property <string> time-text: "";          // mini HUD bottom strip (glass spec §12)
     in property <bool> suppress-clicks: false;     // just expanded from mini: swallow clicks
+    in property <bool> mini-autoplay-pending: false; // Autoplay countdown in the tile (playlists §3.7)
+    in property <bool> mini-chrome-pinned: false;    // Add-to-playlist popover open from the tile
 
     callback single-clicked();
     callback double-clicked();
@@ -26,6 +28,8 @@ export component VideoView inherits Rectangle {
     callback expand-clicked();
     callback mini-play-pause-clicked();
     callback mini-minimize-clicked();
+    callback mini-add-to-playlist-clicked();
+    callback mini-queue-clicked();
     callback mini-press-started();
     callback mini-press-released();
     callback mini-drag-started();
@@ -99,7 +103,7 @@ export component VideoView inherits Rectangle {
                           : Theme.media-idle-fill;
                 border-width: 1px;
                 border-color: Theme.media-hairline;
-                animate background { duration: 150ms; easing: ease-in-out; }
+                animate background { duration: Theme.motion-base; easing: ease-in-out; }
 
                 Image {
                     source: @image-url("../assets/icons/play.svg");
@@ -227,6 +231,10 @@ export component VideoView inherits Rectangle {
         dragging: root.mini-dragging;
         snapping: root.mini-snapping;
         drag-enabled: root.mini-drag-enabled;
+        autoplay-pending: root.mini-autoplay-pending;
+        chrome-pinned: root.mini-chrome-pinned;
+        add-to-playlist-clicked => { root.mini-add-to-playlist-clicked(); }
+        queue-clicked => { root.mini-queue-clicked(); }
         play-pause-clicked => { root.mini-play-pause-clicked(); }
         expand-clicked => { root.expand-clicked(); }
         minimize-clicked => { root.mini-minimize-clicked(); }

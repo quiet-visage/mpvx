@@ -17,6 +17,10 @@ public:
         std::function<double()> default_speed;  // ResetSpeed target (saved playback.speed)
         std::function<void()> open_settings;    // OpenSettings
         std::function<bool()> back_in_settings; // Back while Settings is open
+        std::function<void()> toggle_autoplay;  // ToggleAutoplay (playlists spec §3.4)
+        std::function<bool()> dismiss_end_hud;  // Back layer: true if the End HUD was up (§4.3)
+        std::function<void(bool quick)> add_to_playlist;  // P / Shift+P (playlists spec §5.5)
+        std::function<void(bool mini)> toggle_queue;      // Q: the Up Next popover (§3.9)
     };
 
     // Creates the controller and installs MainWindow's key-input handler.

@@ -1,0 +1,8 @@
+/tmp/a\tb\nc\rd\\e.mkv	42.5	100	1700000001	0
+/tmp/dup.mkv	100	1000	500	0
+/tmp/dup.mkv	250	1000	900	0
+/tmp/bad_nan.mkv	nan	1000	100	0
+/tmp/bad_inf.mkv	10	inf	100	0
+/tmp/bad_neg.mkv	-1	1000	100	0
+/tmp/bad_trail.mkv	10x	1000	100	0
+/tmp/bad_wflag.mkv	10	1000	100	2

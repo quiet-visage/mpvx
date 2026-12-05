@@ -1,12 +1,22 @@
 #include "fs_util.hpp"
 
 #include <fcntl.h>
+#include <sys/file.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <random>
 #include <string>
 #include <system_error>
+#include <thread>
+#include <utility>
 
 namespace mpvx {
 
@@ -49,8 +59,17 @@ bool write_file_atomic(const std::filesystem::path& target_in, std::string_view 
     struct stat st{};
     if (::stat(target.c_str(), &st) == 0) mode = st.st_mode & 07777;
 
-    const std::string tmp = target.string() + ".tmp";
-    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+    static std::atomic<uint64_t> tmp_seq{0};
+    const pid_t pid = ::getpid();
+    std::string tmp;
+    int fd = -1;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        const uint64_t seq = tmp_seq.fetch_add(1, std::memory_order_relaxed);
+        tmp = target.string() + "." + std::to_string(pid) + "." + std::to_string(seq) + ".tmp";
+        fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+        if (fd >= 0) break;
+        if (errno != EEXIST) return false;
+    }
     if (fd < 0) return false;
     const bool ok = write_all(fd, data) && (!durable || ::fsync(fd) == 0);
     if (::close(fd) != 0 || !ok) {
@@ -66,6 +85,156 @@ bool write_file_atomic(const std::filesystem::path& target_in, std::string_view 
     if (dfd >= 0) {
         (void)::fsync(dfd);
         ::close(dfd);
+    }
+    return true;
+}
+
+ScopedFileLock::ScopedFileLock(const std::filesystem::path& lock_path, std::chrono::milliseconds timeout) {
+    std::error_code ec;
+    const std::filesystem::path dir = lock_path.parent_path();
+    if (!dir.empty()) std::filesystem::create_directories(dir, ec);
+
+    const int fd = ::open(lock_path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+
+    const auto deadline = std::chrono::steady_clock::now() + std::max(timeout, std::chrono::milliseconds(0));
+    auto backoff = std::chrono::milliseconds(1);
+    while (true) {
+        if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
+            fd_ = fd;
+            return;
+        }
+        if (errno == EINTR) continue;
+        if (errno != EWOULDBLOCK && errno != EAGAIN) {
+            ::close(fd);
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            ::close(fd);
+            return;
+        }
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+        std::this_thread::sleep_for(std::min(backoff, std::max(remaining, std::chrono::milliseconds(1))));
+        backoff = std::min(backoff * 2, std::chrono::milliseconds(16));
+    }
+}
+
+ScopedFileLock::~ScopedFileLock() { unlock(); }
+
+ScopedFileLock::ScopedFileLock(ScopedFileLock&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
+
+ScopedFileLock& ScopedFileLock::operator=(ScopedFileLock&& other) noexcept {
+    if (this != &other) {
+        unlock();
+        fd_ = std::exchange(other.fd_, -1);
+    }
+    return *this;
+}
+
+void ScopedFileLock::unlock() noexcept {
+    if (fd_ >= 0) {
+        (void)::flock(fd_, LOCK_UN);
+        ::close(fd_);
+        fd_ = -1;
+    }
+}
+
+std::string canonicalize_local_path(std::string_view path) noexcept {
+    if (path.empty() || path.find('\0') != std::string_view::npos) return {};
+    try {
+        const std::filesystem::path p(path);
+        std::error_code ec;
+        std::filesystem::path resolved = std::filesystem::weakly_canonical(p, ec);
+        if (ec || resolved.empty()) {
+            ec.clear();
+            resolved = std::filesystem::absolute(p, ec).lexically_normal();
+            if (ec || resolved.empty()) {
+                resolved = p.lexically_normal();
+            }
+        }
+        std::string out = resolved.string();
+        while (out.size() > 1 && out.back() == '/') out.pop_back();
+        return out;
+    } catch (...) {
+        return {};
+    }
+}
+
+std::string escape_tsv_field(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (char c : sv) {
+        if (c == '\\') {
+            out += "\\\\";
+        } else if (c == '\t') {
+            out += "\\t";
+        } else if (c == '\n') {
+            out += "\\n";
+        } else if (c == '\r') {
+            out += "\\r";
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+std::string unescape_tsv_field(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (size_t i = 0; i < sv.size(); ++i) {
+        if (sv[i] == '\\' && i + 1 < sv.size()) {
+            const char next = sv[i + 1];
+            char decoded = 0;
+            if (next == '\\') {
+                decoded = '\\';
+            } else if (next == 't') {
+                decoded = '\t';
+            } else if (next == 'n') {
+                decoded = '\n';
+            } else if (next == 'r') {
+                decoded = '\r';
+            }
+            if (decoded != 0) {
+                out.push_back(decoded);
+                ++i;
+                continue;
+            }
+        }
+        out.push_back(sv[i]);
+    }
+    return out;
+}
+
+std::string random_hex_id() {
+    std::array<unsigned char, 16> bytes{};
+    std::size_t got = 0;
+    while (got < bytes.size()) {
+        const ssize_t n = ::getrandom(bytes.data() + got, bytes.size() - got, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        got += static_cast<std::size_t>(n);
+    }
+    if (got < bytes.size()) {
+        std::random_device rd;
+        for (auto& b : bytes) b = static_cast<unsigned char>(rd());
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out(32, '0');
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        out[2 * i] = kHex[bytes[i] >> 4];
+        out[2 * i + 1] = kHex[bytes[i] & 0x0F];
+    }
+    return out;
+}
+
+bool is_hex_id(std::string_view s) noexcept {
+    if (s.size() != 32) return false;
+    for (char c : s) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
     }
     return true;
 }

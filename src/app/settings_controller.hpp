@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -38,6 +39,8 @@ struct SettingsRuntime {
     // Overview card line for Cloud ("2 accounts · 1 transfer"); unset = generic summary.
     std::function<std::string()> cloud_summary;
     std::function<void(bool)> set_thumbnails_enabled;
+    std::function<void(const WatchHistoryConfig&)> set_watch_history_config;
+    std::function<void(std::function<void(std::size_t)>)> prune_missing_watch_history;
     std::function<void()> clear_watch_history;
     std::function<void()> clear_thumbnail_cache;
     // Calls back on the GUI thread.
@@ -50,6 +53,9 @@ struct SettingsRuntime {
     std::function<void(bool)> set_video_handoff_paused;  // Settings covers the video (§9.4)
     // About → "Retry GPU renderer" (docs/glass-visual-language-ui-spec.md §3.2).
     std::function<void()> retry_gpu_renderer;
+    // playback.autoplay changed from anywhere (Settings page, player switches, key): the End HUD
+    // reacts mid-countdown (docs/playlists-queue-spec.md §3.4).
+    std::function<void(bool)> autoplay_changed;
 };
 
 class SettingsController : public std::enable_shared_from_this<SettingsController> {
@@ -73,6 +79,10 @@ public:
     void show_startup_problems();
     // Plain informational toast on the shared app toast (no action button).
     void show_notice(std::string text);
+    // Toast with an action button that runs `on_action` (playlists' Undo, docs/playlists-queue-spec.md
+    // §5.3). A newer toast replaces it and drops the action. `duration` 0 keeps the default 6 s.
+    void show_action_toast(std::string text, std::string action, std::function<void()> on_action,
+                           std::chrono::milliseconds duration = std::chrono::milliseconds(0));
 
     // Called by the store after any field changed (also for undo and reload).
     void on_field_changed(FieldId id);
@@ -85,7 +95,7 @@ public:
     [[nodiscard]] KeybindsController& keybinds() noexcept { return *keybinds_; }
 
 private:
-    enum class ToastKind : uint8_t { None, Problems, UndoSettings, UndoKeybinds };
+    enum class ToastKind : uint8_t { None, Problems, UndoSettings, UndoKeybinds, Custom };
 
     SettingsController(slint::ComponentWeakHandle<MainWindow> ui, std::shared_ptr<ConfigStore> store,
                        std::shared_ptr<ConfigPersistence> persistence, SettingsRuntime runtime);
@@ -137,6 +147,7 @@ private:
     std::optional<Config> undo_;
     bool applying_undo_{false};
     ToastKind toast_{ToastKind::None};
+    std::function<void()> toast_custom_action_;  // ToastKind::Custom
     int toast_serial_{0};
     int flash_serial_{0};
     std::string cache_size_text_;

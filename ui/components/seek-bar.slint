@@ -29,7 +29,7 @@ export component SeekBar inherits Rectangle {
         y: (parent.height - self.height) / 2;
         background: Theme.seek-track;
         border-radius: self.height / 2;
-        animate height { duration: 120ms; easing: ease-out; }
+        animate height { duration: Theme.motion-fast; easing: ease-out; }
 
         // A/B Loop Highlighted Range Fill
         if root.ab-state == AbLoopState.Active && root.ab-a-norm >= 0.0 && root.ab-b-norm > root.ab-a-norm : Rectangle {
@@ -89,7 +89,7 @@ export component SeekBar inherits Rectangle {
         y: (parent.height - self.height) / 2;
         background: Theme.seek-fill;
         opacity: (seek-touch.has-hover || root.is-scrubbing) ? 1.0 : 0.0;
-        animate opacity, width, height { duration: 120ms; easing: ease-out; }
+        animate opacity, width, height { duration: Theme.motion-fast; easing: ease-out; }
     }
 
     seek-touch := TouchArea {

@@ -12,9 +12,10 @@ export component ShelfRow inherits Rectangle {
     in property <string> focused-id: "";
 
     callback see-all-clicked(string /* folder_path */);
-    callback video-clicked(string /* path */, bool /* resume */);
+    // section: the keyboard-focus section id, which also picks the queue (playlists spec §7.4).
+    callback video-clicked(string /* path */, bool /* resume */, string /* section */);
     callback request-thumbnail(string /* id */, string /* path */);
-    callback context-menu-requested(VideoEntry, length, length);
+    callback context-menu-requested(VideoEntry, length, length);  // the section is section-key
     callback hover-changed(VideoEntry, bool);
     callback focus-scroll-request(length, length, length, length);
     // First fully visible card index; fires only when it changes (§11.2 Up/Down mapping).
@@ -125,7 +126,7 @@ export component ShelfRow inherits Rectangle {
                         entry: item;
                         card-width: root.card-width;
                         focused: root.focused-section == root.section-key && root.focused-id == item.id;
-                        clicked(path, resume) => { root.video-clicked(path, resume); }
+                        clicked(path, resume) => { root.video-clicked(path, resume, root.section-key); }
                         request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
                         context-menu-requested(e, x, y) => { root.context-menu-requested(e, x, y); }
                         hover-changed(e, h) => { root.hover-changed(e, h); }

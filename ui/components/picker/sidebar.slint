@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { Theme, PickerNavKind, FolderNode } from "../../theme.slint";
+import { Theme, PickerNavKind, FolderNode, SidebarPlaylist } from "../../theme.slint";
 import { GlassSurface, GlassLevel } from "../glass-surface.slint";
 
 // Row background: transparent at rest, a hover wash, and an elevated glass chip when selected.
@@ -24,6 +24,8 @@ component RowBackdrop inherits Rectangle {
 
 component SidebarNavRow inherits Rectangle {
     in property <string> label;
+    in property <string> a11y-label: "";
+    in property <string> sublabel: "";   // right-aligned detail (a playlist's video count)
     in property <image> icon;
     in property <bool> selected: false;
 
@@ -31,7 +33,8 @@ component SidebarNavRow inherits Rectangle {
 
     height: 34px;
     accessible-role: button;
-    accessible-label: root.label;
+    accessible-label: root.a11y-label != "" ? root.a11y-label
+        : (root.sublabel == "" ? root.label : root.label + ", " + root.sublabel);
     accessible-checkable: true;
     accessible-checked: root.selected;
     accessible-action-default => { root.clicked(); }
@@ -63,6 +66,14 @@ component SidebarNavRow inherits Rectangle {
             color: root.selected ? Theme.text-primary : Theme.text-secondary;
             vertical-alignment: center;
             overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        if root.sublabel != "" : Text {
+            text: root.sublabel;
+            font-size: 11px;
+            color: Theme.text-muted;
+            vertical-alignment: center;
         }
     }
 
@@ -109,6 +120,11 @@ export component PickerSidebar inherits GlassSurface {
     in property <bool> open: true;
     in property <PickerNavKind> active-nav-kind: PickerNavKind.Home;
     in property <[FolderNode]> folders: [];
+    // Playlists section (docs/playlists-queue-spec.md §5.6), newest change first.
+    in property <[SidebarPlaylist]> playlists: [];
+    in property <string> current-folder-path: "";   // the playlist id in a playlist view
+    callback playlist-create-requested(string /* name */);
+    property <bool> creating-playlist: false;
 
     callback nav-selected(PickerNavKind, string /* path */);
     callback folder-toggled(string /* path */);
@@ -124,8 +140,8 @@ export component PickerSidebar inherits GlassSurface {
     blur-allowed: root.width == (root.open ? Theme.sidebar-width : 0px);
     visible: root.width > 1px;
 
-    animate width { duration: 200ms; easing: ease-out; }
-    animate opacity { duration: 160ms; easing: ease-out; }
+    animate width { duration: Theme.motion-view; easing: ease-out; }
+    animate opacity { duration: Theme.motion-base; easing: ease-out; }
 
     if root.open || root.width > 1px : VerticalLayout {
         padding: 10px;
@@ -147,7 +163,15 @@ export component PickerSidebar inherits GlassSurface {
         }
 
         SidebarNavRow {
-            label: "Recent";
+            label: "History";
+            a11y-label: "Watch history";
+            icon: @image-url("../../assets/icons/history.svg");
+            selected: root.active-nav-kind == PickerNavKind.History;
+            clicked => { root.nav-selected(PickerNavKind.History, ""); }
+        }
+
+        SidebarNavRow {
+            label: "Recently Added";
             icon: @image-url("../../assets/icons/clock.svg");
             selected: root.active-nav-kind == PickerNavKind.Recent;
             clicked => { root.nav-selected(PickerNavKind.Recent, ""); }
@@ -258,6 +282,89 @@ export component PickerSidebar inherits GlassSurface {
                     height: parent.height;
                     mouse-cursor: MouseCursor.pointer;
                     clicked => { root.nav-selected(PickerNavKind.Folder, node.path); }
+                }
+            }
+        }
+
+        // Playlists: a label with "+", an inline name field while creating, then the rows.
+        HorizontalLayout {
+            height: 32px;
+            Text {
+                horizontal-stretch: 1;
+                text: "PLAYLISTS";
+                font-size: 10px;
+                font-weight: 600;
+                letter-spacing: 0.8px;
+                color: Theme.text-muted;
+                vertical-alignment: bottom;
+            }
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                y: parent.height - self.height;
+                border-radius: 6px;
+                background: plus-touch.has-hover ? Theme.glass-hover : transparent;
+                accessible-role: button;
+                accessible-label: "New playlist";
+                accessible-action-default => { root.creating-playlist = true; }
+                Image {
+                    source: @image-url("../../assets/icons/plus.svg");
+                    width: 14px;
+                    height: 14px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colorize: plus-touch.has-hover ? Theme.icon-primary : Theme.icon-muted;
+                }
+                plus-touch := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.creating-playlist = true; }
+                }
+            }
+        }
+
+        if root.creating-playlist : Rectangle {
+            height: 30px;
+            border-radius: 8px;
+            background: Theme.field-bg;
+            border-width: 1px;
+            border-color: Theme.focus-ring;
+            init => { new-playlist-input.focus(); }
+            FocusScope {
+                capture-key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        root.creating-playlist = false;
+                        return accept;
+                    }
+                    return reject;
+                }
+                new-playlist-input := TextInput {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    height: 100%;
+                    single-line: true;
+                    font-size: 13px;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                    accessible-role: text-input;
+                    accessible-label: "New playlist name";
+                    accepted => {
+                        root.creating-playlist = false;
+                        root.playlist-create-requested(self.text);
+                    }
+                }
+            }
+        }
+
+        if root.playlists.length > 0 : Flickable {
+            height: min(root.playlists.length, 6) * 34px;
+            viewport-height: root.playlists.length * 34px;
+            VerticalLayout {
+                for pl in root.playlists : SidebarNavRow {
+                    label: pl.name;
+                    sublabel: pl.count-text;
+                    icon: @image-url("../../assets/icons/list-video.svg");
+                    selected: root.active-nav-kind == PickerNavKind.Playlist && root.current-folder-path == pl.id;
+                    clicked => { root.nav-selected(PickerNavKind.Playlist, pl.id); }
                 }
             }
         }

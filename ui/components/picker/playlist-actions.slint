@@ -1,0 +1,65 @@
+import { Theme } from "../../theme.slint";
+import { SecondaryButton, ConfirmButton } from "../settings/buttons.slint";
+
+// Playlist view header actions (docs/playlists-queue-spec.md §5.6): Play, Rename (inline) and
+// Delete (two-step confirm; the toast that follows offers Undo).
+export component PlaylistActions inherits HorizontalLayout {
+    in property <string> name;
+    in property <bool> can-play: true;
+    callback play-clicked();
+    callback rename-requested(string);
+    callback delete-confirmed();
+
+    property <bool> renaming: false;
+    spacing: 6px;
+    alignment: end;
+    height: 28px;
+
+    if !root.renaming && root.can-play : SecondaryButton {
+        text: "Play";
+        clicked => { root.play-clicked(); }
+    }
+    if !root.renaming : SecondaryButton {
+        text: "Rename";
+        clicked => { root.renaming = true; }
+    }
+    if !root.renaming : ConfirmButton {
+        text: "Delete…";
+        confirm-text: "Delete playlist";
+        confirmed => { root.delete-confirmed(); }
+    }
+    if root.renaming : Rectangle {
+        width: 220px;
+        height: 28px;
+        border-radius: 6px;
+        background: Theme.field-bg;
+        border-width: 1px;
+        border-color: rename-input.has-focus ? Theme.focus-ring : Theme.popover-border;
+        init => { rename-input.focus(); }
+        FocusScope {
+            capture-key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.renaming = false;
+                    return accept;
+                }
+                return reject;
+            }
+            rename-input := TextInput {
+                x: 8px;
+                width: parent.width - 16px;
+                height: 100%;
+                text: root.name;
+                single-line: true;
+                font-size: 12px;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+                accessible-role: text-input;
+                accessible-label: "Playlist name";
+                accepted => {
+                    root.renaming = false;
+                    root.rename-requested(self.text);
+                }
+            }
+        }
+    }
+}

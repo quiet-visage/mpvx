@@ -56,10 +56,10 @@ def element_blocks(text: str):
 for path in sorted(ui.rglob("*.slint")):
     rel = path.relative_to(root)
     text = strip_comments(path.read_text())
-    if path.name != "theme.slint":
+    if path.name not in ("theme.slint", "themes.slint"):
         for n, line in enumerate(text.splitlines(), 1):
             for m in hex_re.finditer(line):
-                findings.append(f"{rel}:{n}: hex color {m.group(0)} outside theme.slint; use a Theme token")
+                findings.append(f"{rel}:{n}: hex color {m.group(0)} outside theme.slint/themes.slint; use a Theme token")
     for m in colorize_re.finditer(text):
         n = text.count("\n", 0, m.start()) + 1
         tokens = re.findall(r"\bTheme\.([a-z0-9-]+)", m.group(1))

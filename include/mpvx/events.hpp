@@ -19,6 +19,11 @@ struct PlayerCallbacks {
     std::function<void(bool muted)> on_mute;
     std::function<void(const std::string& filename)> on_file_loaded;
     std::function<void(const std::string& error_msg)> on_error;
+    // The current file played to its end (keep-open=yes holds it paused on the last frame).
+    // Rising edge of mpv's `eof-reached`, once per end; re-armed when it falls (seek back,
+    // replay, new file). Never reported for a file a newer load_file() superseded.
+    // Runs on the mpv event thread like every callback here (docs/playlists-queue-spec.md §3.3).
+    std::function<void()> on_eof_reached;
 
     // HUD & Media Control Callbacks
     std::function<void(bool buffering)> on_buffering_changed;

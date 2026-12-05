@@ -12,6 +12,8 @@ volume_max = "normal"
 remember_volume = false
 resume = false
 loop_mode = "playlist"
+autoplay = true
+autoplay_delay = 10
 
 [video]
 hwdec = "nvdec"

@@ -1,3 +1,4 @@
+#include "app/queue_builder.hpp"
 #include "mpvx/library.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -8,6 +9,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -302,13 +304,16 @@ TEST_CASE("FileRangeReader reads ranges", "[library][roots]") {
     REQUIRE_FALSE(mpvx::FileRangeReader::open(tmp.path));  // a directory
 }
 
-TEST_CASE("Watch-history zero-allocation round-trip & 95% watched rule", "[library][history]") {
-    std::unordered_map<std::string, mpvx::WatchHistoryEntry> original;
+TEST_CASE("Watch-history zero-allocation round-trip & threshold rule", "[library][history]") {
+    mpvx::WatchHistoryMap original;
     original["/home/user/Videos/Anime/Episode 01 [1080p] 日本語.mkv"] = mpvx::WatchHistoryEntry{
         600.5, 1440.0, 1700001234LL, false
     };
     original["/home/user/Videos/Completed.mp4"] = mpvx::WatchHistoryEntry{
-        960.0, 1000.0, 1700005678LL, false // >= 95% -> becomes watched on parse
+        960.0, 1000.0, 1700005678LL, false // w_flag=0 preserved on parse (spec §1.3 #9), not in progress under default policy
+    };
+    original["/home/user/Videos/ExplicitWatched.mp4"] = mpvx::WatchHistoryEntry{
+        1000.0, 1000.0, 1700007777LL, true
     };
     original["/home/user/Videos/AccidentalClick.mp4"] = mpvx::WatchHistoryEntry{
         2.0, 1000.0, 1700009999LL, false // < 5% -> not in progress
@@ -317,16 +322,20 @@ TEST_CASE("Watch-history zero-allocation round-trip & 95% watched rule", "[libra
     const std::string serialized = mpvx::serialize_watch_history(original);
     const auto parsed = mpvx::parse_watch_history(serialized);
 
-    REQUIRE(parsed.size() == 3);
+    REQUIRE(parsed.size() == 4);
     const auto& ep1 = parsed.at("/home/user/Videos/Anime/Episode 01 [1080p] 日本語.mkv");
     REQUIRE(ep1.is_in_progress());
     REQUIRE_FALSE(ep1.watched);
     REQUIRE(ep1.last_watched_at == 1700001234LL);
 
     const auto& done = parsed.at("/home/user/Videos/Completed.mp4");
-    REQUIRE(done.watched == true);
+    REQUIRE_FALSE(done.watched);
     REQUIRE_FALSE(done.is_in_progress());
-    REQUIRE(done.progress() == 1.0f);
+
+    const auto& exp_done = parsed.at("/home/user/Videos/ExplicitWatched.mp4");
+    REQUIRE(exp_done.watched == true);
+    REQUIRE_FALSE(exp_done.is_in_progress());
+    REQUIRE(exp_done.progress() == 1.0f);
 
     const auto& acc = parsed.at("/home/user/Videos/AccidentalClick.mp4");
     REQUIRE_FALSE(acc.watched);
@@ -913,4 +922,839 @@ TEST_CASE("resize_cover_rgba8 performs aspect-fill center crop and box downsampl
     REQUIRE(dst.begin()[0].r == 0);
     REQUIRE(dst.begin()[179 * 320 + 319].g == 240);
     REQUIRE(dst.begin()[179 * 320 + 319].r == 0);
+}
+
+// ------------------------------------------------------------ queue building (playlists spec §3.1)
+
+namespace {
+
+struct QueueLib {
+    TempDirGuard tmp;
+    std::filesystem::path root;
+    mpvx::LibraryService svc;
+    SnapshotSink sink;
+
+    explicit QueueLib(std::string_view name) : tmp(name), root(tmp.path / "root") {}
+    void start() {
+        std::filesystem::create_directories(root);
+        mpvx::LibraryServiceCallbacks cbs;
+        sink.attach(svc, cbs);
+        svc.initialize(std::move(cbs), {root.string()}, tmp.path / "state", tmp.path / "cache",
+                       /*enable_thumb_workers=*/false);
+    }
+    mpvx::QueueResolution resolve(mpvx::QueueQuery q) {
+        std::promise<mpvx::QueueResolution> p;
+        auto f = p.get_future();
+        svc.resolve_queue(std::move(q), [&p](mpvx::QueueResolution r) { p.set_value(std::move(r)); });
+        REQUIRE(f.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+        return f.get();
+    }
+    ~QueueLib() { svc.shutdown(); }
+};
+
+std::vector<std::string> paths_of(const std::vector<mpvx::QueueItem>& items) {
+    std::vector<std::string> out;
+    for (const auto& i : items) out.push_back(i.path);
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("Name sort keeps a show's episodes in episode order", "[library][queue][sort]") {
+    QueueLib lib("queue_sort");
+    for (const char* f : {"Show S01E10.mkv", "Show S01E02.mkv", "Show S01E01.mkv", "Show S01E09.mkv"}) {
+        write_dummy_file(lib.root / f);
+    }
+    lib.start();
+    auto snap = lib.sink.wait([](const auto& s) { return s.shelves_complete && s.direct_videos.size() == 4; });
+    REQUIRE(snap);
+    std::vector<std::string> codes;
+    for (const auto& v : snap->direct_videos) codes.emplace_back(snap->arena.view(v.episode_code));
+    REQUIRE(codes == std::vector<std::string>{"S01E01", "S01E02", "S01E09", "S01E10"});
+}
+
+TEST_CASE("Sibling resolution lists the clicked file's folder in name order", "[library][queue][resolve]") {
+    QueueLib lib("queue_siblings");
+    write_dummy_file(lib.root / "Anime" / "Frieren S01E03.mkv");
+    write_dummy_file(lib.root / "Anime" / "Frieren S01E01.mkv");
+    write_dummy_file(lib.root / "Anime" / "Frieren S01E02.mkv");
+    write_dummy_file(lib.root / "Anime" / "notes.txt");
+    write_dummy_file(lib.root / "Anime" / "Deeper" / "Other S01E01.mkv");  // not a sibling
+    lib.start();
+
+    mpvx::QueueQuery q;
+    q.kind = mpvx::QueueQuery::Kind::Siblings;
+    q.path = (lib.root / "Anime" / "Frieren S01E02.mkv").string();
+    const auto res = lib.resolve(q);
+    REQUIRE(res.folder == (lib.root / "Anime").string());
+    REQUIRE(res.folder_name == "Anime");
+    REQUIRE(paths_of(res.items) == std::vector<std::string>{
+        (lib.root / "Anime" / "Frieren S01E01.mkv").string(),
+        (lib.root / "Anime" / "Frieren S01E02.mkv").string(),
+        (lib.root / "Anime" / "Frieren S01E03.mkv").string(),
+    });
+    REQUIRE(res.items[1].title == "Frieren \u00B7 S01E02");
+
+    // A folder outside every root (Open file…) still resolves.
+    TempDirGuard outside("queue_outside");
+    write_dummy_file(outside.path / "b.mkv");
+    write_dummy_file(outside.path / "a.mkv");
+    q.path = (outside.path / "b.mkv").string();
+    REQUIRE(lib.resolve(q).items.size() == 2);
+
+    // A missing folder gives an empty list (the provisional queue of one stays, §3.8).
+    q.path = (lib.root / "Gone" / "x.mkv").string();
+    REQUIRE(lib.resolve(q).items.empty());
+}
+
+TEST_CASE("R3: A shelf queue holds every video the shelf covers, not the 20 previews", "[library][queue][regression][R3]") {
+    QueueLib lib("queue_shelf");
+    for (int i = 1; i <= 25; ++i) {
+        write_dummy_file(lib.root / "Big" / std::format("Long Show S01E{:02}.mkv", i));
+    }
+    write_dummy_file(lib.root / "Big" / "Extras" / "Long Show S00E01.mkv");  // shelves are recursive
+    lib.start();
+    auto snap = lib.sink.wait([](const auto& s) { return s.shelves_complete && !s.shelves.empty(); });
+    REQUIRE(snap);
+    const auto& shelf = snap->shelves.front();
+    REQUIRE(shelf.total_count == 26);
+    REQUIRE(shelf.items.size() == mpvx::kShelfPreviewCap);
+
+    // R5: the section id of a shelf is its folder path.
+    const std::string section(snap->arena.view(shelf.folder_path));
+    const std::string clicked(snap->arena.view(shelf.items[4].path));
+    auto req = mpvx::app::build_picker_queue(*snap, section, clicked);
+    REQUIRE(req.resolve.has_value());
+    REQUIRE(req.resolve->kind == mpvx::QueueQuery::Kind::ShelfFolder);
+    REQUIRE(req.source.kind == mpvx::QueueSourceKind::Shelf);
+    REQUIRE(req.source.name == "Big");
+    REQUIRE(req.items.size() == 1);
+
+    mpvx::PlaybackQueue queue;
+    const auto gen = queue.replace(req.source, req.items, req.start, /*provisional=*/true);
+    REQUIRE(queue.resolve(gen, lib.resolve(*req.resolve).items));
+    REQUIRE(queue.size() == 26);
+    REQUIRE(queue.current()->path == clicked);
+    // Next reaches video 21, past the previews.
+    for (std::size_t i = queue.position(); i < 20; ++i) REQUIRE(queue.advance(false) != nullptr);
+    REQUIRE(queue.current()->path.find("S01E") != std::string::npos);
+}
+
+TEST_CASE("R4: A queue from a searched grid is the filtered list with a Search source", "[library][queue][regression][R4]") {
+    QueueLib lib("queue_search");
+    write_dummy_file(lib.root / "Alpha.mkv");
+    write_dummy_file(lib.root / "Beta Movie.mkv");
+    write_dummy_file(lib.root / "Gamma Movie.mkv");
+    lib.start();
+    REQUIRE(lib.sink.wait([](const auto& s) { return s.shelves_complete && s.direct_videos.size() == 3; }));
+    lib.svc.set_search_query("movie");
+    auto snap = lib.sink.wait([](const auto& s) {
+        return s.shelves_complete && s.arena.view(s.search_query) == "movie" && s.direct_videos.size() == 2;
+    });
+    REQUIRE(snap);
+    const std::string clicked(snap->arena.view(snap->direct_videos[1].path));
+    auto req = mpvx::app::build_picker_queue(*snap, "grid", clicked);
+    REQUIRE_FALSE(req.resolve.has_value());
+    REQUIRE(req.source.kind == mpvx::QueueSourceKind::Search);
+    REQUIRE(req.source.name == "Search: movie");
+    REQUIRE(req.items.size() == 2);
+    REQUIRE(req.items[req.start].path == clicked);
+}
+
+TEST_CASE("Continue Watching and the hero queue the clicked video's own folder", "[library][queue]") {
+    QueueLib lib("queue_cw");
+    write_dummy_file(lib.root / "A" / "Show S01E01.mkv");
+    write_dummy_file(lib.root / "A" / "Show S01E02.mkv");
+    lib.start();
+    auto snap = lib.sink.wait([](const auto& s) { return s.shelves_complete && !s.shelves.empty(); });
+    REQUIRE(snap);
+    const std::string clicked(snap->arena.view(snap->shelves.front().items[1].path));
+    for (std::string_view section : {"cw", "hero"}) {
+        auto req = mpvx::app::build_picker_queue(*snap, section, clicked);
+        REQUIRE(req.resolve.has_value());
+        REQUIRE(req.resolve->kind == mpvx::QueueQuery::Kind::Siblings);
+        REQUIRE(req.resolve->sort == mpvx::LibrarySortMode::Name);
+        mpvx::PlaybackQueue queue;
+        const auto gen = queue.replace(req.source, req.items, req.start, true);
+        const auto res = lib.resolve(*req.resolve);
+        REQUIRE(queue.resolve(gen, res.items, mpvx::QueueSource{req.source.kind, res.folder, res.folder_name}));
+        REQUIRE(queue.size() == 2);
+        REQUIRE(queue.position() == 1);
+        REQUIRE(queue.source().name == "A");
+    }
+}
+
+TEST_CASE("Continue Watching comes from the watch history, not the shelf previews", "[library][history][regression]") {
+    // The Home row used to be filtered out of the shelves' first 20 cards by title, so a
+    // video watched last but sorting past them (common on large Drive roots) never showed,
+    // and an older in-progress video near the top of the alphabet held the hero.
+    QueueLib lib("cw_history");
+    for (int i = 1; i <= 25; ++i) {
+        write_dummy_file(lib.root / "Big" / std::format("Long Show S01E{:02}.mkv", i));
+    }
+    write_dummy_file(lib.root / "Other" / "Done.mkv");
+    write_dummy_file(lib.tmp.path / "outside" / "Elsewhere.mkv");
+    const auto ep = [&](int i) { return (lib.root / "Big" / std::format("Long Show S01E{:02}.mkv", i)).string(); };
+    const std::string done = (lib.root / "Other" / "Done.mkv").string();
+    const std::string outside = (lib.tmp.path / "outside" / "Elsewhere.mkv").string();
+    const std::string gone = (lib.root / "Big" / "Deleted.mkv").string();
+    {
+        std::filesystem::create_directories(lib.tmp.path / "state");
+        std::ofstream h(lib.tmp.path / "state" / "watch-history.tsv");
+        h << ep(1) << "\t300\t1000\t1000\t0\n"     // oldest in progress, inside the previews
+          << ep(25) << "\t300\t1000\t3000\t0\n"    // newest in progress, past the previews
+          << ep(22) << "\t200\t1000\t2000\t0\n"
+          << done << "\t990\t1000\t5000\t1\n"      // watched: not in the row
+          << outside << "\t300\t1000\t6000\t0\n"   // external existing local file: included (spec §1.3 #5, §6.2)
+          << gone << "\t300\t1000\t7000\t0\n"      // file deleted: not in the row
+          << ep(3) << "\t10\t1000\t8000\t0\n";      // under 5 %: not in the row
+    }
+    lib.start();
+    auto snap = lib.sink.wait([](const auto& s) {
+        return s.shelves_complete && s.nav_kind == mpvx::LibraryNavKind::Home && !s.continue_watching.empty();
+    });
+    REQUIRE(snap);
+    std::vector<std::string> cw;
+    for (const auto& i : snap->continue_watching) cw.emplace_back(snap->arena.view(i.path));
+    REQUIRE(cw == std::vector<std::string>{mpvx::canonicalize_local_path(outside), ep(25), ep(22), ep(1)});
+
+    // The Continue Watching view lists the same videos in the same order.
+    lib.svc.navigate(mpvx::LibraryNavKind::ContinueWatching, "");
+    auto view = lib.sink.wait([](const auto& s) { return s.nav_kind == mpvx::LibraryNavKind::ContinueWatching; });
+    REQUIRE(view);
+    std::vector<std::string> listed;
+    for (const auto& i : view->direct_videos) listed.emplace_back(view->arena.view(i.path));
+    REQUIRE(listed == cw);
+}
+
+TEST_CASE("Unknown sections and stale paths fall back to a queue of one", "[library][queue]") {
+    QueueLib lib("queue_fallback");
+    write_dummy_file(lib.root / "x.mkv");
+    lib.start();
+    auto snap = lib.sink.wait([](const auto& s) { return s.shelves_complete && s.direct_videos.size() == 1; });
+    REQUIRE(snap);
+    auto req = mpvx::app::build_picker_queue(*snap, "grid", "/not/on/screen.mkv");
+    REQUIRE(req.items.size() == 1);
+    REQUIRE_FALSE(req.resolve.has_value());
+    const std::string clicked(snap->arena.view(snap->direct_videos[0].path));
+    req = mpvx::app::build_picker_queue(*snap, "/no/such/shelf", clicked);
+    REQUIRE(req.items.size() == 1);
+    REQUIRE(req.items[0].path == clicked);
+
+    auto url = mpvx::app::sibling_queue("https://example.com/v", "v");
+    REQUIRE(url.source.kind == mpvx::QueueSourceKind::Url);
+    REQUIRE_FALSE(url.resolve.has_value());
+    auto file = mpvx::app::sibling_queue("/v/a.mkv", "a");
+    REQUIRE(file.resolve.has_value());
+    REQUIRE(file.resolve->kind == mpvx::QueueQuery::Kind::Siblings);
+}
+
+// ------------------------------------------------------------ playlist views (playlists spec §5.6)
+
+namespace {
+
+struct FakePlaylists final : mpvx::PlaylistReader {
+    mutable std::mutex mu;
+    std::vector<mpvx::Playlist> lists;
+    std::optional<mpvx::Playlist> get(std::string_view id) const override {
+        std::lock_guard lock(mu);
+        for (const auto& p : lists) {
+            if (p.id == id) return p;
+        }
+        return std::nullopt;
+    }
+};
+
+mpvx::PlaylistEntry entry_of(std::string id, const std::string& path, std::string title) {
+    mpvx::PlaylistEntry e;
+    e.id = std::move(id);
+    e.key = path;
+    e.path = path;
+    e.title = std::move(title);
+    e.duration_sec = 61;
+    return e;
+}
+
+} // namespace
+
+TEST_CASE("A playlist view lists its entries in order, duplicates and unavailable files included", "[library][playlists]") {
+    QueueLib lib("playlist_view");
+    write_dummy_file(lib.root / "Show S01E01.mkv");
+    write_dummy_file(lib.root / "Show S01E02.mkv");
+    auto reader = std::make_shared<FakePlaylists>();
+    const std::string pid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const std::string e1 = "00000000000000000000000000000001";
+    const std::string e2 = "00000000000000000000000000000002";
+    const std::string e3 = "00000000000000000000000000000003";
+    const std::string e4 = "00000000000000000000000000000004";
+    const std::string ep2 = (lib.root / "Show S01E02.mkv").string();
+    const std::string ep1 = (lib.root / "Show S01E01.mkv").string();
+    mpvx::Playlist p;
+    p.id = pid;
+    p.name = "Rewatch";
+    p.entries = {entry_of(e1, ep2, "Second"), entry_of(e2, (lib.root / "gone.mkv").string(), "Gone episode"),
+                 entry_of(e3, ep1, "First"), entry_of(e4, ep2, "Second again")};
+    reader->lists.push_back(p);
+    lib.svc.set_playlist_reader(reader);
+    lib.start();
+    REQUIRE(lib.sink.wait([](const auto& s) { return s.shelves_complete; }));
+
+    lib.svc.navigate(mpvx::LibraryNavKind::Playlist, pid);
+    auto snap = lib.sink.wait([](const auto& s) { return s.nav_kind == mpvx::LibraryNavKind::Playlist && s.shelves_complete; });
+    REQUIRE(snap);
+    REQUIRE(crumb_names(*snap).back() == "Rewatch");
+    REQUIRE(crumb_names(*snap)[1] == "Playlists");
+    REQUIRE(snap->shelves.empty());
+    REQUIRE(snap->direct_videos.size() == 4);
+    const auto& v = snap->direct_videos;
+    REQUIRE(snap->arena.view(v[0].path) == ep2);
+    REQUIRE(snap->arena.view(v[0].entry_id) == e1);
+    REQUIRE_FALSE(v[0].unavailable);
+    REQUIRE(v[1].unavailable);
+    REQUIRE(snap->arena.view(v[1].title) == "Gone episode");  // the stored title
+    REQUIRE(snap->arena.view(v[1].unavailable_reason) == "File not found");
+    REQUIRE(snap->arena.view(v[2].path) == ep1);
+    // R11: the same video twice: same path and cache key, distinct entry ids.
+    REQUIRE(snap->arena.view(v[3].path) == ep2);
+    REQUIRE(v[3].cache_key == v[0].cache_key);
+    REQUIRE(snap->arena.view(v[3].entry_id) == e4);
+
+    // The queue skips unavailable entries and starts at the clicked copy (§3.1, §5.6, R11).
+    auto req = mpvx::app::build_picker_queue(*snap, "entry:" + e4, ep2);
+    REQUIRE(req.source.kind == mpvx::QueueSourceKind::Playlist);
+    REQUIRE(req.source.id == pid);
+    REQUIRE(req.source.name == "Rewatch");
+    REQUIRE(paths_of(req.items) == std::vector<std::string>{ep2, ep1, ep2});
+    REQUIRE(req.start == 2);
+    REQUIRE(mpvx::app::build_picker_queue(*snap, "entry:" + e1, ep2).start == 0);
+
+    // Up from a playlist is Home.
+    lib.svc.navigate_up();
+    REQUIRE(lib.sink.wait([](const auto& s) { return s.nav_kind == mpvx::LibraryNavKind::Home && s.shelves_complete; }));
+}
+
+TEST_CASE("A missing playlist id shows an empty view", "[library][playlists]") {
+    QueueLib lib("playlist_missing");
+    lib.svc.set_playlist_reader(std::make_shared<FakePlaylists>());
+    lib.start();
+    lib.svc.navigate(mpvx::LibraryNavKind::Playlist, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    auto snap = lib.sink.wait([](const auto& s) { return s.nav_kind == mpvx::LibraryNavKind::Playlist && s.shelves_complete; });
+    REQUIRE(snap);
+    REQUIRE(snap->direct_videos.empty());
+}
+
+TEST_CASE("Watch history hydrates synchronously on initialize and early progress is not clobbered",
+          "[library][history][resume]") {
+    TempDirGuard tmp("sync_hist");
+    const auto state_dir = tmp.path / "state";
+    const auto cache_dir = tmp.path / "cache";
+    const auto root_dir = tmp.path / "videos";
+    std::filesystem::create_directories(state_dir);
+    std::filesystem::create_directories(root_dir);
+
+    mpvx::WatchHistoryMap seed;
+    seed["gdrive:file123"] = mpvx::WatchHistoryEntry{420.5, 1200.0, 1700001000LL, false};
+    {
+        std::ofstream ofs(state_dir / "watch-history.tsv", std::ios::binary);
+        ofs << mpvx::serialize_watch_history(seed);
+    }
+
+    SnapshotSink sink;
+    mpvx::LibraryService svc;
+    mpvx::LibraryServiceCallbacks cbs;
+    sink.attach(svc, cbs);
+    svc.initialize(std::move(cbs), {root_dir.string()}, state_dir, cache_dir, /*enable_thumb_workers=*/false);
+
+    // Available immediately after initialize(), before scanner_loop finishes its first pass.
+    const auto existing = svc.get_watch_entry("gdrive://acct1/file/file123");
+    REQUIRE(existing.has_value());
+    REQUIRE(existing->position_sec == 420.5);
+    REQUIRE(existing->is_in_progress());
+
+    // Early progress recorded right after initialize() must survive scanner_loop startup.
+    svc.record_playback_progress("gdrive://acct1/file/early456", 300.0, 1000.0, false);
+    REQUIRE(sink.wait([](const auto& s) { return s.shelves_complete; }));
+
+    const auto early = svc.get_watch_entry("gdrive://acct1/file/early456");
+    REQUIRE(early.has_value());
+    REQUIRE(early->position_sec == 300.0);
+    REQUIRE(svc.get_watch_entry("gdrive://acct1/file/file123").has_value());
+
+    svc.shutdown();
+}
+
+TEST_CASE("Rewatching a watched video clears watched flag once past 5% and re-enters Continue Watching",
+          "[library][history][resume]") {
+    TempDirGuard tmp("rewatch");
+    const auto root_dir = tmp.path / "videos";
+    std::filesystem::create_directories(root_dir);
+    const std::string vid = (root_dir / "Movie.mkv").string();
+    write_dummy_file(vid);
+
+    mpvx::LibraryService svc;
+    svc.initialize({}, {root_dir.string()}, tmp.path / "state", tmp.path / "cache", false);
+
+    // 1. Finish the video (>= 95%) -> watched = true.
+    svc.record_playback_progress(vid, 960.0, 1000.0, false);
+    auto e = svc.get_watch_entry(vid);
+    REQUIRE(e.has_value());
+    REQUIRE(e->watched);
+    REQUIRE_FALSE(e->is_in_progress());
+
+    // 2. Accidental click (< 5%) keeps watched = true.
+    svc.record_playback_progress(vid, 20.0, 1000.0, false);
+    e = svc.get_watch_entry(vid);
+    REQUIRE(e.has_value());
+    REQUIRE(e->watched);
+    REQUIRE_FALSE(e->is_in_progress());
+
+    // 3. Genuine rewatch ([5%, 95%)) clears watched and becomes in-progress again.
+    svc.record_playback_progress(vid, 250.0, 1000.0, false);
+    e = svc.get_watch_entry(vid);
+    REQUIRE(e.has_value());
+    REQUIRE_FALSE(e->watched);
+    REQUIRE(e->is_in_progress());
+    REQUIRE(e->position_sec == 250.0);
+
+    // 4. Finishing again marks watched = true.
+    svc.record_playback_progress(vid, 970.0, 1000.0, false);
+    e = svc.get_watch_entry(vid);
+    REQUIRE(e.has_value());
+    REQUIRE(e->watched);
+
+    svc.shutdown();
+}
+
+namespace {
+
+// Minimal valid 1x1 red PNG for testing remote thumbnail decoding.
+std::string minimal_red_png() {
+    static constexpr uint8_t kPng[] = {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+        0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+        0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+        0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    };
+    return std::string(reinterpret_cast<const char*>(kPng), sizeof(kPng));
+}
+
+class FakeRemoteSource final : public mpvx::LibrarySource {
+public:
+    std::string root = "gdrive://acct1/root";
+    std::string file_id = "vid12345";
+    std::string file_name = "Remote Show S01E01.mkv";
+    std::string md5 = "deadbeef";
+    uint64_t file_size = 4096;
+    int64_t mtime_ns = 1700000000000000000LL;
+    std::atomic<bool> ready{true};
+    std::atomic<uint32_t> last_thumb_max_dim{0};
+    std::optional<std::string> thumb_payload;
+
+    const std::string& root_uri() const noexcept override { return root; }
+    std::string display_name() const override { return "My Drive"; }
+    mpvx::SourceIcon icon() const noexcept override { return mpvx::SourceIcon::Cloud; }
+    mpvx::SourceAvailability availability() const override { return mpvx::SourceAvailability::Ready; }
+    bool contains(std::string_view folder) const override { return folder == root; }
+    std::string parent_folder(std::string_view) const override { return {}; }
+    std::vector<Crumb> crumbs(std::string_view) const override { return {{"My Drive", root}}; }
+    void list(std::string_view, mpvx::EntryVisitor visit) override {
+        mpvx::SourceEntry e;
+        e.id = file_id;
+        e.name = file_name;
+        e.is_file = true;
+        e.video = true;
+        (void)visit(e);
+    }
+    void walk(std::string_view f, std::size_t, mpvx::EntryVisitor visit) override { list(f, visit); }
+    void fill_details(mpvx::SourceEntry& e) override {
+        e.size = file_size;
+        e.mtime_ns = mtime_ns;
+        e.content_tag = md5;
+    }
+    std::string folder_of(const mpvx::SourceEntry& e) const override { return "gdrive://acct1/folder/" + std::string(e.id); }
+    std::string playback_uri(const mpvx::SourceEntry& e) const override { return "gdrive://acct1/file/" + std::string(e.id); }
+    std::string history_key(const mpvx::SourceEntry& e) const override { return "gdrive:" + std::string(e.id); }
+    std::unique_ptr<mpvx::RangeReader> open_range(std::string_view) override { return nullptr; }
+    bool serves(std::string_view uri) const override { return uri == "gdrive://acct1/file/" + file_id; }
+    bool visit_file(std::string_view uri, mpvx::EntryVisitor visit) override {
+        if (!serves(uri)) return false;
+        list(root, visit);
+        return true;
+    }
+    bool visit_history_key(std::string_view key, mpvx::EntryVisitor visit) override {
+        if (key != "gdrive:" + file_id) return false;
+        list(root, visit);
+        return true;
+    }
+    bool remote_ready() const override { return ready.load(); }
+    bool allow_frame_grab() const override { return false; }
+    std::optional<std::string> thumbnail_bytes(std::string_view, uint32_t max_dim) override {
+        last_thumb_max_dim.store(max_dim);
+        if (!ready.load()) return std::nullopt;
+        return thumb_payload;
+    }
+};
+
+} // namespace
+
+TEST_CASE("save_playback_frame writes .mpxt and .mpxh and notifies UI for Drive and local files",
+          "[library][thumbnails][resume]") {
+    TempDirGuard tmp("capture_frame");
+    const auto local_dir = tmp.path / "videos";
+    std::filesystem::create_directories(local_dir);
+    const std::string local_file = (local_dir / "Clip.mkv").string();
+    write_dummy_file(local_file, "0123456789abcdef");
+
+    auto remote = std::make_shared<FakeRemoteSource>();
+    const std::string drive_uri = "gdrive://acct1/file/" + remote->file_id;
+
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<mpvx::ThumbnailUpdate> thumb_updates;
+    std::vector<uint64_t> hero_keys;
+
+    mpvx::LibraryService svc;
+    svc.set_source_factory([&](std::string_view uri) -> std::shared_ptr<mpvx::LibrarySource> {
+        return uri == remote->root ? remote : nullptr;
+    });
+    mpvx::LibraryServiceCallbacks cbs;
+    cbs.on_thumbnail_updates = [&](std::vector<mpvx::ThumbnailUpdate> updates) {
+        std::lock_guard lock(mu);
+        for (auto& u : updates) thumb_updates.push_back(std::move(u));
+        cv.notify_all();
+    };
+    cbs.on_hero_still = [&](uint64_t key, slint::SharedPixelBuffer<slint::Rgba8Pixel>) {
+        std::lock_guard lock(mu);
+        hero_keys.push_back(key);
+        cv.notify_all();
+    };
+    cbs.on_schedule_ui_flush = [&]() { svc.flush_pending_updates_on_gui_thread(); };
+    svc.initialize(std::move(cbs), {local_dir.string(), remote->root}, tmp.path / "state", tmp.path / "cache", true);
+
+    // Playback frame capture only persists for actively in-progress videos (spec §6.4, B7).
+    svc.record_playback_progress(drive_uri, 300.0, 1000.0, true);
+    svc.record_playback_progress(local_file, 300.0, 1000.0, true);
+
+    slint::SharedPixelBuffer<slint::Rgba8Pixel> frame(320, 180);
+    for (auto& p : std::span(frame.begin(), frame.width() * frame.height())) {
+        p = slint::Rgba8Pixel{210, 45, 165, 255};
+    }
+    svc.save_playback_frame(drive_uri, frame);
+    svc.save_playback_frame(local_file, frame);
+
+    {
+        std::unique_lock lock(mu);
+        REQUIRE(cv.wait_for(lock, std::chrono::seconds(5), [&] {
+            return thumb_updates.size() >= 2 && hero_keys.size() >= 2;
+        }));
+    }
+
+    const uint64_t drive_key = mpvx::compute_media_cache_key(
+        "gdrive:" + remote->file_id + "#" + remote->md5, remote->mtime_ns, remote->file_size);
+    const auto drive_hex = mpvx::format_cache_key_hex(drive_key);
+    const auto mpxt = mpvx::read_mpxt_thumbnail(tmp.path / "cache" / "thumbnails" / (drive_hex + ".mpxt"));
+    REQUIRE(mpxt.has_value());
+    REQUIRE(mpxt->begin()[0].r == 210);
+    REQUIRE(mpxt->begin()[0].g == 45);
+    REQUIRE(mpxt->begin()[0].b == 165);
+    REQUIRE(std::filesystem::exists(tmp.path / "cache" / "thumbnails" / (drive_hex + ".mpxh")));
+
+    svc.shutdown();
+}
+
+TEST_CASE("Drive hero still defers while remote_ready is false and requests hero resolution once ready",
+          "[library][thumbnails][hero]") {
+    TempDirGuard tmp("drive_hero_retry");
+    auto remote = std::make_shared<FakeRemoteSource>();
+    remote->ready.store(false);
+    remote->thumb_payload = minimal_red_png();
+
+    std::mutex mu;
+    std::condition_variable cv;
+    std::optional<slint::SharedPixelBuffer<slint::Rgba8Pixel>> received;
+
+    mpvx::LibraryService svc;
+    svc.set_source_factory([&](std::string_view uri) -> std::shared_ptr<mpvx::LibrarySource> {
+        return uri == remote->root ? remote : nullptr;
+    });
+    mpvx::LibraryServiceCallbacks cbs;
+    cbs.on_hero_still = [&](uint64_t, slint::SharedPixelBuffer<slint::Rgba8Pixel> px) {
+        std::lock_guard lock(mu);
+        received = std::move(px);
+        cv.notify_all();
+    };
+    cbs.on_schedule_ui_flush = [&]() { svc.flush_pending_updates_on_gui_thread(); };
+    svc.initialize(std::move(cbs), {remote->root}, tmp.path / "state", tmp.path / "cache", true);
+
+    const uint64_t key = mpvx::compute_media_cache_key(
+        "gdrive:" + remote->file_id + "#" + remote->md5, remote->mtime_ns, remote->file_size);
+    const std::string hex = mpvx::format_cache_key_hex(key);
+    const std::string uri = "gdrive://acct1/file/" + remote->file_id;
+
+    // 1. Account not ready yet: skips without marking failed.
+    svc.request_hero_still(key, hex, uri);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    REQUIRE_FALSE(received.has_value());
+
+    // 2. Account connects: retry succeeds and requests kHeroStillWidth (1280).
+    remote->ready.store(true);
+    svc.request_hero_still(key, hex, uri);
+    {
+        std::unique_lock lock(mu);
+        REQUIRE(cv.wait_for(lock, std::chrono::seconds(5), [&] { return received.has_value(); }));
+    }
+    REQUIRE(remote->last_thumb_max_dim.load() == mpvx::kHeroStillWidth);
+    REQUIRE(received->width() == mpvx::kHeroStillWidth);
+    REQUIRE(received->height() == mpvx::kHeroStillHeight);
+
+    svc.shutdown();
+}
+
+TEST_CASE("Authoritative EOF completion, erase-on-reset, and clear_epoch guard", "[library][history][regression]") {
+    QueueLib lib("eof_reset_clear");
+    const std::string short_clip = (lib.root / "ShortClip.mkv").string();
+    write_dummy_file(short_clip);
+    lib.start();
+    REQUIRE(lib.sink.wait([](const auto& s) { return s.shelves_complete; }));
+
+    // 1. Short clip ending with last time-pos < 95% is marked watched via authoritative EOF (B4)
+    lib.svc.record_playback_progress(short_clip, 8.0, 10.0, false);
+    auto before_eof = lib.svc.get_watch_entry(short_clip);
+    REQUIRE(before_eof.has_value());
+    REQUIRE_FALSE(before_eof->watched);
+    REQUIRE(before_eof->is_in_progress());
+
+    lib.svc.record_playback_completed(short_clip, 10.0);
+    auto after_eof = lib.svc.get_watch_entry(short_clip);
+    REQUIRE(after_eof.has_value());
+    REQUIRE(after_eof->watched);
+    REQUIRE_FALSE(after_eof->is_in_progress());
+    REQUIRE(after_eof->position_sec == 10.0);
+
+    // 2. mark_watched(path, false) / remove_watch_entry erases instead of leaving a ghost 0.0 entry (B15)
+    lib.svc.mark_watched(short_clip, false);
+    REQUIRE_FALSE(lib.svc.get_watch_entry(short_clip).has_value());
+
+    // 3. clear_watch_history increments history_clear_epoch() (B14)
+    const uint64_t ep0 = lib.svc.history_clear_epoch();
+    lib.svc.record_playback_progress(short_clip, 5.0, 10.0, false);
+    REQUIRE(lib.svc.get_watch_entry(short_clip).has_value());
+    lib.svc.clear_watch_history();
+    REQUIRE(lib.svc.history_clear_epoch() == ep0 + 1);
+    REQUIRE_FALSE(lib.svc.get_watch_entry(short_clip).has_value());
+}
+
+TEST_CASE("Symlinked local paths canonicalize to one key and migrate legacy duplicates on load",
+          "[library][history][symlink]") {
+    TempDirGuard tmp("symlink_canon");
+    const auto real_root = tmp.path / "real_videos";
+    const auto link_root = tmp.path / "link_videos";
+    const auto state_dir = tmp.path / "state";
+    const auto cache_dir = tmp.path / "cache";
+    std::filesystem::create_directories(real_root);
+    std::filesystem::create_directories(state_dir);
+    std::filesystem::create_directory_symlink(real_root, link_root);
+
+    const auto real_vid = real_root / "Episode 01.mkv";
+    const auto link_vid = link_root / "Episode 01.mkv";
+    write_dummy_file(real_vid);
+
+    // Seed legacy TSV with both symlinked and real keys (symlinked key is newer)
+    {
+        std::ofstream ofs(state_dir / "watch-history.tsv", std::ios::binary);
+        ofs << real_vid.string() << "\t100\t1000\t1000\t0\n"
+            << link_vid.string() << "\t450\t1000\t2000\t0\n";
+    }
+
+    mpvx::LocalSource sym_src(link_root);
+    CHECK(sym_src.contains(real_root.string()));
+    CHECK(sym_src.contains(link_root.string()));
+
+    SnapshotSink sink;
+    mpvx::LibraryService svc;
+    mpvx::LibraryServiceCallbacks cbs;
+    sink.attach(svc, cbs);
+    svc.initialize(std::move(cbs), {link_root.string()}, state_dir, cache_dir, /*enable_thumb_workers=*/false);
+
+    // Both symlink and real paths resolve to the migrated newer entry
+    const auto e_real = svc.get_watch_entry(real_vid.string());
+    const auto e_link = svc.get_watch_entry(link_vid.string());
+    REQUIRE(e_real.has_value());
+    REQUIRE(e_link.has_value());
+    CHECK(e_real->position_sec == 450.0);
+    CHECK(e_link->position_sec == 450.0);
+
+    // Continue Watching resolves the migrated key through the symlinked LocalSource
+    auto snap = sink.wait([](const auto& s) {
+        return s.shelves_complete && s.nav_kind == mpvx::LibraryNavKind::Home;
+    });
+    REQUIRE(snap);
+    REQUIRE(snap->continue_watching.size() == 1);
+    CHECK(snap->continue_watching[0].resumable);
+    CHECK(snap->continue_watching[0].position_sec == 450.0);
+
+    svc.shutdown();
+}
+
+TEST_CASE("History view ordering, external/URL resolution, unavailable missing local cards, and prune",
+          "[library][history][view]") {
+    QueueLib lib("history_view");
+    const auto in_lib = lib.root / "InLib.mkv";
+    const auto ext_ok = lib.tmp.path / "external" / "ExternalShow.mkv";
+    const auto ext_gone = lib.tmp.path / "external" / "DeletedFile.mkv";
+    const std::string url = "https://example.com/videos/stream42";
+    write_dummy_file(in_lib);
+    write_dummy_file(ext_ok);
+
+    {
+        std::filesystem::create_directories(lib.tmp.path / "state");
+        std::ofstream h(lib.tmp.path / "state" / "watch-history.tsv");
+        h << mpvx::canonicalize_local_path(in_lib.string()) << "\t1000\t1000\t1000\t1\n"   // watched (oldest)
+          << mpvx::canonicalize_local_path(ext_ok.string()) << "\t300\t1000\t2000\t0\n"    // external existing in-progress
+          << ext_gone.string() << "\t400\t1000\t3000\t0\n"                                  // missing local
+          << url << "\t250\t1000\t4000\t0\n";                                               // external URL in-progress (newest)
+    }
+
+    lib.start();
+    REQUIRE(lib.sink.wait([](const auto& s) { return s.shelves_complete && s.nav_kind == mpvx::LibraryNavKind::Home; }));
+
+    // Continue Watching includes URL and external existing local, omits watched and missing local
+    lib.svc.navigate(mpvx::LibraryNavKind::ContinueWatching);
+    auto cw = lib.sink.wait([](const auto& s) { return s.nav_kind == mpvx::LibraryNavKind::ContinueWatching; });
+    REQUIRE(cw);
+    REQUIRE(cw->direct_videos.size() == 2);
+    CHECK(cw->arena.view(cw->direct_videos[0].path) == url);
+    CHECK(cw->direct_videos[0].resumable);
+    CHECK(cw->arena.view(cw->direct_videos[1].path) == mpvx::canonicalize_local_path(ext_ok.string()));
+
+    // History view shows all 4 ordered by last_watched_at desc, with missing local marked unavailable
+    lib.svc.navigate(mpvx::LibraryNavKind::History);
+    auto hist = lib.sink.wait([](const auto& s) { return s.nav_kind == mpvx::LibraryNavKind::History; });
+    REQUIRE(hist);
+    REQUIRE(hist->direct_videos.size() == 4);
+    CHECK(hist->arena.view(hist->direct_videos[0].path) == url);
+    CHECK_FALSE(hist->direct_videos[0].unavailable);
+    CHECK(hist->arena.view(hist->direct_videos[1].path) == mpvx::canonicalize_local_path(ext_gone.string()));
+    CHECK(hist->direct_videos[1].unavailable);
+    CHECK(hist->arena.view(hist->direct_videos[1].unavailable_reason) == "File not found");
+    CHECK(hist->arena.view(hist->direct_videos[2].path) == mpvx::canonicalize_local_path(ext_ok.string()));
+    CHECK(hist->arena.view(hist->direct_videos[3].path) == mpvx::canonicalize_local_path(in_lib.string()));
+    CHECK(hist->direct_videos[3].watched);
+
+    // Queue builder treats URLs in History as lone queues
+    const auto qreq = mpvx::app::build_picker_queue(*hist, "grid", url);
+    CHECK(qreq.source.kind == mpvx::QueueSourceKind::Url);
+    CHECK_FALSE(qreq.resolve.has_value());
+
+    // Prune missing removes only the deleted local file; URL & existing files stay
+    std::mutex pmu;
+    std::condition_variable pcv;
+    std::optional<std::size_t> pruned;
+    lib.svc.prune_missing_watch_history([&](std::size_t n) {
+        std::lock_guard lk(pmu);
+        pruned = n;
+        pcv.notify_all();
+    });
+    {
+        std::unique_lock lk(pmu);
+        REQUIRE(pcv.wait_for(lk, std::chrono::seconds(5), [&] { return pruned.has_value(); }));
+    }
+    REQUIRE(*pruned == 1);
+    auto hist2 = lib.sink.wait([](const auto& s) {
+        return s.nav_kind == mpvx::LibraryNavKind::History && s.direct_videos.size() == 3;
+    });
+    REQUIRE(hist2);
+}
+
+TEST_CASE("Playback frame capture respects guards, preserves sidecar artwork, and reverts on watched/reset",
+          "[library][thumbnails][resume][B7]") {
+    TempDirGuard tmp("frame_guard_b7");
+    const auto local_dir = tmp.path / "videos";
+    const auto state_dir = tmp.path / "state";
+    const auto cache_dir = tmp.path / "cache";
+    std::filesystem::create_directories(local_dir);
+
+    const std::string plain_vid = mpvx::canonicalize_local_path((local_dir / "Plain.mkv").string());
+    const std::string cover_vid = mpvx::canonicalize_local_path((local_dir / "WithCover.mkv").string());
+    write_dummy_file(plain_vid, "0123456789abcdef");
+    write_dummy_file(cover_vid, "fedcba9876543210");
+    // Sidecar poster for WithCover.mkv
+    write_dummy_file(local_dir / "WithCover.png", minimal_red_png());
+
+    std::mutex mu;
+    std::condition_variable cv;
+    int thumb_count = 0;
+    int invalid_count = 0;
+
+    mpvx::LibraryService svc;
+    mpvx::LibraryServiceCallbacks cbs;
+    cbs.on_thumbnail_updates = [&](std::vector<mpvx::ThumbnailUpdate> updates) {
+        std::lock_guard lk(mu);
+        for (const auto& u : updates) {
+            if (u.invalidated) ++invalid_count;
+            else if (u.has_pixels) ++thumb_count;
+        }
+        cv.notify_all();
+    };
+    cbs.on_schedule_ui_flush = [&]() { svc.flush_pending_updates_on_gui_thread(); };
+    svc.initialize(std::move(cbs), {local_dir.string()}, state_dir, cache_dir, /*enable_thumb_workers=*/true);
+
+    slint::SharedPixelBuffer<slint::Rgba8Pixel> blue_frame(320, 180);
+    for (auto& p : std::span(blue_frame.begin(), blue_frame.width() * blue_frame.height())) {
+        p = slint::Rgba8Pixel{10, 20, 240, 255};
+    }
+
+    auto cache_hex = [](const std::string& p) {
+        const auto ftime = std::filesystem::last_write_time(p);
+        const int64_t mtime_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(ftime.time_since_epoch()).count();
+        const uint64_t fsize = std::filesystem::file_size(p);
+        return mpvx::format_cache_key_hex(mpvx::compute_media_cache_key(p, mtime_ns, fsize));
+    };
+    const auto plain_mpxt = cache_dir / "thumbnails" / (cache_hex(plain_vid) + ".mpxt");
+    const auto cover_mpxt = cache_dir / "thumbnails" / (cache_hex(cover_vid) + ".mpxt");
+
+    // 1. Below start threshold: save_playback_frame is ignored
+    svc.record_playback_progress(plain_vid, 2.0, 1000.0, true);
+    svc.save_playback_frame(plain_vid, blue_frame);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK_FALSE(std::filesystem::exists(plain_mpxt));
+
+    // 2. capture_playback_frames == false: ignored even when in-progress
+    svc.record_playback_progress(plain_vid, 300.0, 1000.0, true);
+    auto whc = svc.watch_history_config();
+    whc.capture_playback_frames = false;
+    svc.set_watch_history_config(whc);
+    svc.save_playback_frame(plain_vid, blue_frame);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK_FALSE(std::filesystem::exists(plain_mpxt));
+
+    // 3. Re-enable capture: plain video saves live frame, sidecar-covered video is preserved!
+    whc.capture_playback_frames = true;
+    svc.set_watch_history_config(whc);
+    svc.record_playback_progress(cover_vid, 300.0, 1000.0, true);
+    svc.save_playback_frame(cover_vid, blue_frame);
+    svc.save_playback_frame(plain_vid, blue_frame);
+    {
+        std::unique_lock lk(mu);
+        REQUIRE(cv.wait_for(lk, std::chrono::seconds(5), [&] {
+            return std::filesystem::exists(plain_mpxt);
+        }));
+    }
+    // Sidecar cover was never overwritten by the blue playback frame
+    if (auto cm = mpvx::read_mpxt_thumbnail(cover_mpxt)) {
+        CHECK(cm->begin()[0].b != 240);
+    }
+
+    // 4. Completing/marking watched reverts the playback-captured .mpxt/.mpxh and notifies UI
+    svc.mark_watched(plain_vid, true);
+    {
+        std::unique_lock lk(mu);
+        REQUIRE(cv.wait_for(lk, std::chrono::seconds(5), [&] {
+            return invalid_count >= 1;
+        }));
+    }
+    CHECK_FALSE(std::filesystem::exists(plain_mpxt));
+
+    svc.shutdown();
 }

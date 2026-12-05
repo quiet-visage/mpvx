@@ -1,0 +1,243 @@
+import { Theme, QueueRow } from "../theme.slint";
+import { PopoverSurface } from "popover-surface.slint";
+
+// One Up Next row: title, "Playing" on the current entry, ✕ (remove) on the others.
+component QueueRowView inherits Rectangle {
+    in property <QueueRow> item;
+    in property <bool> highlighted;
+    callback clicked();
+    callback remove-clicked();
+
+    height: 32px;
+    border-radius: 6px;
+    background: root.item.current ? Theme.popover-item-active
+        : touch.has-hover || root.highlighted ? Theme.popover-item-hover : transparent;
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.item.current ? root.item.title + ", playing" : root.item.title;
+    accessible-action-default => { root.clicked(); }
+
+    touch := TouchArea {
+        mouse-cursor: root.item.current ? MouseCursor.default : MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 8px;
+        Rectangle {
+            width: 12px;
+            if root.item.current : Image {
+                source: @image-url("../assets/icons/play.svg");
+                width: 12px;
+                height: 12px;
+                y: (parent.height - self.height) / 2;
+                colorize: Theme.icon-primary;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.item.title;
+            accessible-role: none;
+            font-size: 12px;
+            font-weight: root.item.current ? 600 : 400;
+            color: Theme.text-primary;
+            opacity: root.item.past ? 0.55 : 1.0;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if root.item.current : Text {
+            text: "Playing";
+            accessible-role: none;
+            font-size: 11px;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+        }
+        if !root.item.current : Rectangle {
+            width: 24px;
+            opacity: touch.has-hover || x-touch.has-hover || root.highlighted ? 1.0 : 0.0;
+            accessible-role: button;
+            accessible-label: "Remove " + root.item.title + " from the queue";
+            accessible-action-default => { root.remove-clicked(); }
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 5px;
+                background: x-touch.has-hover ? Theme.popover-item-hover : transparent;
+                Image {
+                    source: @image-url("../assets/icons/x.svg");
+                    width: 13px;
+                    height: 13px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colorize: x-touch.has-hover ? Theme.icon-primary : Theme.icon-muted;
+                }
+            }
+            x-touch := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.remove-clicked(); }
+            }
+        }
+    }
+}
+
+// A footer action row.
+component FooterItem inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 30px;
+    border-radius: 6px;
+    background: touch.has-hover ? Theme.popover-item-hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 10px;
+        Text {
+            text: root.label;
+            accessible-role: none;
+            font-size: 12px;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Up Next: the watch queue, with jump, remove and Save queue as playlist
+// (docs/playlists-queue-spec.md §3.9). C++ (QueueController) owns the rows and the highlight.
+export component UpNextPopover inherits PopoverSurface {
+    in property <[QueueRow]> rows: [];
+    in property <int> highlight: -1;
+    in property <string> header: "";     // "Anime · 12 videos"
+    in property <bool> loading: false;   // the folder is still being listed (§3.1.1)
+    in property <bool> loop-on: false;   // Loop queue
+    callback jump(int);
+    callback remove(int);
+    callback move(int);                  // Up / Down
+    callback save-requested();
+    callback dismissed();
+
+    property <length> row-pitch: 34px;
+    property <int> list-rows: root.rows.length + (root.loading ? 1 : 0);
+
+    width: 360px;
+    height: layout.preferred-height;
+    accessible-role: groupbox;
+    accessible-label: "Up Next";
+
+    init => { keys.focus(); }
+
+    TouchArea {}  // clicks inside never reach the backdrop
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow) {
+                root.move(-1);
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.move(1);
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                if (root.highlight >= 0) {
+                    root.jump(root.highlight);
+                }
+                return accept;
+            }
+            if (event.text == Key.Delete || event.text == Key.Backspace) {
+                if (root.highlight >= 0) {
+                    root.remove(root.highlight);
+                }
+                return accept;
+            }
+            if (event.text == Key.Escape || event.text == "q" || event.text == "Q") {
+                root.dismissed();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    layout := VerticalLayout {
+        padding: 6px;
+        spacing: 2px;
+
+        HorizontalLayout {
+            height: 28px;
+            padding-left: 10px;
+            padding-right: 10px;
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: "UP NEXT";
+                accessible-role: none;
+                font-size: 10px;
+                font-weight: 700;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.header;
+                font-size: 10px;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        list := Flickable {
+            height: min(root.list-rows, 10) * root.row-pitch - 2px;
+            viewport-height: root.list-rows * root.row-pitch - 2px;
+            // Keep the highlighted (on open: the current) row in view.
+            viewport-y: root.highlight < 0 ? 0px
+                : -clamp((root.highlight + 1) * root.row-pitch - self.height / 2, 0px,
+                         max(0px, self.viewport-height - self.height));
+            VerticalLayout {
+                spacing: 2px;
+                for r[i] in root.rows : QueueRowView {
+                    item: r;
+                    highlighted: i == root.highlight;
+                    clicked => { root.jump(i); }
+                    remove-clicked => { root.remove(i); }
+                }
+                if root.loading : Rectangle {
+                    height: 32px;
+                    Text {
+                        x: 32px;
+                        text: "Loading folder…";
+                        font-size: 12px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.popover-border;
+        }
+        if root.loop-on : HorizontalLayout {
+            height: 26px;
+            padding-left: 10px;
+            Text {
+                text: "Loop queue is on";
+                font-size: 11px;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+        }
+        FooterItem {
+            label: "Save queue as playlist…";
+            clicked => { root.save-requested(); }
+        }
+    }
+}

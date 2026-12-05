@@ -1,0 +1,51 @@
+import { Theme } from "../theme.slint";
+import { ToggleSwitch } from "settings/toggle-switch.slint";
+
+// Compact labelled Autoplay switch (docs/playlists-queue-spec.md §3.4, §4.1). ToggleSwitch's own
+// label is only accessible text, so the visible "Autoplay" is a sibling Text, and the whole chip
+// is one click target. Over video, so it uses the media-* tokens.
+export component AutoplaySwitch inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> show-label: true;
+    callback toggled(bool);
+    out property <bool> has-hover: touch.has-hover;
+
+    height: 34px;
+    width: row.preferred-width;
+    border-radius: 17px;
+    background: touch.pressed ? Theme.media-btn-pressed : touch.has-hover ? Theme.media-btn-hover : transparent;
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+    accessible-role: checkbox;
+    accessible-label: "Autoplay";
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(!root.checked); }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+
+    row := HorizontalLayout {
+        padding-left: root.show-label ? 12px : 7px;
+        padding-right: 7px;
+        spacing: 8px;
+        if root.show-label : label := Text {
+            text: "Autoplay";
+            accessible-role: none;
+            font-size: 12px;
+            font-weight: 500;
+            color: Theme.media-text;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            ToggleSwitch {
+                checked: root.checked;
+                accessible-role: none;  // the chip carries the role and label
+                toggled(v) => { root.toggled(v); }
+            }
+        }
+    }
+}

@@ -16,17 +16,25 @@ export component MiniOverlay inherits Rectangle {
     // False while the shrink morph is still running: the drawn rect is still interpolating, so a
     // drag seeded from the resting tile position would jump away from the cursor.
     in property <bool> drag-enabled: true;
+    // Autoplay countdown running in the tile: the progress line pulses instead of showing the
+    // HUD, which doesn't fit (docs/playlists-queue-spec.md §3.7).
+    in property <bool> autoplay-pending: false;
+    // The Add-to-playlist popover is open from this tile: keep the chrome up (its anchor).
+    in property <bool> chrome-pinned: false;
 
     callback play-pause-clicked();
     callback expand-clicked();
     callback minimize-clicked();
+    callback add-to-playlist-clicked();   // playlists spec §5.5
+    callback queue-clicked();             // Up Next (§3.9)
     callback press-started();   // left press on the body (freezes an in-flight snap, §12.3.5)
     callback press-released();  // left release without crossing the drag threshold
     callback drag-started();
     callback drag-moved(length, length);
     callback drag-ended();
 
-    property <bool> hovered: body-touch.has-hover || play-btn.has-hover || expand-btn.has-hover || close-btn.has-hover;
+    property <bool> hovered: body-touch.has-hover || play-btn.has-hover || expand-btn.has-hover || close-btn.has-hover
+        || playlist-btn.has-hover || queue-btn.has-hover || root.chrome-pinned;
     property <bool> chrome-hovered: root.hovered && !root.dragging;
 
     accessible-role: button;
@@ -119,9 +127,9 @@ export component MiniOverlay inherits Rectangle {
         animate opacity { duration: Theme.motion-base; easing: ease-out; }
     }
     GlassSurface {
-        x: parent.width - 2 * 34px - 12px;
+        x: parent.width - 4 * 34px - 12px;
         y: 4px;
-        width: 2 * 34px + 8px;
+        width: 4 * 34px + 8px;
         height: 38px;
         radius: 19px;
         media: true;
@@ -166,7 +174,7 @@ export component MiniOverlay inherits Rectangle {
         border-radius: 1.5px;
         background: Theme.media-grip;
         opacity: root.chrome-hovered ? 1.0 : 0.0;
-        animate opacity { duration: 150ms; easing: ease-out; }
+        animate opacity { duration: Theme.motion-base; easing: ease-out; }
     }
 
     // Centre play/pause (44px circle)
@@ -182,11 +190,38 @@ export component MiniOverlay inherits Rectangle {
         interactive: root.chrome-hovered;
         icon: root.is-playing ? @image-url("../assets/icons/pause.svg") : @image-url("../assets/icons/play.svg");
         tooltip: root.is-playing ? "Pause" : "Play";
-        animate opacity { duration: 150ms; easing: ease-out; }
+        animate opacity { duration: Theme.motion-base; easing: ease-out; }
         clicked => { root.play-pause-clicked(); }
     }
 
-    // Top-right: expand, then pause + minimize
+    // Top-right: Up Next, add to playlist, expand, then pause + minimize ([≡] [≡+] [⤢] [✕],
+    // playlists spec §3.9, §5.5)
+    queue-btn := IconButton {
+        media: true;
+        x: parent.width - 4 * self.width - 10px;
+        y: 6px;
+        opacity: root.chrome-hovered ? 1.0 : 0.0;
+        visible: self.opacity > 0.01;
+        interactive: root.chrome-hovered;
+        icon: @image-url("../assets/icons/list-ordered.svg");
+        tooltip: "Up Next";
+        animate opacity { duration: Theme.motion-base; easing: ease-out; }
+        clicked => { root.queue-clicked(); }
+    }
+
+    playlist-btn := IconButton {
+        media: true;
+        x: parent.width - 3 * self.width - 10px;
+        y: 6px;
+        opacity: root.chrome-hovered ? 1.0 : 0.0;
+        visible: self.opacity > 0.01;
+        interactive: root.chrome-hovered;
+        icon: @image-url("../assets/icons/list-plus.svg");
+        tooltip: "Add to playlist";
+        animate opacity { duration: Theme.motion-base; easing: ease-out; }
+        clicked => { root.add-to-playlist-clicked(); }
+    }
+
     expand-btn := IconButton {
         media: true;
         x: parent.width - 2 * self.width - 8px;
@@ -196,7 +231,7 @@ export component MiniOverlay inherits Rectangle {
         interactive: root.chrome-hovered;
         icon: @image-url("../assets/icons/maximize-2.svg");
         tooltip: "Expand";
-        animate opacity { duration: 150ms; easing: ease-out; }
+        animate opacity { duration: Theme.motion-base; easing: ease-out; }
         clicked => { root.expand-clicked(); }
     }
 
@@ -210,7 +245,7 @@ export component MiniOverlay inherits Rectangle {
         interactive: root.chrome-hovered;
         icon: @image-url("../assets/icons/x.svg");
         tooltip: "Pause and minimize";
-        animate opacity { duration: 150ms; easing: ease-out; }
+        animate opacity { duration: Theme.motion-base; easing: ease-out; }
         clicked => { root.minimize-clicked(); }
     }
 
@@ -229,6 +264,8 @@ export component MiniOverlay inherits Rectangle {
             width: parent.width * clamp(root.progress, 0.0, 1.0);
             height: 100%;
             background: Theme.media-fill;
+            // 40 % <-> 100 % over 1 s while an Autoplay countdown runs.
+            opacity: root.autoplay-pending ? 0.7 + 0.3 * Math.sin(animation-tick() / 1s * 360deg) : 1.0;
         }
     }
 

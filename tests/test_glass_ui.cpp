@@ -40,6 +40,7 @@ VideoEntry make_entry(std::string id, std::string title, float progress) {
     e.duration_text = slint::SharedString("42:10");
     e.duration_sec = 2530.0f;
     e.progress = progress;
+    e.resumable = (progress >= 0.05f && progress < 0.95f);
     e.res_label = slint::SharedString("1080p");
     e.codec_label = slint::SharedString("HEVC");
     return e;
@@ -66,6 +67,44 @@ TEST_CASE("Appearance flips surface tokens live; media chrome never flips", "[ui
     CHECK(same_color(theme.get_media_text(), 0xf8fafc));
     // Legacy names follow the new system: no indigo active state (§8.1).
     CHECK(theme.get_popover_item_active() == theme.get_glass_raised());
+}
+
+TEST_CASE("Builtin dark and light theme presets switch live per polarity", "[ui][glass][themes]") {
+    ensure_slint_testing_backend();
+    auto ui = MainWindow::create();
+    auto& theme = ui->global<Theme>();
+    const auto& presets = ui->global<ThemePresets>();
+
+    REQUIRE(presets.get_dark_count() == 5);
+    REQUIRE(presets.get_light_count() == 5);
+
+    // Every preset has a non-empty name and matching polarity flag.
+    for (int i = 0; i < presets.get_dark_count(); ++i) {
+        const auto p = presets.invoke_dark_palette(i);
+        CHECK_FALSE(std::string(p.name).empty());
+        CHECK(p.is_dark);
+    }
+    for (int i = 0; i < presets.get_light_count(); ++i) {
+        const auto p = presets.invoke_light_palette(i);
+        CHECK_FALSE(std::string(p.name).empty());
+        CHECK_FALSE(p.is_dark);
+    }
+
+    // Dark polarity follows dark-theme and ignores light-theme.
+    theme.set_appearance(1);  // dark
+    theme.set_dark_theme(2);  // Nord
+    theme.set_light_theme(3); // Solarized Light
+    CHECK(same_color(theme.get_canvas_bg(), 0x242933));
+    CHECK(same_color(theme.get_accent(), 0x88c0d0));
+    CHECK(same_color(theme.get_text_on_accent(), 0x1d222a));
+
+    // Switching polarity to light activates Solarized Light immediately; media chrome stays dark.
+    theme.set_appearance(2);  // light
+    CHECK(same_color(theme.get_canvas_bg(), 0xfdf6e3));
+    CHECK(same_color(theme.get_accent(), 0x268bd2));
+    CHECK(same_color(theme.get_text_on_accent(), 0xffffff));
+    CHECK(same_color(theme.get_media_canvas(), 0x000000));
+    CHECK(same_color(theme.get_media_text(), 0xf8fafc));
 }
 
 TEST_CASE("Glass is gated by render tier and Reduce transparency", "[ui][glass]") {

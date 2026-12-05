@@ -34,6 +34,7 @@ struct SourceEntry {
     std::string_view name;
     bool is_dir{false};
     bool is_file{false};           // regular file (local: follows symlinks, like is_regular_file)
+    bool is_symlink{false};        // local: true when the iterated entry itself is a symlink
     bool video{false};             // the source knows it is a video (Drive mimeType video/*), even
                                    // without a known extension
     // Filled by LibrarySource::fill_details (lazy, so local listings stat only candidate videos).
@@ -109,12 +110,37 @@ public:
     // Random access to a file named by its playback_uri, or nullptr.
     [[nodiscard]] virtual std::unique_ptr<RangeReader> open_range(std::string_view playback_uri) = 0;
 
+    // --- Single files named by playback URI (docs/playlists-queue-spec.md §3.1, §5.6) ---
+    // The folder string holding the file (as list() takes it), or nullopt if unknown.
+    [[nodiscard]] virtual std::optional<std::string> parent_of_file(std::string_view playback_uri) const {
+        (void)playback_uri;
+        return std::nullopt;
+    }
+    // Visits one file as list() would (fill_details works on the entry). False if the file is
+    // missing or not this source's; the visitor isn't called then.
+    virtual bool visit_file(std::string_view playback_uri, EntryVisitor visit) {
+        (void)playback_uri;
+        (void)visit;
+        return false;
+    }
+    // Visits the file a watch-history key names (history_key() of one of this source's
+    // entries), as visit_file() would. False if the key isn't this source's or the file is gone.
+    // Continue Watching is built from the history this way rather than from a bounded walk.
+    virtual bool visit_history_key(std::string_view key, EntryVisitor visit) {
+        (void)key;
+        (void)visit;
+        return false;
+    }
+
     // --- Remote sources (docs/google-drive-spec.md §6.6, §6.7); local defaults ---
     // True if `playback_uri` is one of this source's files (routes thumbnail jobs).
     [[nodiscard]] virtual bool serves(std::string_view playback_uri) const { (void)playback_uri; return false; }
     // Tier 0: an encoded preview image from the service (Drive thumbnailLink), or nullopt.
-    [[nodiscard]] virtual std::optional<std::string> thumbnail_bytes(std::string_view playback_uri) {
+    // `max_dim` requests Drive's =s<N> size (320 for cards, 1280 for hero stills).
+    [[nodiscard]] virtual std::optional<std::string> thumbnail_bytes(
+        std::string_view playback_uri, uint32_t max_dim = 320) {
         (void)playback_uri;
+        (void)max_dim;
         return std::nullopt;
     }
     // Tier 1 sidecar: an encoded cover.jpg / poster.jpg / <stem>.jpg next to the file, or nullopt.
@@ -150,12 +176,16 @@ public:
     void fill_details(SourceEntry& e) override;
     [[nodiscard]] std::string folder_of(const SourceEntry& e) const override { return std::string(e.id); }
     [[nodiscard]] std::string playback_uri(const SourceEntry& e) const override { return std::string(e.id); }
-    [[nodiscard]] std::string history_key(const SourceEntry& e) const override { return std::string(e.id); }
+    [[nodiscard]] std::string history_key(const SourceEntry& e) const override;
     [[nodiscard]] std::unique_ptr<RangeReader> open_range(std::string_view playback_uri) override;
+    [[nodiscard]] std::optional<std::string> parent_of_file(std::string_view playback_uri) const override;
+    bool visit_file(std::string_view playback_uri, EntryVisitor visit) override;
+    bool visit_history_key(std::string_view key, EntryVisitor visit) override;
 
 private:
     std::filesystem::path root_;
     std::string root_str_;
+    std::string canonical_root_;
 };
 
 // Builds a source for a gdrive:// root (installed by the cloud layer); nullptr if unavailable.

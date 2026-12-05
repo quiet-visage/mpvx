@@ -65,7 +65,7 @@ component SettingSlider inherits Rectangle {
             width: parent.width * root.frac;
             height: 3px;
             border-radius: 1.5px;
-            background: Theme.icon-accent;
+            background: Theme.accent;
         }
         Rectangle {
             x: parent.width * root.frac - self.width / 2;
@@ -157,7 +157,7 @@ component Dropdown inherits Rectangle {
     border-radius: 6px;
     background: touch.has-hover ? Theme.field-bg-hover : Theme.field-bg;
     border-width: 1px;
-    border-color: Theme.sidebar-border;
+    border-color: Theme.hairline;
     accessible-role: combobox;
     accessible-label: root.label;
     accessible-value: root.index >= 0 && root.index < root.choices.length ? root.choices[root.index] : "";
@@ -412,7 +412,7 @@ export component SettingRowView inherits Rectangle {
                     width: 6px;
                     height: 6px;
                     border-radius: 3px;
-                    background: Theme.icon-accent;
+                    background: Theme.accent;
                     accessible-role: none;
                 }
             }

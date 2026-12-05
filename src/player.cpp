@@ -1,4 +1,5 @@
 #include "mpvx/player.hpp"
+#include "mpvx/watch_history.hpp"
 
 #include <mpv/client.h>
 
@@ -172,6 +173,13 @@ Player& Player::operator=(Player&& other) noexcept {
         paused_for_cache_.store(other.paused_for_cache_.load());
         speed_.store(other.speed_.load());
         current_chapter_.store(other.current_chapter_.load());
+        playlist_count_.store(other.playlist_count_.load());
+        eof_notified_ = other.eof_notified_;
+        eof_observed_ = other.eof_observed_;
+        pause_observed_ = other.pause_observed_;
+        resume_fallback_seek_ = other.resume_fallback_seek_;
+        pending_resume_sec_.store(other.pending_resume_sec_.load());
+        resume_in_flight_.store(other.resume_in_flight_.load());
         loop_mode_.store(other.loop_mode_.load());
         ab_loop_state_.store(other.ab_loop_state_.load());
         video_size_.store(other.video_size_.load());
@@ -183,6 +191,18 @@ Player& Player::operator=(Player&& other) noexcept {
         {
             std::scoped_lock lock(mutex_, other.mutex_);
             callbacks_ = std::move(other.callbacks_);
+            current_path_ = std::move(other.current_path_);
+            current_history_key_ = std::move(other.current_history_key_);
+            effective_path_ = std::move(other.effective_path_);
+            effective_history_key_ = std::move(other.effective_history_key_);
+            snap_time_pos_ = other.snap_time_pos_;
+            snap_duration_ = other.snap_duration_;
+            snap_load_gen_ = other.snap_load_gen_;
+            snap_started_gen_ = other.snap_started_gen_;
+            snap_file_loaded_ = other.snap_file_loaded_;
+            snap_opening_ = other.snap_opening_;
+            snap_resume_in_flight_ = other.snap_resume_in_flight_;
+            observed_path_ = std::move(other.observed_path_);
             media_title_ = std::move(other.media_title_);
             ab_loop_a_ = other.ab_loop_a_;
             ab_loop_b_ = other.ab_loop_b_;
@@ -268,6 +288,8 @@ void Player::observe_properties() {
     mpv_observe_property(mpv_, 0, "loop-playlist", MPV_FORMAT_NODE);
     mpv_observe_property(mpv_, 0, "speed", MPV_FORMAT_DOUBLE);
     mpv_observe_property(mpv_, 0, "playlist-pos", MPV_FORMAT_INT64);
+    mpv_observe_property(mpv_, 0, "playlist-count", MPV_FORMAT_INT64);
+    mpv_observe_property(mpv_, 0, "path", MPV_FORMAT_STRING);
     mpv_observe_property(mpv_, 0, "video-out-params", MPV_FORMAT_NODE);
     mpv_observe_property(mpv_, 0, "sub-visibility", MPV_FORMAT_FLAG);
     mpv_observe_property(mpv_, 0, "osd-level", MPV_FORMAT_INT64);
@@ -287,6 +309,16 @@ void Player::shutdown() {
         mpv_terminate_destroy(mpv_);
         mpv_ = nullptr;
     }
+    std::lock_guard lock(mutex_);
+    current_path_.clear();
+    current_history_key_.clear();
+    effective_path_.clear();
+    effective_history_key_.clear();
+    snap_time_pos_ = 0.0;
+    snap_duration_ = 0.0;
+    snap_file_loaded_ = false;
+    snap_opening_ = false;
+    snap_resume_in_flight_ = false;
 }
 
 Result<void> Player::load_file(std::string_view path) {
@@ -294,17 +326,40 @@ Result<void> Player::load_file(std::string_view path) {
         return std::unexpected(PlayerError{-1, "Player not initialized"});
     }
 
+    // Pre-compute canonical history key once outside mutex_ (spec §4.1, §5.2).
+    std::string canonical_key = history_key_for(path);
+
     (void)clear_ab_loop();
+    const double resume_sec = pending_resume_sec_.exchange(-1.0, std::memory_order_acq_rel);
+    const bool resuming = resume_sec > 0.0;
+
     file_loaded_.store(false, std::memory_order_release);
     eof_reached_.store(false, std::memory_order_release);
     paused_.store(false, std::memory_order_release);
     paused_for_cache_.store(false);
     seeking_.store(false);
-    opening_.store(true);
+    opening_.store(true, std::memory_order_release);
+    resume_in_flight_.store(resuming, std::memory_order_release);
     // The previous file's position must not be saved as the new file's progress (e.g. going
     // back to the library while a Drive file is still opening).
-    time_pos_.store(0.0);
-    duration_.store(0.0);
+    time_pos_.store(0.0, std::memory_order_release);
+    duration_.store(0.0, std::memory_order_release);
+
+    uint64_t next_gen = 0;
+    {
+        std::lock_guard lock(mutex_);
+        next_gen = load_requests_.fetch_add(1, std::memory_order_acq_rel) + 1;
+        current_path_ = std::string(path);
+        current_history_key_ = std::move(canonical_key);
+        effective_path_.clear();
+        effective_history_key_.clear();
+        snap_time_pos_ = 0.0;
+        snap_duration_ = 0.0;
+        snap_load_gen_ = next_gen;
+        snap_file_loaded_ = false;
+        snap_opening_ = true;
+        snap_resume_in_flight_ = resuming;
+    }
     recompute_buffering_state();
 
     int pause_val = 0;
@@ -313,14 +368,28 @@ Result<void> Player::load_file(std::string_view path) {
     std::string path_str(path);
     // A stream_cb stream isn't flagged as a network stream, so cache=auto would leave the
     // demuxer cache off for Drive files (docs/google-drive-spec.md §5.2, P0-V3). Per-file option.
-    const bool gdrive = path.starts_with("gdrive://");
+    // Pass start=<sec> directly so mpv seeks during open instead of downloading/playing from 0:00.
+    std::string opts;
+    if (path.starts_with("gdrive://")) opts = "cache=yes";
+    if (resuming) {
+        if (!opts.empty()) opts += ',';
+        opts += std::format("start={:.2f}", resume_sec);
+    }
     const char* cmd_plain[] = {"loadfile", path_str.c_str(), "replace", nullptr};
-    const char* cmd_gdrive[] = {"loadfile", path_str.c_str(), "replace", "-1", "cache=yes", nullptr};
-    load_requests_.fetch_add(1);
-    int status = mpv_command_async(mpv_, 0, gdrive ? cmd_gdrive : cmd_plain);
+    const char* cmd_opts[] = {"loadfile", path_str.c_str(), "replace", "-1", opts.c_str(), nullptr};
+    int status = mpv_command_async(mpv_, 0, opts.empty() ? cmd_plain : cmd_opts);
     if (status < 0) {
-        load_requests_.fetch_sub(1);
-        opening_.store(false);
+        opening_.store(false, std::memory_order_release);
+        resume_in_flight_.store(false, std::memory_order_release);
+        {
+            std::lock_guard lock(mutex_);
+            if (snap_load_gen_ == next_gen) {
+                snap_opening_ = false;
+                snap_resume_in_flight_ = false;
+                current_path_.clear();
+                current_history_key_.clear();
+            }
+        }
         recompute_buffering_state();
         return std::unexpected(PlayerError{status, mpv_error_string(status)});
     }
@@ -363,10 +432,23 @@ Result<void> Player::stop() {
     if (!mpv_) return std::unexpected(PlayerError{-1, "Player not initialized"});
     file_loaded_.store(false, std::memory_order_release);
     eof_reached_.store(false, std::memory_order_release);
-    opening_.store(false);
+    opening_.store(false, std::memory_order_release);
     seeking_.store(false);
+    resume_in_flight_.store(false, std::memory_order_release);
     core_idle_.store(false);
     paused_for_cache_.store(false);
+    {
+        std::lock_guard lock(mutex_);
+        current_path_.clear();
+        current_history_key_.clear();
+        effective_path_.clear();
+        effective_history_key_.clear();
+        snap_file_loaded_ = false;
+        snap_opening_ = false;
+        snap_resume_in_flight_ = false;
+        snap_time_pos_ = 0.0;
+        snap_duration_ = 0.0;
+    }
     update_playback_state(PlaybackState::Idle);
     set_buffering_state(false);
     const char* cmd[] = {"stop", nullptr};
@@ -509,8 +591,7 @@ int Player::current_chapter() const noexcept {
     return current_chapter_.load();
 }
 
-Result<void> Player::set_loop_mode(LoopMode mode) {
-    if (!mpv_) return std::unexpected(PlayerError{-1, "Player not initialized"});
+Result<void> Player::apply_loop_properties(LoopMode mode) {
     const char* loop_file_val = "no";
     const char* loop_playlist_val = "no";
     switch (mode) {
@@ -520,15 +601,63 @@ Result<void> Player::set_loop_mode(LoopMode mode) {
             loop_file_val = "inf";
             break;
         case LoopMode::Playlist:
-            loop_playlist_val = "inf";
+            // mpvx owns the queue and mpv holds one file, where loop-playlist=inf would reload
+            // that file at its end: no EOF, so "Loop queue" would act like "Loop file". Only a
+            // URL mpv expanded itself loops in mpv (docs/playlists-queue-spec.md §3.5, R1).
+            if (playlist_count_.load(std::memory_order_acquire) > 1) loop_playlist_val = "inf";
             break;
     }
     int s1 = mpv_set_property_async(mpv_, 0, "loop-file", MPV_FORMAT_STRING, &loop_file_val);
     int s2 = mpv_set_property_async(mpv_, 0, "loop-playlist", MPV_FORMAT_STRING, &loop_playlist_val);
     if (s1 < 0) return std::unexpected(PlayerError{s1, mpv_error_string(s1)});
     if (s2 < 0) return std::unexpected(PlayerError{s2, mpv_error_string(s2)});
+    return {};
+}
 
+void Player::clear_start_option_after_resume() {
+    if (!mpv_) return;
+    const char* none = "none";
+    (void)mpv_set_property_async(mpv_, 0, "start", MPV_FORMAT_STRING, &none);
+}
+
+void Player::sync_effective_playlist_item(std::string_view item_path) {
+    if (playlist_count_.load(std::memory_order_acquire) > 1 && !item_path.empty()) {
+        std::string key = history_key_for(item_path);
+        std::lock_guard lock(mutex_);
+        if (snap_load_gen_ == started_request_) {
+            effective_path_ = std::string(item_path);
+            effective_history_key_ = std::move(key);
+        }
+    } else {
+        std::lock_guard lock(mutex_);
+        effective_path_.clear();
+        effective_history_key_.clear();
+    }
+}
+
+// Edge detection on observed mpv values, not eof_reached_ / paused_, which other code changes
+// without an mpv event (§3.3). A file a newer load_file() superseded never reports (the same
+// guard END_FILE uses).
+void Player::maybe_report_eof() {
+    if (eof_notified_ || !eof_observed_ || !pause_observed_) return;
+    if (!file_loaded_.load(std::memory_order_acquire) || load_requests_.load() != started_request_) return;
+    eof_notified_ = true;
+    std::function<void()> cb;
+    {
+        std::lock_guard lock(mutex_);
+        cb = callbacks_.on_eof_reached;
+    }
+    if (cb) cb();
+}
+
+int64_t Player::playlist_count() const noexcept { return playlist_count_.load(std::memory_order_acquire); }
+
+Result<void> Player::set_loop_mode(LoopMode mode) {
+    if (!mpv_) return std::unexpected(PlayerError{-1, "Player not initialized"});
+    // Stored first: the loop-playlist observer must not mistake our own "no" for a change.
     loop_mode_.store(mode);
+    if (auto r = apply_loop_properties(mode); !r) return r;
+
     std::function<void(LoopMode)> cb;
     {
         std::lock_guard lock(mutex_);
@@ -755,6 +884,39 @@ bool Player::is_opening() const noexcept {
     return opening_.load();
 }
 
+bool Player::can_record_progress() const noexcept {
+    std::lock_guard lock(mutex_);
+    const bool use_effective = playlist_count_.load(std::memory_order_acquire) > 1 && !effective_history_key_.empty();
+    const std::string& active_key = use_effective ? effective_history_key_ : current_history_key_;
+    return snap_file_loaded_ && !snap_opening_ && !snap_resume_in_flight_
+        && !active_key.empty() && (snap_started_gen_ == snap_load_gen_);
+}
+
+PlaybackProgressSnapshot Player::progress_snapshot() const {
+    std::lock_guard lock(mutex_);
+    const bool use_effective = playlist_count_.load(std::memory_order_acquire) > 1 && !effective_path_.empty();
+    const std::string& active_path = use_effective ? effective_path_ : current_path_;
+    const std::string& active_key = use_effective ? effective_history_key_ : current_history_key_;
+    const bool recordable = snap_file_loaded_ && !snap_opening_ && !snap_resume_in_flight_
+                         && !active_key.empty() && (snap_started_gen_ == snap_load_gen_);
+    return PlaybackProgressSnapshot{
+        .path = active_path,
+        .canonical_key = active_key,
+        .position_sec = snap_time_pos_,
+        .duration_sec = snap_duration_,
+        .load_gen = snap_load_gen_,
+        .can_record = recordable,
+    };
+}
+
+std::string Player::current_path() const {
+    std::lock_guard lock(mutex_);
+    if (playlist_count_.load(std::memory_order_acquire) > 1 && !effective_path_.empty()) {
+        return effective_path_;
+    }
+    return current_path_;
+}
+
 double Player::duration() const noexcept {
     return duration_.load();
 }
@@ -898,10 +1060,13 @@ void Player::handle_mpv_event(void* event_ptr) {
             if (name == "time-pos") {
                 if (prop->format == MPV_FORMAT_DOUBLE && prop->data) {
                     double val = *static_cast<double*>(prop->data);
-                    time_pos_.store(val);
+                    time_pos_.store(val, std::memory_order_release);
                     std::function<void(double)> cb;
                     {
                         std::lock_guard lock(mutex_);
+                        if (snap_load_gen_ == started_request_) {
+                            snap_time_pos_ = val;
+                        }
                         cb = callbacks_.on_time_pos;
                     }
                     if (cb) cb(val);
@@ -909,10 +1074,13 @@ void Player::handle_mpv_event(void* event_ptr) {
             } else if (name == "duration") {
                 if (prop->format == MPV_FORMAT_DOUBLE && prop->data) {
                     double val = *static_cast<double*>(prop->data);
-                    duration_.store(val);
+                    duration_.store(val, std::memory_order_release);
                     std::function<void(double)> cb;
                     {
                         std::lock_guard lock(mutex_);
+                        if (snap_load_gen_ == started_request_) {
+                            snap_duration_ = val;
+                        }
                         cb = callbacks_.on_duration;
                     }
                     if (cb) cb(val);
@@ -921,6 +1089,8 @@ void Player::handle_mpv_event(void* event_ptr) {
                 if (prop->format == MPV_FORMAT_FLAG && prop->data) {
                     bool is_paused = *static_cast<int*>(prop->data) != 0;
                     paused_.store(is_paused, std::memory_order_release);
+                    pause_observed_ = is_paused;
+                    maybe_report_eof();
                     if (file_loaded_.load(std::memory_order_acquire)) {
                         update_playback_state(is_paused ? PlaybackState::Paused : PlaybackState::Playing);
                     }
@@ -929,6 +1099,9 @@ void Player::handle_mpv_event(void* event_ptr) {
                 if (prop->format == MPV_FORMAT_FLAG && prop->data) {
                     bool eof = *static_cast<int*>(prop->data) != 0;
                     eof_reached_.store(eof, std::memory_order_release);
+                    eof_observed_ = eof;
+                    if (!eof) eof_notified_ = false;  // re-arm: seek back, replay, new file
+                    maybe_report_eof();
                 }
             } else if (name == "volume") {
                 if (prop->format == MPV_FORMAT_DOUBLE && prop->data) {
@@ -967,13 +1140,23 @@ void Player::handle_mpv_event(void* event_ptr) {
                 if (prop->format == MPV_FORMAT_FLAG && prop->data) {
                     bool is_idle = *static_cast<int*>(prop->data) != 0;
                     idle_active_.store(is_idle, std::memory_order_release);
-                    if (is_idle) {
+                    if (is_idle && load_requests_.load(std::memory_order_acquire) == started_request_) {
                         file_loaded_.store(false, std::memory_order_release);
                         eof_reached_.store(false, std::memory_order_release);
-                        opening_.store(false);
+                        opening_.store(false, std::memory_order_release);
                         seeking_.store(false);
+                        resume_in_flight_.store(false, std::memory_order_release);
+                        resume_fallback_seek_ = false;
                         core_idle_.store(false);
                         paused_for_cache_.store(false);
+                        {
+                            std::lock_guard lock(mutex_);
+                            if (snap_load_gen_ == started_request_) {
+                                snap_file_loaded_ = false;
+                                snap_opening_ = false;
+                                snap_resume_in_flight_ = false;
+                            }
+                        }
                         // Force a notification: END_FILE usually reported Idle already, and
                         // listeners need this second one to tell "playlist over" (is_idle_active())
                         // from "between playlist entries".
@@ -1129,6 +1312,26 @@ void Player::handle_mpv_event(void* event_ptr) {
                 if (prop->format == MPV_FORMAT_INT64 && prop->data) {
                     playlist_pos_.store(*static_cast<int64_t*>(prop->data), std::memory_order_release);
                 }
+            } else if (name == "playlist-count") {
+                if (prop->format == MPV_FORMAT_INT64 && prop->data) {
+                    const int64_t count = *static_cast<int64_t*>(prop->data);
+                    const int64_t prev = playlist_count_.exchange(count, std::memory_order_acq_rel);
+                    // Crossing 1 <-> 2 changes whether Loop queue belongs to mpv (§3.5) and
+                    // whether yt-dlp multi-item playlist paths override current_path_ (§4.4).
+                    if ((prev > 1) != (count > 1)) {
+                        if (loop_mode_.load() == LoopMode::Playlist) {
+                            (void)apply_loop_properties(LoopMode::Playlist);
+                        }
+                        sync_effective_playlist_item(observed_path_);
+                    }
+                }
+            } else if (name == "path") {
+                if (prop->format == MPV_FORMAT_STRING && prop->data && *static_cast<char**>(prop->data)) {
+                    observed_path_ = *static_cast<char**>(prop->data);
+                } else {
+                    observed_path_.clear();
+                }
+                sync_effective_playlist_item(observed_path_);
             } else if (name == "video-out-params") {
                 // MPV_FORMAT_NONE (no video) maps to {0, 0}.
                 VideoDisplaySize size{};
@@ -1141,28 +1344,58 @@ void Player::handle_mpv_event(void* event_ptr) {
         }
 
         case MPV_EVENT_START_FILE: {
+            started_request_ = load_requests_.load(std::memory_order_acquire);
             {
                 std::lock_guard lock(mutex_);
                 ytdl_json_.clear();
                 ytdl_format_.clear();
+                if (snap_load_gen_ == started_request_) {
+                    snap_started_gen_ = started_request_;
+                    snap_file_loaded_ = false;
+                    snap_opening_ = true;
+                    snap_time_pos_ = 0.0;
+                    snap_duration_ = 0.0;
+                    effective_path_.clear();
+                    effective_history_key_.clear();
+                }
             }
-            started_request_ = load_requests_.load();
+            eof_notified_ = false;
+            eof_observed_ = false;
+            resume_fallback_seek_ = false;
             file_loaded_.store(false, std::memory_order_release);
             eof_reached_.store(false, std::memory_order_release);
             paused_for_cache_.store(false);
             seeking_.store(false);
-            opening_.store(true);
+            opening_.store(true, std::memory_order_release);
             recompute_buffering_state();
             break;
         }
 
         case MPV_EVENT_FILE_LOADED: {
+            if (load_requests_.load(std::memory_order_acquire) != started_request_) {
+                break;  // superseded by a newer load_file() (spec §4.2, B2)
+            }
             const double resume_target = pending_resume_sec_.exchange(-1.0, std::memory_order_acq_rel);
             if (resume_target > 0.0) {
+                resume_in_flight_.store(true, std::memory_order_release);
+                resume_fallback_seek_ = true;
+                {
+                    std::lock_guard lock(mutex_);
+                    if (snap_load_gen_ == started_request_) {
+                        snap_resume_in_flight_ = true;
+                    }
+                }
                 (void)seek(resume_target, true);
             }
+            sync_effective_playlist_item(observed_path_);
             file_loaded_.store(true, std::memory_order_release);
             eof_reached_.store(false, std::memory_order_release);
+            {
+                std::lock_guard lock(mutex_);
+                if (snap_load_gen_ == started_request_) {
+                    snap_file_loaded_ = true;
+                }
+            }
             const PlaybackState loaded_state =
                 paused_.load(std::memory_order_acquire) ? PlaybackState::Paused : PlaybackState::Playing;
             update_playback_state(loaded_state, /*force_notify=*/true);
@@ -1201,25 +1434,61 @@ void Player::handle_mpv_event(void* event_ptr) {
         }
 
         case MPV_EVENT_SEEK: {
+            resume_fallback_seek_ = false;
             seeking_.store(true);
             recompute_buffering_state();
             break;
         }
 
         case MPV_EVENT_PLAYBACK_RESTART: {
-            opening_.store(false);
+            if (load_requests_.load(std::memory_order_acquire) != started_request_) {
+                break;  // belongs to a superseded file; preserve new file's opening/resume flags (spec §4.2, B2)
+            }
+            opening_.store(false, std::memory_order_release);
             seeking_.store(false);
+            bool cleared_resume = false;
+            if (!resume_fallback_seek_) {
+                cleared_resume = resume_in_flight_.exchange(false, std::memory_order_acq_rel);
+            }
+            {
+                std::lock_guard lock(mutex_);
+                if (snap_load_gen_ == started_request_) {
+                    snap_opening_ = false;
+                    if (!resume_fallback_seek_) {
+                        snap_resume_in_flight_ = false;
+                    }
+                }
+            }
+            if (cleared_resume) {
+                clear_start_option_after_resume();  // spec §4.3, B8
+            }
             recompute_buffering_state();
             break;
         }
 
         case MPV_EVENT_END_FILE: {
             // Replaced by a newer load_file(): that file is opening now (load_file set opening_).
-            const bool superseded = load_requests_.load() != started_request_;
+            const bool superseded = load_requests_.load(std::memory_order_acquire) != started_request_;
             file_loaded_.store(false, std::memory_order_release);
             eof_reached_.store(false, std::memory_order_release);
-            time_pos_.store(0.0);
-            if (!superseded) opening_.store(false);
+            if (!superseded) {
+                time_pos_.store(0.0, std::memory_order_release);
+                opening_.store(false, std::memory_order_release);
+                resume_in_flight_.store(false, std::memory_order_release);
+                std::lock_guard lock(mutex_);
+                if (snap_load_gen_ == started_request_) {
+                    current_path_.clear();
+                    current_history_key_.clear();
+                    effective_path_.clear();
+                    effective_history_key_.clear();
+                    snap_file_loaded_ = false;
+                    snap_opening_ = false;
+                    snap_resume_in_flight_ = false;
+                    snap_time_pos_ = 0.0;
+                    snap_duration_ = 0.0;
+                }
+            }
+            resume_fallback_seek_ = false;
             seeking_.store(false);
             core_idle_.store(false);
             paused_for_cache_.store(false);

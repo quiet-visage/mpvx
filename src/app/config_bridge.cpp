@@ -29,14 +29,34 @@ PlayerOptions player_options(const Config& cfg, const State& state) {
     return o;
 }
 
+WatchHistoryConfig watch_history_config(const Config& cfg) noexcept {
+    WatchHistoryConfig out;
+    out.policy.start_ratio = static_cast<double>(cfg.playback.resume_start_pct) / 100.0;
+    out.policy.start_max_sec = static_cast<double>(cfg.playback.resume_start_cap_s);
+    out.policy.end_ratio = static_cast<double>(cfg.playback.watched_end_pct) / 100.0;
+    out.policy.end_max_sec = static_cast<double>(cfg.playback.watched_end_cap_s);
+    out.resume_enabled = cfg.playback.resume;
+    out.record_watch_history = cfg.library.record_watch_history;
+    out.capture_playback_frames = cfg.library.capture_playback_frames;
+    out.max_history_entries = static_cast<std::size_t>(std::max(100, cfg.library.max_history_entries));
+    out.history_flush_interval_ms = static_cast<int64_t>(std::max(1, cfg.library.history_flush_interval_s)) * 1000LL;
+    return out;
+}
+
 void apply_preferences(MainWindow& ui, const Config& cfg) {
-    // Appearance (docs/glass-visual-language-ui-spec.md §4.1). A mode change is a one-frame
-    // cut: Theme.switching zeroes the motion tokens so no surface fades on its own (§14 E15).
+    // Appearance & themes (docs/glass-visual-language-ui-spec.md §4.1). A mode or theme change
+    // is a one-frame cut: Theme.switching zeroes the motion tokens so no surface fades on its
+    // own (§14 E15).
     auto& theme = ui.global<Theme>();
     const int appearance = static_cast<int>(cfg.interface.appearance);
-    if (theme.get_appearance() != appearance) {
+    const int dark_theme = static_cast<int>(cfg.interface.dark_theme);
+    const int light_theme = static_cast<int>(cfg.interface.light_theme);
+    if (theme.get_appearance() != appearance || theme.get_dark_theme() != dark_theme ||
+        theme.get_light_theme() != light_theme) {
         theme.set_switching(true);
-        theme.set_appearance(appearance);  // app-window.slint clears `switching` a frame later
+        theme.set_appearance(appearance);   // app-window.slint clears `switching` a frame later
+        theme.set_dark_theme(dark_theme);
+        theme.set_light_theme(light_theme);
     }
     theme.set_reduce_transparency(cfg.interface.reduce_transparency);
     theme.set_ambient_enabled(cfg.interface.ambient_glow);
@@ -44,6 +64,7 @@ void apply_preferences(MainWindow& ui, const Config& cfg) {
     ui.set_seek_step(static_cast<float>(cfg.playback.seek_step_s));
     ui.set_volume_step(static_cast<float>(cfg.playback.volume_step));
     ui.set_volume_max(cfg.playback.volume_max == VolumeMax::Boost ? 150.0f : 100.0f);
+    ui.set_autoplay(cfg.playback.autoplay);
 }
 
 void apply_session_defaults(MainWindow& ui, const Config& cfg) {

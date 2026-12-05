@@ -21,7 +21,8 @@ export component VideoCard inherits Rectangle {
     property <bool> raised: root.hovered || root.focused;
     property <length> thumb-w: root.card-width - 2 * Theme.card-pad;
     property <length> thumb-h: root.thumb-w * 9 / 16;
-    property <bool> resumable: root.entry.progress >= 0.05 && root.entry.progress < 0.95 && !root.entry.watched;
+    property <bool> resumable: root.entry.resumable;
+    property <bool> show-progress: root.entry.resumable || root.entry.watched;
     property <string> subline: Theme.dot-join(Theme.dot-join(root.entry.episode-code, root.entry.res-label), root.entry.codec-label);
 
     width: root.card-width;
@@ -29,13 +30,14 @@ export component VideoCard inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.entry.episode-line == "" ? root.entry.title : root.entry.title + ", " + root.entry.episode-line;
-    accessible-description: Theme.dot-join(root.subline, root.entry.duration-text) + ". " + root.entry.subtitle
+    accessible-description: (root.entry.unavailable ? "Unavailable: " + root.entry.unavailable-reason + ". " : "")
+        + Theme.dot-join(root.subline, root.entry.duration-text) + ". " + root.entry.subtitle
         + ". File: " + root.entry.raw-name;
     accessible-action-default => { root.clicked(root.entry.path, root.resumable); }
 
     property <int> thumb-request: root.entry.thumb-request;
     init => {
-        if (!root.entry.has-thumbnail && root.entry.path != "") {
+        if (!root.entry.has-thumbnail && root.entry.path != "" && !root.entry.unavailable) {
             root.request-thumbnail(root.entry.id, root.entry.path);
         }
     }
@@ -47,7 +49,7 @@ export component VideoCard inherits Rectangle {
     // Cards are reused across rescans (rows update in place), so init doesn't run again:
     // a missing thumbnail is asked for again whenever its row changes to a new scan.
     changed thumb-request => {
-        if (!root.entry.has-thumbnail && root.entry.path != "") {
+        if (!root.entry.has-thumbnail && root.entry.path != "" && !root.entry.unavailable) {
             root.request-thumbnail(root.entry.id, root.entry.path);
         }
     }
@@ -70,6 +72,8 @@ export component VideoCard inherits Rectangle {
 
     surface := GlassSurface {
         y: root.raised ? -2px : 0px;
+        // A playlist entry whose file is gone: greyed, still listed (playlists spec §5.6).
+        opacity: root.entry.unavailable ? 0.45 : 1.0;
         width: parent.width;
         height: parent.height;
         level: GlassLevel.Card;
@@ -143,8 +147,8 @@ export component VideoCard inherits Rectangle {
                 }
             }
 
-            // Watched check: white glyph on a media chip.
-            if root.entry.watched || root.entry.progress >= 0.95 : GlassSurface {
+            // Watched check: white glyph on a media chip (strictly gated on entry.watched).
+            if root.entry.watched : GlassSurface {
                 x: parent.width - self.width - 6px;
                 y: 6px;
                 width: 22px;
@@ -164,10 +168,27 @@ export component VideoCard inherits Rectangle {
                 }
             }
 
+            if root.entry.unavailable : Rectangle {
+                x: 6px;
+                y: 6px;
+                width: gone-label.preferred-width + 12px;
+                height: 20px;
+                border-radius: 6px;
+                background: Theme.media-chip;
+                gone-label := Text {
+                    text: "Unavailable";
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: Theme.media-text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
             // Runtime chip, bottom-right, where the eye scans for it.
             if root.entry.duration-text != "" && root.entry.duration-text != "--:--" : Rectangle {
                 x: parent.width - self.width - 6px;
-                y: parent.height - self.height - (root.entry.progress > 0.0 ? 9px : 6px);
+                y: parent.height - self.height - (root.show-progress ? 9px : 6px);
                 width: dur-label.preferred-width + 12px;
                 height: 20px;
                 border-radius: 6px;
@@ -183,7 +204,7 @@ export component VideoCard inherits Rectangle {
             }
 
             // Watch progress (white, like the seek bar).
-            if root.entry.progress > 0.0 : Rectangle {
+            if root.show-progress : Rectangle {
                 x: 0px;
                 y: parent.height - self.height;
                 width: parent.width;

@@ -19,6 +19,7 @@ import { SecondaryButton, ConfirmButton } from "buttons.slint";
 import { PageHeader } from "page-header.slint";
 import { KeybindsPage } from "keybinds-page.slint";
 import { CloudPage } from "cloud-page.slint";
+import { ThemePicker } from "theme-picker.slint";
 
 // Settings layer root (docs/configuration-ui-spec.md §3, §5): rail + breadcrumbs + page
 // switch, and the FocusScope that owns Settings' fixed keys (§3.9). Instantiated only while
@@ -95,6 +96,8 @@ export component SettingsView inherits Rectangle {
     in property <bool> about-renderer-demoted: false;
     in property <int> flash-id: -1;
     in property <int> flash-serial: 0;
+    in property <int> dark-theme-field-id: -1;
+    in property <int> light-theme-field-id: -1;
     in property <length> window-width: 1280px;
     // Keybinds page (§3.5)
     in property <[KeybindRow]> keybind-rows: [];
@@ -458,6 +461,14 @@ export component SettingsView inherits Rectangle {
                                         : root.category == SettingsCategory.Cloud ? "Google Drive accounts, library folders and saving."
                                         : root.category == SettingsCategory.MiniPlayer ? "The floating player shown while you browse."
                                         : "";
+                                }
+                                if root.category == SettingsCategory.General : ThemePicker {
+                                    dark-field-id: root.dark-theme-field-id;
+                                    light-field-id: root.light-theme-field-id;
+                                    flash-id: root.flash-id;
+                                    flash-serial: root.flash-serial;
+                                    choice-changed(id, i) => { root.setting-choice-changed(id, i); }
+                                    reset(id) => { root.setting-reset(id); }
                                 }
                                 if root.category == SettingsCategory.Cloud : CloudPage { }
                                 RowList {

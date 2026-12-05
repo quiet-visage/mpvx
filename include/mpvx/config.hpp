@@ -86,6 +86,24 @@ enum class Appearance : uint8_t {
     Light  [[=cfg::name("light"),  =cfg::label("Light")]],
 };
 
+// Same order as ThemePresets.dark-palette() in ui/themes.slint.
+enum class DarkTheme : uint8_t {
+    Obsidian        [[=cfg::name("obsidian"),         =cfg::label("Obsidian")]],
+    CatppuccinMocha [[=cfg::name("catppuccin-mocha"), =cfg::label("Catppuccin Mocha")]],
+    Nord            [[=cfg::name("nord"),             =cfg::label("Nord")]],
+    Gruvbox         [[=cfg::name("gruvbox"),          =cfg::label("Gruvbox")]],
+    RosePine        [[=cfg::name("rose-pine"),        =cfg::label("Rosé Pine")]],
+};
+
+// Same order as ThemePresets.light-palette() in ui/themes.slint.
+enum class LightTheme : uint8_t {
+    Alabaster       [[=cfg::name("alabaster"),        =cfg::label("Alabaster")]],
+    CatppuccinLatte [[=cfg::name("catppuccin-latte"), =cfg::label("Catppuccin Latte")]],
+    NordSnow        [[=cfg::name("nord-snow"),        =cfg::label("Nord Snow")]],
+    SolarizedLight  [[=cfg::name("solarized-light"),  =cfg::label("Solarized Light")]],
+    RosePineDawn    [[=cfg::name("rose-pine-dawn"),   =cfg::label("Rosé Pine Dawn")]],
+};
+
 // Google Drive save options (docs/google-drive-spec.md §8.1).
 enum class SaveContainer : uint8_t {
     Mkv [[=cfg::name("mkv"), =cfg::label("MKV")]],
@@ -110,8 +128,14 @@ bool validate_ytdlp_path(std::string_view value, std::string& msg);
 // --- config.toml sections ------------------------------------------------------------------
 
 struct InterfaceConfig {
-    [[=cfg::label("Appearance"), =cfg::help("Dark obsidian or light alabaster. Match system follows your desktop.")]]
+    [[=cfg::label("Appearance"), =cfg::help("Dark or light polarity. Match system follows your desktop.")]]
     Appearance appearance = Appearance::System;
+
+    [[=cfg::label("Dark theme"), =cfg::help("Color palette used when dark appearance is active.")]]
+    DarkTheme dark_theme = DarkTheme::Obsidian;
+
+    [[=cfg::label("Light theme"), =cfg::help("Color palette used when light appearance is active.")]]
+    LightTheme light_theme = LightTheme::Alabaster;
 
     [[=cfg::label("Ambient glow"), =cfg::help("Tint the library background with colors from the video you're looking at.")]]
     bool ambient_glow = true;
@@ -148,11 +172,48 @@ struct PlaybackConfig {
     [[=cfg::label("Remember volume"), =cfg::help("Start at the volume you last used.")]]
     bool remember_volume = true;
 
-    [[=cfg::label("Resume where you left off"), =cfg::help("Continue partly watched videos from the last position.")]]
-    bool resume = true;
-
     [[=cfg::label("Loop mode"), =cfg::help("Default loop behaviour for new sessions.")]]
     LoopModeSetting loop_mode = LoopModeSetting::Off;
+
+    // docs/playlists-queue-spec.md §3.4, §7.7
+    [[=cfg::label("Autoplay"), =cfg::help("Play the next video in the queue when one ends.")]]
+    bool autoplay = false;
+
+    [[=cfg::label("Autoplay countdown"),
+      =cfg::help("Seconds to show the next video before it starts. 0 starts it right away."),
+      =cfg::range{0, 10, 1}, =cfg::unit("s")]]
+    int autoplay_delay = 0;
+
+    // docs/watch-history-resume-spec.md §3.4
+    [[=cfg::label("Resume where you left off"),
+      =cfg::help("Continue partly watched videos from the last position."),
+      =cfg::group("Resume")]]
+    bool resume = true;
+
+    [[=cfg::label("Resume rewind"),
+      =cfg::help("Seconds subtracted from the saved position when resuming."),
+      =cfg::range{0, 15, 1}, =cfg::unit("s"), =cfg::group("Resume")]]
+    int resume_rewind_s = 0;
+
+    [[=cfg::label("Start saving progress at"),
+      =cfg::help("Percentage watched before playback progress is saved."),
+      =cfg::range{0, 25, 1}, =cfg::unit("%"), =cfg::group("Resume")]]
+    int resume_start_pct = 5;
+
+    [[=cfg::label("Maximum start threshold"),
+      =cfg::help("Cap on the start threshold in seconds. 0 disables the cap."),
+      =cfg::range{0, 300, 5}, =cfg::unit("s"), =cfg::group("Resume")]]
+    int resume_start_cap_s = 60;
+
+    [[=cfg::label("Mark watched near end"),
+      =cfg::help("Remaining percentage at which a video is automatically marked watched."),
+      =cfg::range{1, 25, 1}, =cfg::unit("%"), =cfg::group("Resume")]]
+    int watched_end_pct = 5;
+
+    [[=cfg::label("Maximum end threshold"),
+      =cfg::help("Cap on remaining seconds for automatic completion. 0 disables the cap."),
+      =cfg::range{0, 600, 10}, =cfg::unit("s"), =cfg::group("Resume")]]
+    int watched_end_cap_s = 120;
 
     friend bool operator==(const PlaybackConfig&, const PlaybackConfig&) = default;
 };
@@ -203,8 +264,34 @@ struct LibraryConfig {
     [[=cfg::label("Clear thumbnail cache"), =cfg::help("Delete generated thumbnails. They are rebuilt as needed.")]]
     cfg::action clear_thumbnail_cache;
 
+    // docs/watch-history-resume-spec.md §3.4, §7.2
+    [[=cfg::label("Save watch history"),
+      =cfg::help("Record playback positions and completed videos. Turning off pauses tracking without deleting history."),
+      =cfg::group("Watch history")]]
+    bool record_watch_history = true;
+
+    [[=cfg::label("Update thumbnails during playback"),
+      =cfg::help("Capture a live frame for in-progress videos that do not have cover artwork."),
+      =cfg::group("Watch history")]]
+    bool capture_playback_frames = true;
+
+    [[=cfg::label("History limit"),
+      =cfg::help("Maximum entries kept in watch history. Oldest finished items are evicted first."),
+      =cfg::range{100, 50000, 100}, =cfg::group("Watch history")]]
+    int max_history_entries = 10000;
+
+    [[=cfg::label("Progress save interval"),
+      =cfg::help("How often playback progress is flushed to disk while watching."),
+      =cfg::range{5, 60, 5}, =cfg::unit("s"), =cfg::group("Watch history")]]
+    int history_flush_interval_s = 10;
+
+    [[=cfg::label("Prune missing history"),
+      =cfg::help("Remove watch history entries whose local video file no longer exists."),
+      =cfg::group("Watch history")]]
+    cfg::action prune_missing_watch_history;
+
     [[=cfg::label("Clear watch history"), =cfg::help("Forget positions and watched marks for every video."),
-      =cfg::danger{}]]
+      =cfg::danger{}, =cfg::group("Watch history")]]
     cfg::action clear_watch_history;
 
     friend bool operator==(const LibraryConfig&, const LibraryConfig&) = default;

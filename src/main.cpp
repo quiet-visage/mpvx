@@ -1,6 +1,10 @@
 #include "app-window.h"
 #include "app/config_bridge.hpp"
+#include "app/end_hud_controller.hpp"
 #include "app/key_controller.hpp"
+#include "app/playlist_controller.hpp"
+#include "app/queue_builder.hpp"
+#include "app/queue_controller.hpp"
 #include "app/renderer_policy.hpp"
 #include "app/settings_controller.hpp"
 #include "app/cloud_controller.hpp"
@@ -10,8 +14,11 @@
 #include "mpvx/library.hpp"
 #include "mpvx/media_meta.hpp"
 #include "mpvx/player.hpp"
+#include "mpvx/playlists.hpp"
+#include "mpvx/queue.hpp"
 #include "mpvx/reflect.hpp"
 #include "mpvx/renderer.hpp"
+#include "mpvx/thread_check.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -73,6 +80,7 @@ public:
         if (nav_changed) {
             focus_ = {};
             hero_pinned_key_ = 0;  // the hero is pinned per Home visit (§14 E7)
+            hero_pinned_from_cw_ = false;
         }
 
         ui_->set_active_nav_kind(mpvx::enum_cast<PickerNavKind>(snap->nav_kind));
@@ -120,7 +128,8 @@ public:
         // be left out of it and cell indices stay correct (§14 E6).
         const mpvx::ScannedVideoItem* hero = choose_hero(*snap);
         const uint64_t hero_key = hero ? hero->cache_key : 0;
-        if (hero_key != hero_key_) {
+        const bool hero_changed = (hero_key != hero_key_);
+        if (hero_changed) {
             hero_key_ = hero_key;
             hero_still_is_full_ = false;
             ui_->set_picker_has_hero_still(false);
@@ -132,10 +141,12 @@ public:
                     ui_->set_picker_has_hero_still(true);
                 }
             }
-            if (hero && library_) {
-                library_->request_hero_still(hero->cache_key, std::string(snap->arena.view(hero->id_hex)),
-                                             std::string(snap->arena.view(hero->path)));
-            }
+        }
+        // Also retry when a Drive account finishes connecting and triggers a rescan while the
+        // full hero still hasn't arrived yet.
+        if (hero && library_ && (hero_changed || !hero_still_is_full_)) {
+            library_->request_hero_still(hero->cache_key, std::string(snap->arena.view(hero->id_hex)),
+                                         std::string(snap->arena.view(hero->path)));
         }
         if (hero) {
             sync_rows(*hero_model_, {to_video_entry(*hero, snap->arena)});
@@ -196,6 +207,30 @@ public:
 
     void apply_thumbnail_updates(std::vector<mpvx::ThumbnailUpdate> updates) {
         for (auto& u : updates) {
+            if (u.invalidated) {
+                cached_images_.erase(u.cache_key);
+                ambient_by_key_.erase(u.cache_key);
+                bleed_by_key_.erase(u.cache_key);
+                if (u.cache_key == hero_key_) {
+                    hero_still_is_full_ = false;
+                    ui_->set_picker_has_hero_still(false);
+                }
+                ++scan_gen_;
+                if (auto it = key_to_cells_.find(u.cache_key); it != key_to_cells_.end()) {
+                    for (const auto& cell : it->second) {
+                        if (cell.row_index >= cell.model->row_count()) continue;
+                        auto entry_opt = cell.model->row_data(cell.row_index);
+                        if (!entry_opt.has_value()) continue;
+                        VideoEntry entry = *entry_opt;
+                        entry.has_thumbnail = false;
+                        entry.has_ambient = false;
+                        entry.has_bleed = false;
+                        entry.thumb_request = static_cast<int>(scan_gen_);
+                        cell.model->set_row_data(cell.row_index, entry);
+                    }
+                }
+                continue;
+            }
             slint::Image img;
             if (u.has_pixels && u.pixels.width() > 0 && u.pixels.height() > 0) {
                 img = slint::Image(u.pixels);
@@ -243,6 +278,26 @@ public:
         }
         refresh_focused_entry();
         refresh_now_playing();
+    }
+
+    // Leaving the player for the library starts a new Home visit (§14 E7): the next snapshot
+    // picks the hero afresh, so the video just watched leads instead of the one pinned before.
+    void start_home_visit() { unpin_hero(); }
+
+    void unpin_hero() {
+        hero_pinned_key_ = 0;
+        hero_pinned_from_cw_ = false;
+    }
+
+    void unpin_hero_if_path(std::string_view path) {
+        if (hero_pinned_key_ == 0 || path.empty()) return;
+        if (hero_model_->row_count() > 0) {
+            if (auto h = hero_model_->row_data(0);
+                h && (std::string_view(h->path) == path ||
+                      mpvx::history_key_for(std::string_view(h->path)) == mpvx::history_key_for(path))) {
+                unpin_hero();
+            }
+        }
     }
 
     // Forget the current hero so the next snapshot requests its still again (thumbnails
@@ -361,12 +416,69 @@ public:
         set_focus(0, 0, true);
     }
 
-    // Enter on the focused card: same as a click (the resume rule is unchanged).
+    // Enter on the focused card: same as a click (precomputed resumable from C++).
     void focus_activate() {
         auto entry = focused_entry();
         if (!entry) return;
-        const bool resume = entry->progress >= 0.05f && entry->progress < 0.95f && !entry->watched;
-        ui_->invoke_picker_video_clicked(entry->path, resume);
+        const bool resume = entry->resumable;
+        const std::string section = entry->entry_id.empty() ? focus_.section
+                                                            : std::string(mpvx::app::kEntrySectionPrefix) + std::string(entry->entry_id);
+        ui_->invoke_picker_video_clicked(entry->path, resume, slint::SharedString(section));
+    }
+
+    // What the library knows about a video on screen (playlist entries copy it, §5.1).
+    struct VideoInfo {
+        std::string title;
+        double duration_sec = 0;
+        uint64_t size = 0;
+        bool unavailable = false;
+        std::string unavailable_reason;
+    };
+    [[nodiscard]] std::optional<VideoInfo> video_info(std::string_view path) const {
+        if (!last_snapshot_ || path.empty()) return std::nullopt;
+        const auto& snap = *last_snapshot_;
+        auto find_in = [&](const std::vector<mpvx::ScannedVideoItem>& items) -> std::optional<VideoInfo> {
+            for (const auto& item : items) {
+                if (snap.arena.view(item.path) != path) continue;
+                return VideoInfo{
+                    mpvx::video_display_title(snap.arena.view(item.title), snap.arena.view(item.episode_code)),
+                    item.duration_sec, item.file_size, item.unavailable,
+                    std::string(snap.arena.view(item.unavailable_reason))};
+            }
+            return std::nullopt;
+        };
+        if (auto v = find_in(snap.direct_videos)) return v;
+        if (auto v = find_in(snap.continue_watching)) return v;
+        for (const auto& sh : snap.shelves) {
+            if (auto v = find_in(sh.items)) return v;
+        }
+        return std::nullopt;
+    }
+
+    // The playlist on screen (LibraryNavKind::Playlist), or "".
+    [[nodiscard]] std::string viewed_playlist() const {
+        if (!last_snapshot_ || last_snapshot_->nav_kind != mpvx::LibraryNavKind::Playlist) return {};
+        return std::string(last_snapshot_->arena.view(last_snapshot_->current_folder_path));
+    }
+
+    // The first entry Play in a playlist view starts at: (path, "entry:<id>"), skipping
+    // unavailable entries (§5.6).
+    [[nodiscard]] std::optional<std::pair<std::string, std::string>> first_playable_entry() const {
+        if (viewed_playlist().empty()) return std::nullopt;
+        const auto& snap = *last_snapshot_;
+        for (const auto& item : snap.direct_videos) {
+            if (item.unavailable) continue;
+            return std::pair{std::string(snap.arena.view(item.path)),
+                             std::string(mpvx::app::kEntrySectionPrefix) + std::string(snap.arena.view(item.entry_id))};
+        }
+        return std::nullopt;
+    }
+
+    // The queue a card click starts (docs/playlists-queue-spec.md §3.1). `section` is the card's
+    // keyboard-focus section id ("hero", "cw", "grid", or a shelf folder path).
+    [[nodiscard]] mpvx::app::QueueRequest queue_for_click(std::string_view section, std::string_view path) const {
+        if (!last_snapshot_) return mpvx::app::lone_queue(std::string(path), title_for_path(path).value_or(""));
+        return mpvx::app::build_picker_queue(*last_snapshot_, section, path);
     }
 
 private:
@@ -423,12 +535,16 @@ private:
         ve.duration_sec = static_cast<float>(item.duration_sec);
         ve.position_sec = static_cast<float>(item.position_sec);
         ve.progress = item.progress;
+        ve.resumable = item.resumable;
         ve.watched = item.watched;
         ve.episode_line = slint::SharedString(arena.view(item.episode_line));
         ve.episode_code = slint::SharedString(arena.view(item.episode_code));
         ve.raw_name = slint::SharedString(arena.view(item.raw_name));
         ve.res_label = slint::SharedString(arena.view(item.res_label));
         ve.codec_label = slint::SharedString(arena.view(item.codec_label));
+        ve.entry_id = slint::SharedString(arena.view(item.entry_id));
+        ve.unavailable = item.unavailable;
+        ve.unavailable_reason = slint::SharedString(arena.view(item.unavailable_reason));
         uint32_t ambient = item.ambient_rgba;
         if (auto a = ambient_by_key_.find(item.cache_key); a != ambient_by_key_.end()) ambient = a->second;
         set_ambient(ve, ambient);
@@ -479,11 +595,12 @@ private:
         sync_rows(*direct_rows_model_, std::move(rows));
     }
 
-    // Up Next (§9.1): pinned per Home visit; otherwise the most recently watched in-progress
-    // video, else the newest direct video. Only on Home without a search.
+    // Up Next (§9.1, watch-history spec §6.3): pinned per Home visit; otherwise the most recently
+    // watched in-progress video, else the newest direct video. Only on Home without a search.
     const mpvx::ScannedVideoItem* choose_hero(const mpvx::LibraryViewSnapshot& snap) {
         if (snap.nav_kind != mpvx::LibraryNavKind::Home || !ui_->get_picker_search_query().empty()) {
             hero_pinned_key_ = 0;
+            hero_pinned_from_cw_ = false;
             return nullptr;
         }
         auto find = [&](uint64_t key) -> const mpvx::ScannedVideoItem* {
@@ -494,15 +611,21 @@ private:
         };
         if (hero_pinned_key_ != 0) {
             const auto* pinned = find(hero_pinned_key_);
-            if (pinned && !pinned->watched && pinned->progress < 0.95f) return pinned;
+            if (pinned && !pinned->watched && (!hero_pinned_from_cw_ || pinned->resumable)) {
+                return pinned;
+            }
+            hero_pinned_key_ = 0;
+            hero_pinned_from_cw_ = false;
         }
         const mpvx::ScannedVideoItem* pick = nullptr;
         if (!snap.continue_watching.empty()) {
             pick = &snap.continue_watching.front();
+            hero_pinned_from_cw_ = true;
         } else {
             for (const auto& i : snap.direct_videos) {
                 if (!pick || i.mtime_ns > pick->mtime_ns) pick = &i;
             }
+            hero_pinned_from_cw_ = false;
         }
         hero_pinned_key_ = pick ? pick->cache_key : 0;
         return pick;
@@ -518,7 +641,8 @@ private:
             ids.reserve(cells.size());
             for (const auto& c : cells) {
                 auto e = c.model->row_data(c.row_index);
-                ids.emplace_back(e ? std::string(e->id) : std::string());
+                // A playlist can hold a video twice: its entry id keeps focus distinct (§5.6, R11).
+                ids.emplace_back(!e ? std::string() : !e->entry_id.empty() ? std::string(e->entry_id) : std::string(e->id));
             }
             return ids;
         };
@@ -701,6 +825,7 @@ private:
 
     uint64_t hero_key_{0};
     uint64_t hero_pinned_key_{0};
+    bool hero_pinned_from_cw_{false};
     bool hero_still_is_full_{false};
 
     std::vector<Section> sections_;
@@ -758,7 +883,7 @@ public:
     void enter_picker() {
         auto ui = lock();
         if (!ui) return;
-        flush_progress();
+        if (flush_progress_) flush_progress_(true);
         library_->request_refresh();
         (*ui)->set_active_popover(ActivePopover::None);
 
@@ -823,12 +948,15 @@ public:
         auto ui = lock();
         if (!ui || (*ui)->get_mini_state() != MiniState::Tile) return;
         ++shadow_gen_;
-        flush_progress();
+        if (flush_progress_) flush_progress_(true);
+        library_->request_refresh();
         (void)player_->pause();
         renderer_->set_frame_cap(false);
         (*ui)->set_mini_shadow(0.0f);
         (*ui)->set_mini_state(MiniState::Pill);
     }
+
+    void set_flush_callback(std::function<void(bool)> fn) { flush_progress_ = std::move(fn); }
 
     // Pill -> tile. `resume` for ▶ / Space; the pill body restores still paused.
     void restore(bool resume) {
@@ -890,12 +1018,6 @@ private:
     static constexpr int64_t kSettleSlackMs = 40;
 
     std::optional<slint::ComponentHandle<MainWindow>> lock() const { return ui_.lock(); }
-
-    void flush_progress() {
-        if (!active_media_path_->empty() && player_->is_file_loaded()) {
-            library_->record_playback_progress(*active_media_path_, player_->time_pos(), player_->duration(), true);
-        }
-    }
 
     // Largest video-aspect rectangle inside the window (full) or the tile (mini), in
     // physical pixels (§7.2).
@@ -999,6 +1121,7 @@ private:
     std::shared_ptr<mpvx::VideoRenderer> renderer_;
     std::shared_ptr<mpvx::LibraryService> library_;
     std::shared_ptr<std::string> active_media_path_;
+    std::function<void(bool)> flush_progress_;
 
     RenderTargetMode mode_{RenderTargetMode::Full};
     uint64_t target_gen_{0}; // guards render-target settle and idle-close timers
@@ -1044,6 +1167,7 @@ int main(int argc, char* argv[]) {
 
     auto main_window = MainWindow::create();
     auto ui_weak = slint::ComponentWeakHandle(main_window);
+    mpvx::mark_gui_thread();  // thread-affinity guardrail (MPVX_ASSERT_GUI_THREAD)
 
     auto player = std::make_shared<mpvx::Player>();
     auto renderer = std::make_shared<mpvx::VideoRenderer>();
@@ -1098,10 +1222,71 @@ int main(int argc, char* argv[]) {
             }
         });
     };
-    // Before the first scan: a disabled thumbnails setting must hold from the first frame.
+    // Before the first scan: thumbnails and watch-history policy must hold from the first frame.
     if (!cfg.library.thumbnails) library->set_thumbnails_enabled(false);
+    library->set_watch_history_config(mpvx::app::watch_history_config(cfg));
+    // Saved playlists (docs/playlists-queue-spec.md §5.2): user data under $XDG_DATA_HOME. The
+    // library reads them for playlist views (§7.6), so the store exists before its first scan.
+    auto playlist_store = std::make_shared<mpvx::PlaylistStore>(mpvx::PlaylistStore::Options{
+        .dir = mpvx::resolve_xdg_data_dir() / "playlists",
+        .post = [](std::function<void()> fn) { slint::invoke_from_event_loop(std::move(fn)); },
+        .coalesce = std::chrono::milliseconds(500),
+        .now_ms = {},
+    });
+    library->set_playlist_reader(playlist_store);
     library->initialize(std::move(lib_callbacks), cfg.library.roots);
     (void)player->set_loop_mode(mpvx::enum_cast<mpvx::LoopMode>(cfg.playback.loop_mode));
+
+    // Watch queue, End-of-video HUD and Autoplay (docs/playlists-queue-spec.md §3, §4). mpvx owns
+    // the queue; mpv only ever holds the current file. GUI-thread only.
+    auto queue = std::make_shared<mpvx::PlaybackQueue>();
+    // Filled once start_playback exists: move through the queue (+1 Next, -1 Previous).
+    auto queue_step = std::make_shared<std::function<void(int)>>();
+    auto queue_wraps = [player]() { return player->loop_mode() == mpvx::LoopMode::Playlist; };
+    auto end_hud = std::make_shared<mpvx::app::EndHudController>(
+        ui_weak,
+        mpvx::app::EndHudController::Hooks{
+            .autoplay = [config_store]() { return config_store->config().playback.autoplay; },
+            .autoplay_delay_s = [config_store]() { return config_store->config().playback.autoplay_delay; },
+            .has_next = [queue, queue_wraps]() { return queue->peek_next(queue_wraps()) != nullptr; },
+            .next_title =
+                [queue, queue_wraps]() {
+                    const auto* n = queue->peek_next(queue_wraps());
+                    return n ? n->title : std::string();
+                },
+            .in_pill =
+                [ui_weak]() {
+                    auto ui = ui_weak.lock();
+                    return ui && (*ui)->get_mini_state() == MiniState::Pill;
+                },
+            .play_next =
+                [queue_step]() {
+                    if (*queue_step) (*queue_step)(+1);
+                },
+        });
+    // Up Next (§3.9): filled once the play path exists.
+    auto queue_ui = std::make_shared<std::shared_ptr<mpvx::app::QueueController>>();
+    // Next / Previous availability and titles for the controls bar (§3.2), the HUD and Up Next.
+    // A URL mpv expanded itself keeps mpv's own playlist navigation (§3.6).
+    auto sync_queue_ui = std::make_shared<std::function<void()>>(
+        [ui_weak, queue, player, queue_wraps, end_hud, queue_ui]() {
+            auto ui = ui_weak.lock();
+            if (!ui) return;
+            const bool mpv_list = player->playlist_count() > 1;
+            const auto* next = queue->peek_next(queue_wraps());
+            const auto* prev = queue->peek_prev();
+            (*ui)->set_has_next(mpv_list || next != nullptr);
+            (*ui)->set_has_prev(prev != nullptr);
+            (*ui)->set_next_title(slint::SharedString(next ? next->title : std::string()));
+            (*ui)->set_prev_title(slint::SharedString(prev ? prev->title : std::string()));
+            end_hud->on_queue_changed();
+            if (auto q = *queue_ui) q->refresh();
+        });
+    // Filled once the play path exists (PlaylistController needs start_playback).
+    auto playlists_ui = std::make_shared<std::shared_ptr<mpvx::app::PlaylistController>>();
+    auto set_autoplay = [config_store](bool on) {
+        if (auto fid = mpvx::find_config_field("playback", "autoplay")) (void)config_store->set(*fid, mpvx::FieldValue{on});
+    };
 
     auto config_persistence = std::make_shared<mpvx::app::ConfigPersistence>(config_store, library);
     config_store->on_dirty = [config_persistence]() { config_persistence->schedule(); };
@@ -1208,7 +1393,23 @@ int main(int argc, char* argv[]) {
                 if (on) picker_ui->invalidate_hero();
                 library->set_thumbnails_enabled(on);
             },
-        .clear_watch_history = [library]() { library->clear_watch_history(); },
+        .set_watch_history_config =
+            [library](const mpvx::WatchHistoryConfig& whc) {
+                library->set_watch_history_config(whc);
+            },
+        .prune_missing_watch_history =
+            [library](std::function<void(std::size_t)> done) {
+                library->prune_missing_watch_history([done = std::move(done)](std::size_t removed) {
+                    slint::invoke_from_event_loop([done, removed]() {
+                        if (done) done(removed);
+                    });
+                });
+            },
+        .clear_watch_history =
+            [library, picker_ui]() {
+                picker_ui->unpin_hero();
+                library->clear_watch_history();
+            },
         .clear_thumbnail_cache = [library]() { library->clear_thumbnail_cache(); },
         .query_thumbnail_cache_size =
             [library](std::function<void(uint64_t)> done) {
@@ -1233,6 +1434,7 @@ int main(int argc, char* argv[]) {
                 if (!paused) renderer->request_redraw();
             },
         .retry_gpu_renderer = [renderer_boot]() { renderer_boot->reset_to_gpu(); },
+        .autoplay_changed = [end_hud](bool on) { end_hud->on_autoplay_changed(on); },
     };
     auto settings = mpvx::app::SettingsController::install(main_window, config_store, config_persistence,
                                                            std::move(settings_runtime));
@@ -1252,12 +1454,44 @@ int main(int argc, char* argv[]) {
                  auto s = settings_weak.lock();
                  if (s) s->close();
                  return s != nullptr;
+             },
+         .toggle_autoplay =
+             [config_store, set_autoplay, settings_weak]() {
+                 const bool on = !config_store->config().playback.autoplay;
+                 set_autoplay(on);
+                 if (auto s = settings_weak.lock()) s->show_notice(on ? "Autoplay on" : "Autoplay off");
+             },
+         .dismiss_end_hud =
+             [end_hud, ui_weak]() {
+                 auto ui = ui_weak.lock();
+                 if (!ui || !(*ui)->get_end_hud_visible()) return false;
+                 end_hud->dismiss();
+                 return true;
+             },
+         .add_to_playlist =
+             [playlists_ui](bool quick) {
+                 if (auto c = *playlists_ui) quick ? c->quick_add() : c->open_popover("");
+             },
+         .toggle_queue =
+             [queue_ui, ui_weak](bool mini) {
+                 if (auto ui = ui_weak.lock()) (*ui)->set_queue_anchor_kind(mini ? 1 : 0);
+                 if (auto q = *queue_ui) q->toggle();
              }});
+    // The playlist empty state names the user's Add-to-playlist key (§5.6).
+    auto refresh_playlist_hint = [ui_weak, config_store]() {
+        auto ui = ui_weak.lock();
+        if (!ui) return;
+        const auto& b = config_store->config().keybinds[mpvx::Action::AddToPlaylist];
+        (*ui)->set_add_to_playlist_hint(slint::SharedString(b.empty() ? std::string("the Add to playlist key")
+                                                                      : mpvx::format_chord(b.front())));
+    };
+    refresh_playlist_hint();
     // Every surface that shows a shortcut follows the keymap: the dispatcher, the Keybinds
     // rows, the App Menu list and the tooltip hints (§6.8).
-    config_store->on_keymap_changed = [keys, settings_weak, config_store]() {
+    config_store->on_keymap_changed = [keys, settings_weak, config_store, refresh_playlist_hint]() {
         keys->set_keymap(config_store->config().keybinds);
         if (auto s = settings_weak.lock()) s->on_keymap_changed();
+        refresh_playlist_hint();
     };
     main_window->on_refresh_library_clicked([library]() { library->request_refresh(); });
 
@@ -1265,6 +1499,14 @@ int main(int argc, char* argv[]) {
     mpvx::app::apply_session_defaults(*main_window, cfg);
     mpvx::app::apply_state(*main_window, cfg, initial_state);
     settings->show_startup_problems();
+    if (library->history_load_failed()) {
+        settings->show_notice("Watch history could not be read; preserving existing file without overwriting.");
+    }
+    if (const auto broken = playlist_store->broken_files(); !broken.empty()) {
+        // Quarantined as .broken, never deleted (§5.2).
+        settings->show_notice(broken.size() == 1 ? std::format("Couldn't read playlist {}; it was kept as .broken.", broken.front())
+                                                 : std::format("Couldn't read {} playlist files; they were kept as .broken.", broken.size()));
+    }
 
     // Render tier (§3.2): chrome stays solid until the first frame confirms the renderer.
     renderer_boot->persist = [library, state_path, initial_state](const mpvx::RendererState& r) {
@@ -1358,22 +1600,68 @@ int main(int argc, char* argv[]) {
         });
     };
 
-    // Set up player event observers -> Thread-safe UI updates
+    // Playback progress coordinator (watch-history spec §4.1, §5.6, §5.7, §6.4):
+    // - Uses atomic Player::progress_snapshot() (zero cross-file TOCTOU, zero hot-path syscalls)
+    // - Tracks clear_epoch_at_last_advance so clearing history while paused never re-inserts on shutdown
+    // - Coalesces 60 Hz on_time_pos ticks to >= 1.0 s / load_gen / threshold crossings
+    struct ProgressTracker {
+        std::mutex mu;
+        uint64_t clear_epoch_at_last_advance{0};
+        uint64_t last_observed_gen{0};
+        double last_observed_pos{0.0};
+        uint64_t last_recorded_gen{0};
+        double last_recorded_pos{-1.0};
+    };
+    auto progress_tracker = std::make_shared<ProgressTracker>();
+    progress_tracker->clear_epoch_at_last_advance = library->history_clear_epoch();
+
+    auto flush_progress_and_frame = [player, renderer, library, progress_tracker](bool capture_frame) {
+        const auto snap = player->progress_snapshot();
+        if (!snap.can_record || snap.duration_sec <= 0.0 ||
+            !std::isfinite(snap.duration_sec) || !std::isfinite(snap.position_sec)) {
+            return;
+        }
+        {
+            std::lock_guard lock(progress_tracker->mu);
+            if (progress_tracker->clear_epoch_at_last_advance != library->history_clear_epoch()) {
+                return;
+            }
+            progress_tracker->last_recorded_gen = snap.load_gen;
+            progress_tracker->last_recorded_pos = snap.position_sec;
+        }
+        library->record_playback_progress(
+            snap.canonical_key, snap.position_sec, snap.duration_sec,
+            /*force_flush=*/true, /*key_is_canonical=*/true);
+        if (capture_frame) {
+            const auto whc = library->watch_history_config();
+            if (whc.capture_playback_frames && whc.record_watch_history &&
+                mpvx::is_watch_position_past_start(snap.position_sec, snap.duration_sec, whc.policy) &&
+                !mpvx::is_watch_position_completed(snap.position_sec, snap.duration_sec, whc.policy)) {
+                if (auto frame = renderer->latest_frame()) {
+                    library->save_playback_frame(snap.path, std::move(*frame));
+                }
+            }
+        }
+    };
+    mini->set_flush_callback(flush_progress_and_frame);
+
     mpvx::PlayerCallbacks callbacks;
-    callbacks.on_state_changed = [ui_weak, library, player, renderer, mini, active_media_path](mpvx::PlaybackState state) {
-        if (state == mpvx::PlaybackState::Paused && !active_media_path->empty() && player->is_file_loaded()) {
-            library->record_playback_progress(*active_media_path, player->time_pos(), player->duration(), true);
+    callbacks.on_state_changed = [ui_weak, player, renderer, mini, end_hud, flush_progress_and_frame](mpvx::PlaybackState state) {
+        if (state == mpvx::PlaybackState::Paused) {
+            flush_progress_and_frame(true);
         }
         if (state == mpvx::PlaybackState::Idle) {
             // Playback ended without an explicit stop (e.g. error): keep libmpv's clear frame
             // and any resize redraws away from the UI until the next video is configured.
             renderer->suspend_output();
         }
-        slint::invoke_from_event_loop([ui_weak, player, mini]() {
+        slint::invoke_from_event_loop([ui_weak, player, mini, end_hud]() {
             if (auto ui_opt = ui_weak.lock()) {
                 auto ui = *ui_opt;
                 const auto latest = player->state();
                 ui->set_is_playing(latest == mpvx::PlaybackState::Playing);
+                // Playing again (replay, Space in the tile) leaves the end (§4.3).
+                if (latest == mpvx::PlaybackState::Playing && end_hud->ended()) end_hud->reset();
                 if (latest == mpvx::PlaybackState::Idle) {
                     ui->set_has_video(false);
                     ui->set_is_buffering(false);
@@ -1391,11 +1679,49 @@ int main(int argc, char* argv[]) {
         });
     };
 
-    callbacks.on_time_pos = [ui_weak, player, library, active_media_path](double pos) {
-        double dur = player->duration();
-        if (!active_media_path->empty() && dur > 0.0 && player->is_file_loaded()) {
-            library->record_playback_progress(*active_media_path, pos, dur, false);
+    callbacks.on_time_pos = [ui_weak, player, library, progress_tracker](double pos) {
+        const auto snap = player->progress_snapshot();
+        if (snap.can_record && snap.duration_sec > 0.0 &&
+            std::isfinite(snap.duration_sec) && std::isfinite(snap.position_sec)) {
+            const auto whc = library->watch_history_config();
+            bool should_record = false;
+            {
+                std::lock_guard lock(progress_tracker->mu);
+                const bool playing = !player->is_paused();
+                if (snap.load_gen != progress_tracker->last_observed_gen) {
+                    progress_tracker->last_observed_gen = snap.load_gen;
+                    progress_tracker->last_observed_pos = snap.position_sec;
+                    if (playing) {
+                        progress_tracker->clear_epoch_at_last_advance = library->history_clear_epoch();
+                    }
+                } else if (playing && std::abs(snap.position_sec - progress_tracker->last_observed_pos) >= 0.25) {
+                    progress_tracker->last_observed_pos = snap.position_sec;
+                    progress_tracker->clear_epoch_at_last_advance = library->history_clear_epoch();
+                }
+
+                if (progress_tracker->clear_epoch_at_last_advance == library->history_clear_epoch()) {
+                    const bool gen_changed = (snap.load_gen != progress_tracker->last_recorded_gen);
+                    const bool delta_met = (std::abs(snap.position_sec - progress_tracker->last_recorded_pos) >= 1.0);
+                    const bool crossed_start = !gen_changed &&
+                        (mpvx::is_watch_position_past_start(progress_tracker->last_recorded_pos, snap.duration_sec, whc.policy) !=
+                         mpvx::is_watch_position_past_start(snap.position_sec, snap.duration_sec, whc.policy));
+                    const bool crossed_end = !gen_changed &&
+                        (mpvx::is_watch_position_completed(progress_tracker->last_recorded_pos, snap.duration_sec, whc.policy) !=
+                         mpvx::is_watch_position_completed(snap.position_sec, snap.duration_sec, whc.policy));
+                    if (gen_changed || delta_met || crossed_start || crossed_end) {
+                        progress_tracker->last_recorded_gen = snap.load_gen;
+                        progress_tracker->last_recorded_pos = snap.position_sec;
+                        should_record = true;
+                    }
+                }
+            }
+            if (should_record) {
+                library->record_playback_progress(
+                    snap.canonical_key, snap.position_sec, snap.duration_sec,
+                    /*force_flush=*/false, /*key_is_canonical=*/true);
+            }
         }
+        const double dur = player->duration();
         float progress = dur > 0.0 ? static_cast<float>(std::clamp(pos / dur, 0.0, 1.0)) : 0.0f;
         std::string time_str = mpvx::format_time_readout(pos, dur);
 
@@ -1563,11 +1889,28 @@ int main(int argc, char* argv[]) {
         refresh_ab_markers();
     };
 
-    callbacks.on_loop_mode_changed = [ui_weak](mpvx::LoopMode mode) {
-        slint::invoke_from_event_loop([ui_weak, mode]() {
+    callbacks.on_loop_mode_changed = [ui_weak, sync_queue_ui](mpvx::LoopMode mode) {
+        slint::invoke_from_event_loop([ui_weak, mode, sync_queue_ui]() {
             if (auto ui_opt = ui_weak.lock()) {
                 (*ui_opt)->set_loop_mode(mpvx::enum_cast<LoopMode>(mode));
             }
+            (*sync_queue_ui)();  // Loop queue changes whether Next wraps (§3.5)
+        });
+    };
+
+    // End of the current file (§3.3, watch-history spec §3.3, §4.3, §6.5). Authoritative EOF
+    // completion runs before EndHudController::on_eof() so autoplay delay==0 never races it.
+    callbacks.on_eof_reached = [ui_weak, player, library, end_hud]() {
+        const auto snap = player->progress_snapshot();
+        if (snap.can_record) {
+            library->record_playback_completed(snap.path, snap.duration_sec, snap.canonical_key);
+        }
+        slint::invoke_from_event_loop([ui_weak, player, library, end_hud]() {
+            if (auto ui_opt = ui_weak.lock(); ui_opt && (*ui_opt)->get_view_mode() == AppViewMode::Picker) {
+                library->request_refresh();
+            }
+            if (!player->is_file_loaded() || player->is_opening()) return;
+            end_hud->on_eof();
         });
     };
 
@@ -1599,15 +1942,9 @@ int main(int argc, char* argv[]) {
         (void)player->toggle_pause();
     });
 
-    main_window->on_prev_clicked([player]() {
-        (void)player->playlist_prev();
-    });
-
-    main_window->on_next_clicked([player]() {
-        (void)player->playlist_next();
-    });
-
-    main_window->on_stop_clicked([player, renderer, ui_weak]() {
+    main_window->on_stop_clicked([player, renderer, library, ui_weak, flush_progress_and_frame]() {
+        // Flush progress and capture the last rendered frame before suspend_output()/stop() clear them.
+        flush_progress_and_frame(true);
         // Suspend before stopping: libmpv renders a black clear frame right after `stop`,
         // which would otherwise set has-video back to true.
         renderer->suspend_output();
@@ -1620,10 +1957,14 @@ int main(int argc, char* argv[]) {
             ui->set_progress(0.0f);
             ui->set_time_text(slint::SharedString("0:00 | 0:00"));
             ui->set_media_title(slint::SharedString(""));
+            if (ui->get_view_mode() == AppViewMode::Picker) {
+                library->request_refresh();
+            }
         }
     });
 
-    main_window->on_seek_requested([player, ui_weak](float fraction) {
+    main_window->on_seek_requested([player, ui_weak, end_hud](float fraction) {
+        end_hud->reset();  // seeking leaves the end (§4.3)
         double dur = player->duration();
         if (dur > 0.0) {
             float clamped = std::clamp(fraction, 0.0f, 1.0f);
@@ -1638,7 +1979,8 @@ int main(int argc, char* argv[]) {
         }
     });
 
-    main_window->on_relative_seek_requested([player](float delta_secs) {
+    main_window->on_relative_seek_requested([player, end_hud](float delta_secs) {
+        end_hud->reset();
         (void)player->seek_relative(static_cast<double>(delta_secs));
     });
 
@@ -1724,27 +2066,86 @@ int main(int argc, char* argv[]) {
     // (Drive, URLs), so the HUD is reset first: nothing of the previous file (title, time,
     // progress) is shown or saved while the new one opens. `resume` continues an in-progress
     // history entry when the Resume setting allows it.
-    auto start_playback = [player, library, ui_weak, mini, active_media_path, config_store,
-                           picker_ui](const std::string& target, bool resume) {
+    //
+    // Watch queue (docs/playlists-queue-spec.md §3.1, §7.4): `queue` replaces the queue (a
+    // provisional queue of one is completed by the library, §3.1.1); without it the queue is
+    // kept (Next/Previous/Autoplay). `keep_surface` keeps the mini tile a tile (§3.7, R2).
+    struct StartOptions {
+        bool resume = true;
+        std::optional<mpvx::app::QueueRequest> queue;
+        bool keep_surface = false;
+    };
+    auto start_playback = [player, library, ui_weak, mini, active_media_path, config_store, picker_ui, queue,
+                           sync_queue_ui, end_hud, flush_progress_and_frame](const std::string& target, StartOptions opts) {
+        MPVX_ASSERT_GUI_THREAD();
         if (target.empty()) return;
-        mini->leave_for_load(); // from the tile, the morph starts at the tile (§3.3)
-        if (!active_media_path->empty() && player->is_file_loaded()) {
-            library->record_playback_progress(*active_media_path, player->time_pos(), player->duration(), true);
+
+        // Clicking the video already playing in the Mini Player expands it instead of reloading
+        // and re-buffering (watch-history spec §4.5, G6).
+        const auto cur_snap = player->progress_snapshot();
+        const std::string target_key = mpvx::history_key_for(target);
+        if (!opts.keep_surface && (player->is_file_loaded() || player->is_opening()) &&
+            !target_key.empty() && target_key == cur_snap.canonical_key) {
+            if (opts.resume) {
+                mini->expand();
+                (void)player->play();
+            } else {
+                mini->expand();
+                end_hud->reset();
+                (void)player->seek(0.0, true);
+                (void)player->play();
+            }
+            return;
+        }
+
+        end_hud->reset();
+        if (opts.queue) {
+            auto& req = *opts.queue;
+            const bool provisional = req.resolve.has_value();
+            const uint64_t gen = queue->replace(req.source, std::move(req.items), req.start, provisional);
+            if (provisional) {
+                library->resolve_queue(std::move(*req.resolve), [queue, sync_queue_ui, gen](mpvx::QueueResolution r) {
+                    slint::invoke_from_event_loop([queue, sync_queue_ui, gen, r = std::move(r)]() mutable {
+                        std::optional<mpvx::QueueSource> src;
+                        if (queue->source().name.empty()) src = mpvx::QueueSource{queue->source().kind, r.folder, r.folder_name};
+                        if (queue->resolve(gen, std::move(r.items), std::move(src))) (*sync_queue_ui)();
+                    });
+                });
+            }
+        }
+        if (!opts.keep_surface) mini->leave_for_load(); // from the tile, the morph starts at the tile (§3.3)
+        flush_progress_and_frame(true);
+        if (opts.keep_surface) {
+            if (!target_key.empty() && target_key != cur_snap.canonical_key) {
+                picker_ui->unpin_hero();
+            }
+            if (auto ui_opt = ui_weak.lock(); ui_opt && (*ui_opt)->get_view_mode() == AppViewMode::Picker) {
+                library->request_refresh();
+            }
         }
         *active_media_path = target;
 
         player->clear_pending_resume();
-        if (resume && config_store->config().playback.resume) {
-            if (auto entry = library->get_watch_entry(target); entry.has_value() && entry->is_in_progress()) {
-                player->set_pending_resume(entry->position_sec);
+        const auto& pcfg = config_store->config().playback;
+        if (opts.resume && pcfg.resume) {
+            const auto whc = library->watch_history_config();
+            if (auto entry = library->get_watch_entry(target); entry.has_value() && entry->is_in_progress(whc.policy)) {
+                const double resume_sec = entry->effective_resume_position(
+                    static_cast<double>(pcfg.resume_rewind_s), whc.policy);
+                if (resume_sec > 0.0) {
+                    player->set_pending_resume(resume_sec);
+                }
             }
         }
 
         // Shown until mpv reports media-title: the library's title when the video is on screen,
-        // else the file name. A Drive URI only holds an id, so it waits for the real name.
+        // the queue's title for a queue move, else the file name. A Drive URI only holds an id,
+        // so it waits for the real name.
         std::string title;
         if (auto t = picker_ui->title_for_path(target)) {
             title = std::move(*t);
+        } else if (const auto* cur = queue->current(); cur && cur->path == target && !cur->title.empty()) {
+            title = cur->title;
         } else if (target.starts_with("gdrive://")) {
             title.clear();
         } else if (target.find("://") != std::string::npos) {
@@ -1759,16 +2160,150 @@ int main(int argc, char* argv[]) {
             ui->set_media_title(slint::SharedString(title));
             ui->set_progress(0.0f);
             ui->set_time_text(slint::SharedString(mpvx::format_time_readout(0.0, 0.0)));
-            ui->set_view_mode(AppViewMode::Player);
-            ui->set_hud_visible(true);
-            ui->set_pointer_idle_ms(0);
+            if (!opts.keep_surface) {
+                ui->set_view_mode(AppViewMode::Player);
+                ui->set_hud_visible(true);
+                ui->set_pointer_idle_ms(0);
+            }
         }
         (void)player->load_file(target);
         (void)player->play();
+        (*sync_queue_ui)();
     };
 
+    // Next / Previous through the queue (§3.2). A URL mpv expanded itself keeps mpv's playlist
+    // (§3.6). At the first entry Previous restarts the video; at the end Next does nothing
+    // unless the queue loops (§3.5).
+    *queue_step = [queue, player, queue_wraps, start_playback, end_hud](int dir) {
+        MPVX_ASSERT_GUI_THREAD();
+        if (player->playlist_count() > 1) {
+            (void)(dir > 0 ? player->playlist_next() : player->playlist_prev());
+            return;
+        }
+        const mpvx::QueueItem* item = dir > 0 ? queue->advance(queue_wraps()) : queue->back();
+        if (item == nullptr) {
+            if (dir < 0 && player->is_file_loaded()) {
+                end_hud->reset();
+                (void)player->seek(0.0, true);
+            }
+            return;
+        }
+        const std::string target = item->path;  // start_playback must not see the queue move under it
+        start_playback(target, StartOptions{.resume = true, .queue = std::nullopt, .keep_surface = true});
+    };
+    main_window->on_prev_clicked([queue_step]() { (*queue_step)(-1); });
+    main_window->on_next_clicked([queue_step]() { (*queue_step)(+1); });
+
+    // End-of-video HUD actions (§4.3).
+    main_window->on_end_hud_library([mini]() { mini->enter_picker(); });  // the video stays loaded
+    main_window->on_end_hud_play_next([end_hud]() { end_hud->play_next_now(); });
+    main_window->on_end_hud_replay([player, end_hud]() {
+        end_hud->reset();
+        (void)player->play();  // at the end, play() restarts from 0:00
+    });
+    main_window->on_autoplay_toggled([set_autoplay](bool on) { set_autoplay(on); });
+
+    // Up Next: see, jump through and edit the queue (docs/playlists-queue-spec.md §3.9).
+    *queue_ui = mpvx::app::QueueController::install(
+        main_window, queue,
+        mpvx::app::QueueController::Hooks{
+            .play_entry =
+                [start_playback](const std::string& path) {
+                    start_playback(path, StartOptions{.resume = true, .queue = std::nullopt, .keep_surface = true});
+                },
+            .play_new =
+                [start_playback, picker_ui](const std::string& path, const std::string& section) {
+                    start_playback(path, StartOptions{.resume = true, .queue = picker_ui->queue_for_click(section, path)});
+                },
+            .title_for =
+                [picker_ui](std::string_view path) {
+                    if (auto info = picker_ui->video_info(path)) return info->title;
+                    return mpvx::normalize_video_title(std::filesystem::path(path).filename().string());
+                },
+            .notice =
+                [settings_weak](std::string text) {
+                    if (auto s = settings_weak.lock()) s->show_notice(std::move(text));
+                },
+            .queue_edited = [sync_queue_ui]() { (*sync_queue_ui)(); },
+            .loop_on = queue_wraps,
+        });
+
+    // Playlists (docs/playlists-queue-spec.md §5): popover, Quick add, sidebar, playlist views.
+    *playlists_ui = mpvx::app::PlaylistController::install(
+        main_window, playlist_store,
+        mpvx::app::PlaylistController::Hooks{
+            .describe =
+                [active_media_path, picker_ui, queue, player, ui_weak](std::string_view path_in)
+                    -> std::optional<mpvx::app::VideoRef> {
+                    const std::string path = path_in.empty() ? *active_media_path : std::string(path_in);
+                    if (path.empty()) return std::nullopt;
+                    mpvx::app::VideoRef v;
+                    v.path = path;
+                    v.key = mpvx::LibraryService::history_key_for(path);
+                    if (auto info = picker_ui->video_info(path)) {
+                        v.title = info->title;
+                        v.duration_sec = info->duration_sec;
+                        if (info->size != static_cast<uint64_t>(-1)) v.size = info->size;
+                    }
+                    const auto* cur = queue->current();
+                    const bool is_current = cur && cur->path == path;
+                    if (v.title.empty() && is_current) v.title = cur->title;
+                    const bool playing = path == *active_media_path;
+                    if (v.title.empty() && playing) {
+                        if (auto ui = ui_weak.lock()) v.title = std::string((*ui)->get_media_title());
+                    }
+                    if (playing && v.duration_sec <= 0.0 && player->is_file_loaded()) v.duration_sec = player->duration();
+                    const bool local = !path.empty() && path.front() == '/';
+                    if (v.title.empty()) {
+                        v.title = local ? mpvx::normalize_video_title(std::filesystem::path(path).filename().string()) : path;
+                    }
+                    if (local) {
+                        v.folder_name = std::filesystem::path(path).parent_path().filename().string();
+                        std::error_code ec;
+                        if (v.size == 0) {
+                            if (const auto sz = std::filesystem::file_size(path, ec); !ec) v.size = sz;
+                        }
+                    } else if (is_current && (queue->source().kind == mpvx::QueueSourceKind::Folder ||
+                                              queue->source().kind == mpvx::QueueSourceKind::Shelf)) {
+                        v.folder_name = queue->source().name;
+                    }
+                    return v;
+                },
+            .toast =
+                [settings_weak](std::string text, std::string action, std::function<void()> fn) {
+                    if (auto s = settings_weak.lock()) {
+                        s->show_action_toast(std::move(text), std::move(action), std::move(fn),
+                                             mpvx::app::PlaylistController::kUndoToast);
+                    }
+                },
+            .notice =
+                [settings_weak](std::string text) {
+                    if (auto s = settings_weak.lock()) s->show_notice(std::move(text));
+                },
+            .queue_items = [queue]() { return std::vector<mpvx::QueueItem>(queue->items().begin(), queue->items().end()); },
+            .queue_source = [queue]() { return queue->source(); },
+            .key_for = [](std::string_view p) { return mpvx::LibraryService::history_key_for(p); },
+            .show_playlist = [library](const std::string& id) { library->navigate(mpvx::LibraryNavKind::Playlist, id); },
+            .go_home = [library]() { library->navigate(mpvx::LibraryNavKind::Home); },
+            .play_view =
+                [picker_ui, start_playback]() {
+                    if (auto e = picker_ui->first_playable_entry()) {
+                        start_playback(e->first,
+                                       StartOptions{.resume = true, .queue = picker_ui->queue_for_click(e->second, e->first)});
+                    }
+                },
+            .viewed_playlist = [picker_ui]() { return picker_ui->viewed_playlist(); },
+            .refresh_view = [library]() { library->request_refresh(); },
+        });
+    playlist_store->set_on_changed([weak = std::weak_ptr(*playlists_ui)]() {
+        if (auto c = weak.lock()) c->on_store_changed();
+    });
+
     // Plays a gdrive:// file (transfers popover, Drive links).
-    *play_uri = [start_playback](const std::string& target) { start_playback(target, true); };
+    // Its folder follows it in the queue when the Drive index knows the folder (§3.1).
+    *play_uri = [start_playback](const std::string& target) {
+        start_playback(target, StartOptions{.resume = true, .queue = mpvx::app::sibling_queue(target, {})});
+    };
 
     main_window->on_open_url_submitted([start_playback, cloud_controller, settings_weak](slint::SharedString url) {
         std::string target(url);
@@ -1781,7 +2316,7 @@ int main(int argc, char* argv[]) {
             })) {
             return;
         }
-        start_playback(target, true);
+        start_playback(target, StartOptions{.resume = true, .queue = mpvx::app::lone_queue(target, {})});
     });
 
     main_window->on_open_file_clicked([start_playback, library, ui_weak]() {
@@ -1793,7 +2328,8 @@ int main(int argc, char* argv[]) {
             }
             if (result.status == mpvx::DialogStatus::Selected) {
                 slint::invoke_from_event_loop([start_playback, path = std::move(result.path)]() {
-                    start_playback(path, true);
+                    // The file's folder becomes the queue, in natural name order (§3.1).
+                    start_playback(path, StartOptions{.resume = true, .queue = mpvx::app::sibling_queue(path, {})});
                 });
             } else {
                 slint::invoke_from_event_loop([ui_weak]() {
@@ -1819,6 +2355,8 @@ int main(int argc, char* argv[]) {
             // Crumb 0 is always Home: the single root, or "Library" with several roots.
             if (idx == 0 || p->empty()) {
                 library->navigate(mpvx::LibraryNavKind::Home);
+            } else if (p->starts_with(mpvx::kPlaylistCrumbPrefix)) {
+                library->navigate(mpvx::LibraryNavKind::Playlist, p->substr(mpvx::kPlaylistCrumbPrefix.size()));
             } else {
                 library->navigate(mpvx::LibraryNavKind::Folder, std::move(*p));
             }
@@ -1829,11 +2367,19 @@ int main(int argc, char* argv[]) {
         library->navigate_up();
     });
 
-    main_window->on_picker_video_clicked([start_playback](slint::SharedString path, bool resume) {
-        start_playback(std::string(path), resume);
+    main_window->on_picker_video_clicked([start_playback, picker_ui, settings_weak](slint::SharedString path, bool resume,
+                                                                                    slint::SharedString section) {
+        const std::string p(path);
+        // An unavailable playlist entry explains itself instead of playing (§5.6).
+        if (auto info = picker_ui->video_info(p); info && info->unavailable) {
+            if (auto s = settings_weak.lock()) s->show_notice("Unavailable: " + info->unavailable_reason);
+            return;
+        }
+        start_playback(p, StartOptions{.resume = resume, .queue = picker_ui->queue_for_click(std::string_view(section), p)});
     });
 
-    main_window->on_picker_mark_watched([library](slint::SharedString path, bool watched) {
+    main_window->on_picker_mark_watched([library, picker_ui](slint::SharedString path, bool watched) {
+        picker_ui->unpin_hero_if_path(std::string_view(path));
         library->mark_watched(std::string_view(path), watched);
     });
 
@@ -1881,7 +2427,10 @@ int main(int argc, char* argv[]) {
 
     // --- Mini Player (docs/mini-player-ui-spec.md) ---
     // Playback no longer pauses when the library opens; it continues in the mini player.
-    main_window->on_return_to_picker_clicked([mini]() { mini->enter_picker(); });
+    main_window->on_return_to_picker_clicked([mini, picker_ui]() {
+        picker_ui->start_home_visit();  // before enter_picker()'s refresh publishes
+        mini->enter_picker();
+    });
     main_window->on_return_to_player_clicked([mini]() { mini->expand(); });
     main_window->on_mini_expand_clicked([mini]() { mini->expand(); });
     main_window->on_mini_minimize_clicked([mini]() { mini->minimize(); });
@@ -1945,10 +2494,12 @@ int main(int argc, char* argv[]) {
         if (arg.find("://") == std::string::npos) {
             std::error_code ec;
             if (std::filesystem::is_regular_file(arg, ec)) {
-                if (auto abs = std::filesystem::absolute(arg, ec); !ec) arg = abs.lexically_normal().string();
+                if (std::string canon = mpvx::canonicalize_local_path(arg); !canon.empty()) {
+                    arg = std::move(canon);
+                }
             }
         }
-        start_playback(arg, true);
+        start_playback(arg, StartOptions{.resume = true, .queue = mpvx::app::sibling_queue(arg, {})});
     } else {
         main_window->set_view_mode(AppViewMode::Picker);
     }
@@ -2001,9 +2552,7 @@ int main(int argc, char* argv[]) {
     main_window->run();
 
     std::println("[mpvx] Window closed, shutting down...");
-    if (!active_media_path->empty() && player->is_file_loaded()) {
-        library->record_playback_progress(*active_media_path, player->time_pos(), player->duration(), true);
-    }
+    flush_progress_and_frame(true);
     // A pending debounce and the remembered state go out before T3's own shutdown flush.
     config_persistence->flush();
     mpvx::State final_state = mpvx::app::capture_state(*main_window, *player, initial_state);

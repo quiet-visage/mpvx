@@ -28,15 +28,19 @@ std::optional<uint64_t> confirmed_from_range(std::string_view h) {
     return *last + 1;
 }
 
-std::string thumbnail_at_320(std::string_view link) {
+std::string thumbnail_at_size(std::string_view link, uint32_t max_dim) {
+    const uint32_t dim = max_dim > 0 ? max_dim : 320;
+    const std::string suffix = std::format("=s{}", dim);
     const auto slash = link.rfind('/');
     const auto eq = link.rfind('=');
     if (eq != std::string_view::npos && (slash == std::string_view::npos || eq > slash) && eq + 1 < link.size() &&
         link[eq + 1] == 's') {
-        return std::string(link.substr(0, eq)) + "=s320";
+        return std::string(link.substr(0, eq)) + suffix;
     }
-    return std::string(link) + "=s320";
+    return std::string(link) + suffix;
 }
+
+std::string thumbnail_at_320(std::string_view link) { return thumbnail_at_size(link, 320); }
 
 DriveApi::DriveApi(Endpoints ep, std::shared_ptr<TokenProvider> tokens, double backoff_scale,
                    const std::atomic<bool>* cancel)
@@ -289,8 +293,8 @@ Result<std::string> DriveApi::fetch_url(std::string_view url, bool auth, std::si
     return std::move(r->body);
 }
 
-Result<std::string> DriveApi::fetch_thumbnail(std::string_view link) {
-    return fetch_url(thumbnail_at_320(link), /*auth=*/true, 4u << 20);
+Result<std::string> DriveApi::fetch_thumbnail(std::string_view link, uint32_t max_dim) {
+    return fetch_url(thumbnail_at_size(link, max_dim), /*auth=*/true, 4u << 20);
 }
 
 template Result<wire::File> DriveApi::call_json<wire::File>(HttpRequest);
