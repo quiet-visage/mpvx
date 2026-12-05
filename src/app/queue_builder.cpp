@@ -96,7 +96,9 @@ QueueRequest build_picker_queue(const LibraryViewSnapshot& snap, std::string_vie
     if (clicked == nullptr) return lone_queue(std::string(path), {});
     QueueItem clicked_item = item_of(snap, *clicked);
 
-    // A shelf: everything its recursive walk covers, not just the capped previews (R3).
+    // A shelf: everything its recursive walk covers, not just the capped previews (R3). Shelves
+    // are whole folders even while searching (a search shows the folders whose names match,
+    // unfiltered), so the queue is the folder's, not a Search one.
     if (section != "hero" && section != "cw" && section != "grid") {
         const auto shelf = std::ranges::find_if(
             snap.shelves, [&](const ScannedShelf& sh) { return snap.arena.view(sh.folder_path) == section; });
@@ -105,9 +107,7 @@ QueueRequest build_picker_queue(const LibraryViewSnapshot& snap, std::string_vie
         q.kind = QueueQuery::Kind::ShelfFolder;
         q.path = std::string(section);
         q.sort = snap.sort_mode;
-        q.search = search;
-        QueueSource src = search_or(
-            QueueSource{QueueSourceKind::Shelf, std::string(section), std::string(snap.arena.view(shelf->title))}, search);
+        QueueSource src{QueueSourceKind::Shelf, std::string(section), std::string(snap.arena.view(shelf->title))};
         return provisional(std::move(src), std::move(clicked_item), std::move(q));
     }
 

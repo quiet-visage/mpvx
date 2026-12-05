@@ -73,6 +73,8 @@ export component VideoPicker inherits Rectangle {
     in property <bool> ambient-frozen: false;
 
     callback nav-selected(PickerNavKind, string /* path */);
+    // "See all" on a search result's folder shelf: open the folder and drop the query (§8.5).
+    callback search-folder-opened(string /* path */);
     callback folder-toggled(string /* path */);
     callback breadcrumb-clicked(int /* index */);
     callback open-library-settings();  // empty state link when the library folder is missing
@@ -362,7 +364,7 @@ export component VideoPicker inherits Rectangle {
                     : root.active-nav-kind == PickerNavKind.History && root.search-query == "" ? "No watch history yet"
                     : root.active-nav-kind == PickerNavKind.ContinueWatching && root.search-query == "" ? "Nothing to continue watching"
                     : root.library-root-missing && root.search-query == "" ? "Library folder not found"
-                    : root.search-query != "" ? "No matching videos found" : "No videos in this folder";
+                    : root.search-query != "" ? "No matching videos or folders" : "No videos in this folder";
                 font-size: 15px;
                 font-weight: 600;
                 color: Theme.text-primary;
@@ -603,7 +605,13 @@ export component VideoPicker inherits Rectangle {
                     focused-section: root.focused-section;
                     focused-id: root.focused-id;
                     card-width: root.card-w;
-                    see-all-clicked(fp) => { root.nav-selected(PickerNavKind.Folder, fp); }
+                    see-all-clicked(fp) => {
+                        if (root.search-query != "") {
+                            root.search-folder-opened(fp);
+                        } else {
+                            root.nav-selected(PickerNavKind.Folder, fp);
+                        }
+                    }
                     video-clicked(path, resume, section) => { root.video-clicked(path, resume, section); }
                     request-thumbnail(id, path) => { root.request-thumbnail(id, path); }
                     hover-changed(e, h) => { root.on-hover(e, h); }

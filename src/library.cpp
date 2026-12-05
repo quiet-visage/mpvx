@@ -2,6 +2,7 @@
 
 #include "fs_util.hpp"
 #include "mpvx/cloud_uri.hpp"
+#include "mpvx/fuzzy.hpp"
 
 #include <mpv/client.h>
 #include <mpv/render.h>
@@ -21,10 +22,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <queue>
 #include <print>
 #include <sstream>
 #include <system_error>
@@ -3266,32 +3269,48 @@ struct ScanInputs {
     const WatchHistoryMap& history;
     const std::unordered_map<uint64_t, MediaIndexRecord>& index;
     WatchHistoryConfig hist_cfg;
-    std::string_view search;
+    const FuzzyQuery& query;  // empty: no filter
     LibrarySortMode sort;
 };
+
+const FuzzyQuery kNoQuery{};
+
+// A file entry a card can be built for: a visible file with a video extension (or a source
+// that knows it is a video).
+[[nodiscard]] bool is_listable_video(const SourceEntry& e) noexcept {
+    const std::string_view fname = e.name;
+    return e.is_file && !fname.empty() && fname.front() != '.' && (e.video || is_supported_video_extension(fname));
+}
+
+// A video's own names for search: the file name, the parsed show title and the episode line.
+// `context` is where it lives (folders under the search root, '/'-separated).
+[[nodiscard]] std::optional<int> video_match_score(const FuzzyQuery& q, std::string_view fname,
+                                                   const ParsedTitle& parsed, std::string_view ep_line,
+                                                   std::string_view context) noexcept {
+    return q.match({fname, std::string_view(parsed.show), ep_line}, context);
+}
 
 [[nodiscard]] bool is_external_url(std::string_view s) noexcept {
     return !is_gdrive_uri(s) && !s.starts_with("gdrive:") && s.find("://") != std::string_view::npos;
 }
 
+// nullopt: not a video, or hidden by the search query. `context`: see video_match_score.
 std::optional<ScannedVideoItem> build_video_item(const ScanInputs& in, LibrarySource& src, SourceEntry& entry,
-                                                 StringArena& arena) {
+                                                 StringArena& arena, std::string_view context = {}) {
     const auto& hist_copy = in.history;
     const auto& idx_copy = in.index;
-    const std::string_view search = in.search;
-    if (!entry.is_file) return std::nullopt;
+    if (!is_listable_video(entry)) return std::nullopt;
     const std::string_view fname = entry.name;
-    if (fname.empty() || fname.front() == '.' || (!entry.video && !is_supported_video_extension(fname))) {
-        return std::nullopt;
-    }
 
-    const std::string full_path = src.playback_uri(entry);
     const ParsedTitle parsed = parse_media_title(fname);
     const std::string ep_line = episode_line(parsed);
-    if (!search.empty() && !icase_contains(fname, search) && !icase_contains(full_path, search) &&
-        !icase_contains(parsed.show, search) && !icase_contains(ep_line, search)) {
-        return std::nullopt;
+    int match_score = 0;
+    if (!in.query.empty()) {
+        const auto sc = video_match_score(in.query, fname, parsed, ep_line, context);
+        if (!sc) return std::nullopt;
+        match_score = *sc;
     }
+    const std::string full_path = src.playback_uri(entry);
 
     src.fill_details(entry);
     const int64_t mtime_ns = entry.mtime_ns;
@@ -3355,6 +3374,7 @@ std::optional<ScannedVideoItem> build_video_item(const ScanInputs& in, LibrarySo
     item.mtime_ns = mtime_ns;
     item.file_size = fsize;
     item.last_watched_at = watch.last_watched_at;
+    item.match_score = match_score;
     return item;
 }
 
@@ -3378,6 +3398,13 @@ void sort_video_items(std::vector<ScannedVideoItem>& items, const StringArena& a
         if (natural_icase_less(eb, ea)) return false;
         return natural_icase_less(arena.view(a.raw_name), arena.view(b.raw_name));
     });
+}
+
+// Search results: best match first, ties in the chosen sort order.
+void sort_video_items_ranked(std::vector<ScannedVideoItem>& items, const StringArena& arena, LibrarySortMode sort_mode) {
+    sort_video_items(items, arena, sort_mode);
+    std::stable_sort(items.begin(), items.end(),
+                     [](const ScannedVideoItem& a, const ScannedVideoItem& b) { return a.match_score > b.match_score; });
 }
 
 } // namespace
@@ -3415,7 +3442,10 @@ void LibraryService::run_scan(uint64_t epoch) {
 
     auto still_current = [&] { return epoch == nav_epoch_.load(std::memory_order_relaxed); };
 
-    const ScanInputs inputs{hist_copy, idx_copy, hist_cfg, search, sort_mode};
+    const FuzzyQuery fq(search);
+    const bool searching = !fq.empty();
+    const ScanInputs inputs{hist_copy, idx_copy, hist_cfg, fq, sort_mode};
+    const ScanInputs unfiltered{hist_copy, idx_copy, hist_cfg, kNoQuery, sort_mode};
     auto make_video_item = [&](LibrarySource& src, SourceEntry& entry, StringArena& arena) {
         return build_video_item(inputs, src, entry, arena);
     };
@@ -3450,8 +3480,8 @@ void LibraryService::run_scan(uint64_t epoch) {
             if (!allow_missing_local) return std::nullopt;
             const std::string fname = p.filename().string();
             const std::string title = normalize_video_title(fname.empty() ? key : fname);
-            if (!search.empty() && !icase_contains(title, search) && !icase_contains(key, search) &&
-                !icase_contains(fname, search)) {
+            if (!fq.match({std::string_view(title), std::string_view(fname)},
+                          p.parent_path().filename().string())) {
                 return std::nullopt;
             }
             const uint64_t ckey = compute_media_cache_key(key, 0, 0);
@@ -3474,7 +3504,7 @@ void LibraryService::run_scan(uint64_t epoch) {
             return gone;
         }
         if (is_external_url(key)) {
-            if (!search.empty() && !icase_contains(key, search)) return std::nullopt;
+            if (!fq.match({std::string_view(key)})) return std::nullopt;
             const uint64_t ckey = compute_media_cache_key(key, 0, 0);
             const bool in_prog = w.is_in_progress(hist_cfg.policy);
             std::string sub;
@@ -3580,9 +3610,13 @@ void LibraryService::run_scan(uint64_t epoch) {
     // One playlist entry as a card (§5.6). nullopt: hidden by the search filter. A file that's
     // gone (local file missing, Drive file trashed) is a greyed "unavailable" card with the
     // stored title, so the playlist keeps its shape.
-    const ScanInputs unfiltered{hist_copy, idx_copy, hist_cfg, {}, sort_mode};
     auto playlist_entry_item = [&](const PlaylistEntry& pe, StringArena& arena) -> std::optional<ScannedVideoItem> {
-        if (!search.empty() && !icase_contains(pe.title, search) && !icase_contains(pe.path, search)) return std::nullopt;
+        if (searching) {
+            const std::filesystem::path pp(pe.path);
+            const std::string fname = is_gdrive_uri(pe.path) ? std::string() : pp.filename().string();
+            const std::string parent = is_gdrive_uri(pe.path) ? std::string() : pp.parent_path().filename().string();
+            if (!fq.match({std::string_view(pe.title), std::string_view(fname)}, parent)) return std::nullopt;
+        }
         const bool drive = is_gdrive_uri(pe.path);
         const bool local = !pe.path.empty() && pe.path.front() == '/';
         std::shared_ptr<LibrarySource> src;
@@ -3767,7 +3801,81 @@ void LibraryService::run_scan(uint64_t epoch) {
     };
     std::vector<ShelfSource> shelf_dirs;
     const bool folder_view = nav_kind == LibraryNavKind::Folder || (nav_kind == LibraryNavKind::Home && !multi_root);
-    if (folder_view) {
+    if (searching && (folder_view || nav_kind == LibraryNavKind::Home)) {
+        // Search (docs/video-picker-ui-spec.md §8.5): one breadth-first pass over everything
+        // under the current folder (every root on a multi-root Home), shallow folders first and
+        // bounded by kSearchTraversalBudget. Videos whose own names match form the grid, best
+        // first; folders whose names match become shelves, each showing its whole contents.
+        struct Frame {
+            std::shared_ptr<LibrarySource> src;
+            std::string folder;
+            std::string rel;      // '/'-joined folder names below the search root (match context)
+            std::string display;  // shelf title prefix: " › "-joined, with the root name on multi-root Home
+        };
+        struct FolderHit {
+            std::shared_ptr<LibrarySource> src;
+            std::string folder;
+            std::string title;
+            int score;
+            std::size_t depth;
+        };
+        std::deque<Frame> frames;
+        if (folder_view) {
+            if (cur_src) frames.push_back({cur_src, cur_folder, {}, {}});
+        } else {
+            for (const auto& src : sources) frames.push_back({src, src->root_uri(), {}, src->display_name()});
+        }
+        std::vector<FolderHit> hits;
+        // Scores of the best kSearchVideoCap videos so far (min-heap): an entry that can't make
+        // the cut isn't built into a card at all.
+        std::priority_queue<int, std::vector<int>, std::greater<>> top;
+        std::size_t visited = 0;
+        bool aborted = false;
+        while (!frames.empty() && !aborted && visited < kSearchTraversalBudget) {
+            Frame frame = std::move(frames.front());
+            frames.pop_front();
+            const std::size_t depth = frame.rel.empty() ? 0 : 1 + static_cast<std::size_t>(std::ranges::count(frame.rel, '/'));
+            frame.src->list(frame.folder, [&](SourceEntry& e) {
+                if (++visited > kSearchTraversalBudget) return false;
+                if ((visited & 63u) == 0 && !still_current()) {
+                    aborted = true;
+                    return false;
+                }
+                const std::string_view name = e.name;
+                if (e.is_dir) {
+                    if (name.empty() || name.front() == '.') return true;
+                    std::string rel = frame.rel.empty() ? std::string(name) : std::format("{}/{}", frame.rel, name);
+                    std::string display = frame.display.empty() ? std::string(name) : std::format("{} › {}", frame.display, name);
+                    std::string folder = frame.src->folder_of(e);
+                    if (auto sc = fq.match({name}, frame.rel)) hits.push_back({frame.src, folder, display, *sc, depth + 1});
+                    frames.push_back({frame.src, std::move(folder), std::move(rel), std::move(display)});
+                    return true;
+                }
+                if (!is_listable_video(e)) return true;
+                const ParsedTitle parsed = parse_media_title(name);
+                const auto sc = video_match_score(fq, name, parsed, episode_line(parsed), frame.rel);
+                if (!sc || (top.size() >= kSearchVideoCap && *sc <= top.top())) return true;
+                if (auto item = build_video_item(unfiltered, *frame.src, e, stage1->arena)) {
+                    item->match_score = *sc;
+                    stage1->direct_videos.push_back(std::move(*item));
+                    top.push(*sc);
+                    if (top.size() > kSearchVideoCap) top.pop();
+                }
+                return true;
+            });
+        }
+        if (aborted || !still_current()) return;
+        sort_video_items_ranked(stage1->direct_videos, stage1->arena, sort_mode);
+        if (stage1->direct_videos.size() > kSearchVideoCap) stage1->direct_videos.resize(kSearchVideoCap);
+
+        std::ranges::sort(hits, [](const FolderHit& a, const FolderHit& b) {
+            if (a.score != b.score) return a.score > b.score;
+            if (a.depth != b.depth) return a.depth < b.depth;
+            return icase_less(a.title, b.title);
+        });
+        if (hits.size() > kSearchFolderCap) hits.resize(kSearchFolderCap);
+        for (auto& h : hits) shelf_dirs.push_back({std::move(h.src), {std::move(h.folder), std::move(h.title)}});
+    } else if (folder_view) {
         if (cur_src) {
             bool aborted = false;
             std::vector<NamedFolder> dirs;
@@ -3908,7 +4016,9 @@ void LibraryService::run_scan(uint64_t epoch) {
                 aborted = true;
                 return false;
             }
-            if (auto item = make_video_item(*sd.src, e, stage2->arena)) {
+            // Unfiltered: without a query that's the same thing, and with one every shelf is a
+            // folder whose name matched, shown whole.
+            if (auto item = build_video_item(unfiltered, *sd.src, e, stage2->arena)) {
                 found.push_back(std::move(*item));
             }
             return true;
@@ -3920,7 +4030,7 @@ void LibraryService::run_scan(uint64_t epoch) {
             found.resize(kShelfPreviewCap);
         }
         shelf.items = std::move(found);
-        if (shelf.total_count > 0 || search.empty()) {
+        if (shelf.total_count > 0 || !searching) {
             stage2->shelves.push_back(std::move(shelf));
         }
     }
@@ -4020,7 +4130,10 @@ QueueResolution LibraryService::run_queue_job(const QueueQuery& query) const {
         std::lock_guard lock(state_mutex_);
         idx_copy = media_index_;
     }
-    const ScanInputs inputs{*hist_snap, idx_copy, hist_cfg, query.search, query.sort};
+    // Siblings take the on-screen query (R4); a shelf is a whole folder, with or without a query
+    // (with one it's a folder whose name matched, shown unfiltered).
+    const FuzzyQuery fq(query.kind == QueueQuery::Kind::Siblings ? std::string_view(query.search) : std::string_view());
+    const ScanInputs inputs{*hist_snap, idx_copy, hist_cfg, fq, query.sort};
     StringArena arena;
     std::vector<ScannedVideoItem> found;
     auto visit = [&](SourceEntry& e) {

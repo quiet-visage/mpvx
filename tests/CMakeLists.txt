@@ -3,6 +3,7 @@ add_executable(mpvx_tests
     test_renderer.cpp
     test_controls_ui.cpp
     test_library.cpp
+    test_fuzzy.cpp
     test_watch_history.cpp
     test_picker_ui.cpp
     test_mini_player_ui.cpp

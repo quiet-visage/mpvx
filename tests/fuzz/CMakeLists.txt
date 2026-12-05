@@ -16,6 +16,7 @@ mpvx_fuzz_executable(mpvx_fuzz_config fuzz_config.cpp fuzz_driver_main.cpp)
 mpvx_fuzz_executable(mpvx_fuzz_chord fuzz_chord.cpp fuzz_driver_main.cpp)
 mpvx_fuzz_executable(mpvx_fuzz_playlist_parse fuzz_playlist_parse.cpp fuzz_driver_main.cpp)
 mpvx_fuzz_executable(mpvx_fuzz_watch_history fuzz_watch_history.cpp fuzz_driver_main.cpp)
+mpvx_fuzz_executable(mpvx_fuzz_fuzzy fuzz_fuzzy.cpp fuzz_driver_main.cpp)
 mpvx_fuzz_executable(mpvx_fuzz_dict fuzz_dict_main.cpp)
 mpvx_fuzz_executable(mpvx_toml_dump toml_dump_main.cpp)
 
@@ -64,6 +65,14 @@ add_test(NAME fuzz_watch_history_smoke
         --regressions ${MPVX_FUZZ_REGRESSIONS}/watch_history
         --iterations 100000 --seed 1 --max-len 8192)
 set_tests_properties(fuzz_watch_history_smoke PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}" TIMEOUT 300)
+
+# Library search scorer (mpvx/fuzzy.hpp): scores only real in-order matches, deterministically.
+add_test(NAME fuzz_fuzzy_smoke
+    COMMAND mpvx_fuzz_fuzzy
+        --corpus ${MPVX_FUZZ_CORPUS}/fuzzy
+        --regressions ${MPVX_FUZZ_REGRESSIONS}/fuzzy
+        --iterations 200000 --seed 1 --max-len 1024)
+set_tests_properties(fuzz_fuzzy_smoke PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}" TIMEOUT 300)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)

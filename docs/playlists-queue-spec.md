@@ -77,7 +77,7 @@ The queue is a **snapshot** taken when playback starts. Later rescans, sort chan
 | Continue Watching shelf / view | **Only the clicked video plus the rest of its own folder** (non-recursive), in name order. Continue Watching mixes unrelated videos, so it is never itself a queue. Resolved asynchronously. | The clicked video. |
 | Recent view | Same rule as Continue Watching. | The clicked video. |
 | Hero / Up Next | Same rule as Continue Watching. | The hero video. |
-| Any of the above with a search query | Search is a filter on the current view, not a separate list ([src/library.cpp](../src/library.cpp) filters `direct_videos` and shelves by the query). The queue is the clicked section's list **with the same filter applied**, in the order shown. Source kind `Search`, so *Save queue as playlist* suggests `Search: <query>`. | The clicked video. |
+| Any of the above with a search query | Search is a filter on the current view, not a separate list ([src/library.cpp](../src/library.cpp), video-picker spec §8.5). The grid's queue is its list **with the same filter applied**, in the order shown (best match first). Source kind `Search`, so *Save queue as playlist* suggests `Search: <query>`. A shelf in a search view is a folder whose name matched, shown whole, so its queue is that folder's (source kind `Shelf`, no filter). | The clicked video. |
 | Playlist view (§5.6) | The playlist's entries, in playlist order (duplicates included). | The clicked entry. |
 | *Open file…* dialog (local) | The selected file's folder: its videos in natural name order. | The selected file. |
 | Pasted Drive file link | Its parent folder's videos, if that folder is in the Drive index; otherwise just the file. | The file. |

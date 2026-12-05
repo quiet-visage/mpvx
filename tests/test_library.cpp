@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <mpv/client.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -1757,4 +1758,105 @@ TEST_CASE("Playback frame capture respects guards, preserves sidecar artwork, an
     CHECK_FALSE(std::filesystem::exists(plain_mpxt));
 
     svc.shutdown();
+}
+
+// --- Fuzzy search with folder results (docs/video-picker-ui-spec.md §8.5) ---------------------
+
+namespace {
+
+std::vector<std::string> raw_names(const mpvx::LibraryViewSnapshot& s) {
+    std::vector<std::string> out;
+    for (const auto& v : s.direct_videos) out.emplace_back(s.arena.view(v.raw_name));
+    return out;
+}
+
+std::vector<std::string> shelf_titles(const mpvx::LibraryViewSnapshot& s) {
+    std::vector<std::string> out;
+    for (const auto& sh : s.shelves) out.emplace_back(s.arena.view(sh.title));
+    return out;
+}
+
+bool searched(const mpvx::LibraryViewSnapshot& s, std::string_view q) {
+    return s.shelves_complete && s.arena.view(s.search_query) == q;
+}
+
+} // namespace
+
+TEST_CASE("Search: fuzzy matches rank best first and reach nested folders", "[library][search]") {
+    QueueLib lib("search_rank");
+    write_dummy_file(lib.root / "Animatrix.mkv");
+    write_dummy_file(lib.root / "Zz Matrix.mkv");
+    write_dummy_file(lib.root / "Interstellar.mkv");
+    write_dummy_file(lib.root / "Deep" / "Er" / "Still" / "Matrix Hidden.mkv");
+    lib.start();
+    REQUIRE(lib.sink.wait([](const auto& s) { return s.shelves_complete && s.direct_videos.size() == 3; }));
+
+    lib.svc.set_search_query("matrix");
+    auto snap = lib.sink.wait([](const auto& s) { return searched(s, "matrix"); });
+    REQUIRE(snap);
+    const auto names = raw_names(*snap);
+    REQUIRE(names.size() == 3);
+    // Word-start matches beat the mid-word "Animatrix", whatever the name order says.
+    REQUIRE(names.back() == "Animatrix.mkv");
+    REQUIRE(std::ranges::find(names, std::string("Matrix Hidden.mkv")) != names.end());
+    REQUIRE(snap->direct_videos.front().match_score > snap->direct_videos.back().match_score);
+
+    // Letters in order, with gaps.
+    lib.svc.set_search_query("intrstlr");
+    snap = lib.sink.wait([](const auto& s) { return searched(s, "intrstlr"); });
+    REQUIRE(snap);
+    REQUIRE(raw_names(*snap) == std::vector<std::string>{"Interstellar.mkv"});
+}
+
+TEST_CASE("Search: matching folders become shelves showing their whole contents", "[library][search]") {
+    QueueLib lib("search_folders");
+    write_dummy_file(lib.root / "Anime" / "Frieren" / "01.mkv");
+    write_dummy_file(lib.root / "Anime" / "Frieren" / "02.mkv");
+    write_dummy_file(lib.root / "Anime" / "Other" / "Frieren Movie.mkv");
+    write_dummy_file(lib.root / "Films" / "Dune.mkv");
+    lib.start();
+    REQUIRE(lib.sink.wait([](const auto& s) { return s.shelves_complete && s.shelves.size() == 2; }));
+
+    lib.svc.set_search_query("frieren");
+    auto snap = lib.sink.wait([](const auto& s) { return searched(s, "frieren"); });
+    REQUIRE(snap);
+    // The folder is a result, titled with its path below the search root...
+    REQUIRE(shelf_titles(*snap) == std::vector<std::string>{"Anime › Frieren"});
+    REQUIRE(snap->shelves[0].total_count == 2);
+    REQUIRE(snap->arena.view(snap->shelves[0].folder_path) == (lib.root / "Anime" / "Frieren").string());
+    // ...and the grid holds videos whose own names match; "01.mkv" isn't one of them.
+    REQUIRE(raw_names(*snap) == std::vector<std::string>{"Frieren Movie.mkv"});
+
+    // The folder's shelf queue is the folder, unfiltered, not a Search queue.
+    const std::string clicked(snap->arena.view(snap->shelves[0].items[0].path));
+    auto req = mpvx::app::build_picker_queue(*snap, snap->arena.view(snap->shelves[0].folder_path), clicked);
+    REQUIRE(req.source.kind == mpvx::QueueSourceKind::Shelf);
+    REQUIRE(req.resolve.has_value());
+    REQUIRE(lib.resolve(*req.resolve).items.size() == 2);
+
+    // A folder name plus a file name: the folder counts as context for the file.
+    lib.svc.set_search_query("frieren 02");
+    snap = lib.sink.wait([](const auto& s) { return searched(s, "frieren 02"); });
+    REQUIRE(snap);
+    REQUIRE(raw_names(*snap) == std::vector<std::string>{"02.mkv"});
+
+    // Top-level folders match too.
+    lib.svc.set_search_query("films");
+    snap = lib.sink.wait([](const auto& s) { return searched(s, "films"); });
+    REQUIRE(snap);
+    REQUIRE(shelf_titles(*snap) == std::vector<std::string>{"Films"});
+    REQUIRE(snap->direct_videos.empty());
+}
+
+TEST_CASE("Search: a query matching nothing leaves no videos and no shelves", "[library][search]") {
+    QueueLib lib("search_none");
+    write_dummy_file(lib.root / "Sub" / "Alpha.mkv");
+    write_dummy_file(lib.root / "Beta.mkv");
+    lib.start();
+    REQUIRE(lib.sink.wait([](const auto& s) { return s.shelves_complete && s.direct_videos.size() == 1; }));
+    lib.svc.set_search_query("zzqq");
+    auto snap = lib.sink.wait([](const auto& s) { return searched(s, "zzqq"); });
+    REQUIRE(snap);
+    REQUIRE(snap->direct_videos.empty());
+    REQUIRE(snap->shelves.empty());
 }

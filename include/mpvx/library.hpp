@@ -43,6 +43,11 @@ inline constexpr size_t kShelfPreviewCap = 20;
 inline constexpr size_t kShelfTraversalBudget = 500;
 inline constexpr size_t kContinueWatchingHomeCap = 20;
 inline constexpr size_t kHistoryViewLimit = 500;
+// Search (docs/video-picker-ui-spec.md §8.5): entries listed per query (folders count), and
+// the most videos / folders a result view shows, best matches first.
+inline constexpr size_t kSearchTraversalBudget = 20000;
+inline constexpr size_t kSearchVideoCap = 500;
+inline constexpr size_t kSearchFolderCap = 24;
 
 // MediaIndexRecord::flags bit assignments (bits 8..15 hold VideoCodec in media_meta.hpp).
 inline constexpr uint32_t kIndexFlagHasThumb = 1u << 0;
@@ -116,6 +121,8 @@ struct ScannedVideoItem {
     StringSlice entry_id;
     bool unavailable{false};
     StringSlice unavailable_reason;
+    // Fuzzy search score (mpvx/fuzzy.hpp); 0 without a query. Search results sort by it.
+    int32_t match_score{0};
 };
 
 struct ScannedFolderNode {

@@ -446,6 +446,16 @@ Transforms raw filenames like `"Blade.Runner.2049.2017.2160p.UHD.BluRay.x265.mkv
   - `std::from_chars` is locale-independent (unaffected by `LC_NUMERIC`, which is critical alongside `libmpv` per [client.h:147-149](file:///var/home/anon/projects/mpvx/.deps/libmpv/include/mpv/client.h#L147-L149)), never allocates memory, and never throws exceptions.
   - **Atomic Persistence:** Flushing writes to `watch-history.tsv.tmp` in the same directory, flushes the stream, and atomically replaces the target via `std::filesystem::rename(tmp_path, target_path, ec)`.
 
+### 8.5 Fuzzy Search & Folder Results (`mpvx/fuzzy.hpp`)
+- **Scorer ([src/fuzzy.cpp](../src/fuzzy.cpp)):** fzf's v2 algorithm. A token matches when its characters appear in the text in order. ASCII case is ignored, and a UTF-8 character matches only whole: a continuation byte may only extend its lead byte's match. Each matched character scores 16. Bonuses go to characters that start a word (after whitespace 10, after `/ _ - . , : ; |` 9, after other punctuation 8), camelCase humps and digit runs (7), and consecutive runs (at least 4, carrying the run's first boundary bonus). The first character's bonus counts double. A gap costs −3, plus −1 for each further skipped character.
+  - A forward greedy pass rejects non-matches in one scan without allocating. A backward pass then bounds the latest position of each token character. The affine-gap DP runs only inside `[first[i], last[i]]` for each row, on two reused `thread_local` rows: O(token × window) time and O(window) memory. Tokens are cut at 64 bytes.
+  - **Quality floor:** a token of two or more characters must score at least 16 per character. Alignments whose gaps eat up the match score are noise and are dropped. Acronyms on word starts (`bbs` → *Breaking Bad S01*) clear the floor.
+  - **Queries:** tokens are split on whitespace and all of them must match. Each token takes its best score over the item's own names (file name, parsed show title, episode line). Matching against the item's context (the folders between the search root and the item) counts for half. At least one token must match an own name, so `frieren 05` finds `Frieren/05.mkv`, but `frieren` alone doesn't list every file in that folder.
+- **Search view (Home and Folder):** one breadth-first `list()` pass under the current folder, or under every root on a multi-root Home. Shallow folders come first, and the pass stops after `kSearchTraversalBudget` (20 000) entries. It checks the scan epoch every 64 entries.
+  - **Videos** whose own names match fill the grid, best match first, with ties broken by the sort mode, up to `kSearchVideoCap` (500). A min-heap of the best scores so far skips building cards for entries that can't make the cut.
+  - **Folders** whose names match become shelves titled with their path below the search root (`Anime › Frieren`), best first, up to `kSearchFolderCap` (24). Each shelf shows the folder's whole contents, unfiltered. Its queue is the folder's (source kind `Shelf`), and *See all* opens the folder and clears the query.
+- **Other views** (Recently Added, Continue Watching, History, Playlist) are filtered by the same matcher but keep their own order.
+
 ---
 
 ## 9. Zero UI Locks & Zero Deadlocks Strategy (Formal Concurrency Architecture)

@@ -729,6 +729,11 @@ export component MainWindow inherits Window {
             shelf-first-visible-changed(key, idx) => { root.picker-shelf-first-visible-changed(key, idx); }
             sidebar-dismiss-requested => { root.sidebar-open = false; }
             nav-selected(kind, path) => { root.picker-nav-selected(kind, path); }
+            search-folder-opened(path) => {
+                root.picker-search-query = "";
+                root.picker-search-changed("");
+                root.picker-nav-selected(PickerNavKind.Folder, path);
+            }
             folder-toggled(path) => { root.picker-folder-toggled(path); }
             breadcrumb-clicked(idx) => { root.picker-breadcrumb-clicked(idx); }
             open-library-settings => { root.settings-opened(SettingsCategory.Library); }
