@@ -3,6 +3,7 @@
 // Watch History, Continue Watching & Playback Resume domain module
 // (docs/watch-history-resume-spec.md §3, §5, §8).
 
+#include "mpvx/compat.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -207,7 +208,7 @@ public:
     void clear_all(int64_t now_sec);
 
     // Removes local entries (starting with '/') for which `!exists_fn(key)` (spec §7.2).
-    std::size_t prune_missing_local(std::function_ref<bool(std::string_view)> exists_fn);
+    std::size_t prune_missing_local(compat::function_ref<bool(std::string_view)> exists_fn);
 
     // Linearizable multi-instance flush using flock(2) and PID-unique atomic rename (spec §5.4).
     // Performs all disk I/O without holding `mutex_`.

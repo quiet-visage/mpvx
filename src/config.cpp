@@ -185,7 +185,7 @@ struct ConfigCodec {
                     Explicit& prev = entries[j];
                     const ActionMeta& pm = action_meta(prev.action);
                     if (!contexts_overlap(pm.ctx, cm.ctx)) continue;
-                    if (std::erase(prev.chords, c) > 0) {
+                    if (erase(prev.chords, c) > 0) { // std:: or compat::erase via ADL
                         report(problems, cur.pos, cm.key, Severity::Warning,
                                std::format("{} is also bound to \"{}\" ({}); the later entry wins", format_chord(c),
                                            pm.label, pm.ctx_label));
@@ -203,7 +203,7 @@ struct ConfigCodec {
                 const ActionMeta& xm = action_meta(x.action);
                 if (!contexts_overlap(xm.ctx, m.ctx)) continue;
                 for (KeyChord c : x.chords) {
-                    if (std::erase(b, c) > 0) {
+                    if (erase(b, c) > 0) { // std:: or compat::erase via ADL
                         report(problems, x.pos, xm.key, Severity::Info,
                                std::format("{} now belongs to \"{}\"; removed from \"{}\"", format_chord(c), xm.label,
                                            m.label));

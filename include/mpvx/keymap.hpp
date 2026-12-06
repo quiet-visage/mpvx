@@ -11,7 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <expected>
-#include <inplace_vector>
+#include "mpvx/compat.hpp"
 #include <optional>
 #include <span>
 #include <string>
@@ -33,7 +33,7 @@ constexpr Mods operator&(Mods a, Mods b) noexcept {
 }
 constexpr bool has(Mods set, Mods m) noexcept { return (set & m) != Mods::None; }
 
-// Trivial (no member initializers) so constexpr std::inplace_vector can hold it; KeyChord{}
+// Trivial (no member initializers) so constexpr compat::inplace_vector can hold it; KeyChord{}
 // value-initializes to "no key".
 struct KeyChord {
     char32_t key;  // normalized: lowercase ASCII letter, printable char, or Slint Key code point
@@ -371,7 +371,7 @@ enum class Action : uint16_t {
 inline constexpr std::size_t kActionCount = enum_count<Action>();
 inline constexpr std::size_t kMaxBindings = 2;
 
-using Bindings = std::inplace_vector<KeyChord, kMaxBindings>;  // no heap
+using Bindings = compat::inplace_vector<KeyChord, kMaxBindings>;  // no heap
 
 struct ActionMeta {
     Action action;
@@ -504,7 +504,7 @@ struct KeyCapText {
     std::string a11y;   // "Control", "B", "Left arrow"
     bool wide{false};   // Space
 };
-using ChordCaps = std::inplace_vector<KeyCapText, 5>;
+using ChordCaps = compat::inplace_vector<KeyCapText, 5>;
 
 [[nodiscard]] ChordCaps format_chord_caps(KeyChord c);
 [[nodiscard]] std::string format_chord(KeyChord c);       // "Ctrl+B": file spelling and hints

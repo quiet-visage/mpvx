@@ -7,6 +7,7 @@
 // A "folder" is named by a string the UI also uses: an absolute path for local folders, a
 // gdrive:// URI for Drive folders. Entries handed to callbacks are valid only during the call.
 
+#include "mpvx/compat.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -73,7 +74,7 @@ private:
 };
 
 // Return false from a visitor to stop the listing early.
-using EntryVisitor = std::function_ref<bool(SourceEntry&)>;
+using EntryVisitor = compat::function_ref<bool(SourceEntry&)>;
 
 class LibrarySource {
 public:

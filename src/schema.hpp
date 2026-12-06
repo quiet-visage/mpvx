@@ -29,21 +29,22 @@ namespace meta = std::meta;
 
 // --- Reflection walk ------------------------------------------------------------------------
 
-consteval std::vector<meta::info> members_of(meta::info type) {
+// Not named members_of: ADL on meta::info would also find std::meta::members_of (clang-p2996).
+consteval std::vector<meta::info> data_members_of(meta::info type) {
     return meta::nonstatic_data_members_of(type, meta::access_context::unchecked());
 }
 
 // Section members that use the generic field codec.
 consteval std::vector<meta::info> sections_of(meta::info root) {
     std::vector<meta::info> out;
-    for (meta::info s : members_of(root)) {
+    for (meta::info s : data_members_of(root)) {
         if (!has_annotation<cfg::custom>(s)) out.push_back(s);
     }
     return out;
 }
 
 consteval std::vector<meta::info> fields_of(meta::info section) {
-    return members_of(meta::remove_cvref(meta::type_of(section)));
+    return data_members_of(meta::remove_cvref(meta::type_of(section)));
 }
 
 template <typename Root>
@@ -772,7 +773,7 @@ void write_sections(const Root& r, std::span<const PassthroughEntry> passthrough
         }
     };
 
-    template for (constexpr meta::info s : std::define_static_array(members_of(^^Root))) {
+    template for (constexpr meta::info s : std::define_static_array(data_members_of(^^Root))) {
         constexpr std::string_view name = meta::identifier_of(s);
         std::string lines;
         if constexpr (has_annotation<cfg::custom>(s)) {
@@ -801,7 +802,7 @@ void write_sections(const Root& r, std::span<const PassthroughEntry> passthrough
     for (const PassthroughEntry& p : passthrough) {
         if (p.section.empty() || p.section == "schema") continue;
         bool known = false;
-        template for (constexpr meta::info s : std::define_static_array(members_of(^^Root))) {
+        template for (constexpr meta::info s : std::define_static_array(data_members_of(^^Root))) {
             if (p.section == meta::identifier_of(s)) known = true;
         }
         if (known || std::ranges::find(unknown, std::string_view(p.section)) != unknown.end()) continue;

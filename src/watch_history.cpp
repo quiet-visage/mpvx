@@ -536,7 +536,7 @@ void WatchHistoryStore::clear_all(int64_t now_sec) {
     mark_mutated_locked();
 }
 
-std::size_t WatchHistoryStore::prune_missing_local(std::function_ref<bool(std::string_view)> exists_fn) {
+std::size_t WatchHistoryStore::prune_missing_local(compat::function_ref<bool(std::string_view)> exists_fn) {
     // Collect local keys under mutex_, run stat/exists predicate unlocked, then erase missing keys.
     std::vector<std::string> local_keys;
     {

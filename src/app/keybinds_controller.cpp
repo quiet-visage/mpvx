@@ -334,7 +334,7 @@ void KeybindsController::commit(KeyChord chord, std::optional<Action> take_from)
     if (take_from) {
         // Replace: the other action loses the chord (and shows SET if that was its last).
         Bindings& other = next[*take_from];
-        std::erase(other, chord);
+        erase(other, chord); // std::erase or compat::erase, found by ADL
     }
     Bindings& b = next[capture_->action];
     const auto slot = static_cast<std::size_t>(capture_->slot);
@@ -368,7 +368,7 @@ void KeybindsController::reset(Action a) {
     // does, so the keymap stays conflict-free.
     const Ctx ctx = action_meta(a).ctx;
     for (KeyChord c : next[a]) {
-        while (const auto other = next.conflict(c, ctx, a)) std::erase(next[*other], c);
+        while (const auto other = next.conflict(c, ctx, a)) erase(next[*other], c); // std:: or compat::erase via ADL
     }
     store_->set_keymap(next);
 }
