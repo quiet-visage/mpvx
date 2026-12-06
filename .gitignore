@@ -64,3 +64,12 @@ perf.data*
 *.swo
 *~
 .DS_Store
+
+# Android (docs/android-port-spec.md)
+android/local.env
+android/.gradle/
+android/app/build/
+android/shim/target/
+android/local.properties
+android/build/
+android/.kotlin/

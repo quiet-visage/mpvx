@@ -1,5 +1,11 @@
 version: '3'
 
+# Android pins and per-machine overrides (docs/android-port-spec.md §13). local.env first so it wins.
+dotenv: ['android/local.env', 'android/toolchain.env']
+
+includes:
+  android: ./taskfiles/android.yml
+
 vars:
   PRESET: '{{.PRESET | default "dev-debug"}}'
   BUILD_DIR: 'build/{{.PRESET}}'
@@ -78,3 +84,15 @@ tasks:
     desc: Remove all CMake build directories
     cmds:
       - rm -rf build
+
+  check:symbols:
+    desc: Audit binaries for platform leakage (docs/android-port-spec.md §3.7) — desktop mpvx vs Android libmpvx.so, whichever are built
+    cmds:
+      - |
+        ndkbin="${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        args=""
+        d="build/{{.DESKTOP_PRESET | default "dev-debug"}}/mpvx"; [ -x "$d" ] && args="$args --desktop $d"
+        lib="build/android-arm64-debug/libmpvx.so"
+        [ -f "$lib" ] && args="$args --android $lib $ndkbin/llvm-nm $ndkbin/llvm-strings"
+        [ -n "$args" ] || { echo "Nothing to audit: build the desktop app (task build) or Android (task android:build)" >&2; exit 1; }
+        scripts/check-symbols.sh $args

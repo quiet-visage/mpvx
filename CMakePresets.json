@@ -49,6 +49,51 @@
         "MPVX_ENABLE_WARNINGS": "ON",
         "MPVX_BUILD_TESTS": "ON"
       }
+    },
+    {
+      "name": "android-base",
+      "hidden": true,
+      "inherits": "base",
+      "description": "Android arm64 with clang-p2996 + NDK sysroot (docs/android-port-spec.md \u00a74.5). Use task android:configure.",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/android-clang-p2996.cmake",
+      "cacheVariables": {
+        "MPVX_PLATFORM": "android",
+        "MPVX_ENABLE_CLOUD": "OFF",
+        "MPVX_BUILD_FUZZERS": "OFF",
+        "MPVX_BUILD_TESTS": "ON",
+        "MPVX_ENABLE_WARNINGS": "ON"
+      }
+    },
+    {
+      "name": "android-arm64-debug",
+      "displayName": "Android arm64 (debuggable, optimized)",
+      "inherits": "android-base",
+      "description": "Debuggable APK build. RelWithDebInfo so Slint's Rust runtime and the video path run at speed.",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "android-arm64-release",
+      "displayName": "Android arm64 release",
+      "inherits": "android-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "spike-clang-host",
+      "displayName": "clang-p2996 host (spike S1)",
+      "inherits": "base",
+      "description": "Host build with the Android reflection compiler (docs/android-port-spec.md \u00a74.1)",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/clang-p2996-host.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "MPVX_ENABLE_CLOUD": "OFF",
+        "MPVX_BUILD_FUZZERS": "OFF",
+        "MPVX_BUILD_TESTS": "ON",
+        "MPVX_ENABLE_WARNINGS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -63,6 +108,18 @@
     {
       "name": "dev-sanitize",
       "configurePreset": "dev-sanitize"
+    },
+    {
+      "name": "android-arm64-debug",
+      "configurePreset": "android-arm64-debug"
+    },
+    {
+      "name": "android-arm64-release",
+      "configurePreset": "android-arm64-release"
+    },
+    {
+      "name": "spike-clang-host",
+      "configurePreset": "spike-clang-host"
     }
   ],
   "testPresets": [

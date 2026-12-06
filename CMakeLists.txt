@@ -24,12 +24,41 @@ option(MPVX_ENABLE_WARNINGS "Enable strict compiler warnings" ON)
 option(MPVX_ENABLE_CLOUD "Google Drive support (libcurl + glaze)" ON)
 option(MPVX_BUILD_FUZZERS "Build the config/chord fuzz targets (built-in driver; AFL++ variants with afl-g++-fast)" ${MPVX_BUILD_TESTS})
 
+# Platform backend, selected at configure time (docs/android-port-spec.md §3.3). Only
+# src/platform/${MPVX_PLATFORM}/ is compiled; the other backend never enters the build.
+if(ANDROID)
+    set(_mpvx_default_platform android)
+else()
+    set(_mpvx_default_platform linux)
+endif()
+set(MPVX_PLATFORM ${_mpvx_default_platform} CACHE STRING "Platform backend: linux or android")
+set_property(CACHE MPVX_PLATFORM PROPERTY STRINGS linux android)
+if(NOT MPVX_PLATFORM MATCHES "^(linux|android)$")
+    message(FATAL_ERROR "MPVX_PLATFORM must be linux or android, got '${MPVX_PLATFORM}'")
+endif()
+message(STATUS "mpvx platform backend: ${MPVX_PLATFORM}")
+if(MPVX_PLATFORM STREQUAL "android")
+    # Phase 1 (spec §14): no cloud (needs curl/OpenSSL for Android, Phase 3) and no fuzzers.
+    set(MPVX_ENABLE_CLOUD OFF CACHE BOOL "" FORCE)
+    set(MPVX_BUILD_FUZZERS OFF CACHE BOOL "" FORCE)
+endif()
+
 # Project dependencies managed via CPM and Find modules
 include(cmake/Dependencies.cmake)
 
 # C++26 static reflection (P2996/P3394/P1306) is required (docs/configuration-ui-spec.md §9.1).
+# GCC 16 on desktop; the clang-p2996 fork for Android (docs/android-port-spec.md §4.1).
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set(_mpvx_reflection_default "-freflection")
+else()
+    # The consteval keymap/schema tables need more than clang's default 1M constexpr steps
+    # (GCC's limit is far higher); spike S1.
+    set(_mpvx_reflection_default "-freflection-latest -fconstexpr-steps=67108864")
+endif()
+set(MPVX_REFLECTION_FLAGS "${_mpvx_reflection_default}" CACHE STRING "Compiler flags that enable C++26 reflection")
+separate_arguments(MPVX_REFLECTION_FLAG_LIST UNIX_COMMAND "${MPVX_REFLECTION_FLAGS}")
 include(CheckCXXSourceCompiles)
-set(CMAKE_REQUIRED_FLAGS "-std=c++26 -freflection")
+set(CMAKE_REQUIRED_FLAGS "-std=c++26 ${MPVX_REFLECTION_FLAGS}")
 check_cxx_source_compiles([=[
 #include <meta>
 enum class E { A [[=1]] };
@@ -37,7 +66,8 @@ int main() { static_assert(std::meta::enumerators_of(^^E).size() == 1); }
 ]=] MPVX_HAS_REFLECTION)
 unset(CMAKE_REQUIRED_FLAGS)
 if(NOT MPVX_HAS_REFLECTION)
-    message(FATAL_ERROR "mpvx requires C++26 static reflection (P2996/P3394): GCC 16+ with -freflection")
+    message(FATAL_ERROR "mpvx requires C++26 static reflection (P2996/P3394): GCC 16+ with -freflection, "
+                        "or clang-p2996 (task android:toolchain). Flags tried: ${MPVX_REFLECTION_FLAGS}")
 endif()
 
 # Warning flags definition (applied to our own code)
@@ -61,14 +91,14 @@ endif()
 # ==============================================================================
 # mpvx_core Library (Playback and Media Management)
 # ==============================================================================
-add_library(mpvx_core
+add_library(mpvx_core STATIC
     src/player.cpp
     src/renderer.cpp
     src/library.cpp
     src/watch_history.cpp
     src/fs_util.cpp
     src/fuzzy.cpp
-    src/file_dialog.cpp
+    src/file_filters.cpp
     src/media_meta.cpp
     src/toml_subset.cpp
     src/config.cpp
@@ -77,11 +107,47 @@ add_library(mpvx_core
     src/local_source.cpp
     src/queue.cpp
     src/playlists.cpp
+    src/gl_renderer.cpp
 )
+
+# Platform backends (docs/android-port-spec.md §3.2, §3.3): one definition of each port per platform.
+set(MPVX_PLATFORM_SOURCES_linux
+    src/platform/linux/paths_xdg.cpp
+    src/platform/linux/url_opener_xdg.cpp
+    src/platform/linux/file_dialog_linux.cpp
+)
+set(MPVX_PLATFORM_SOURCES_android
+    src/platform/android/paths_context.cpp
+    src/platform/android/url_opener_intent.cpp
+    src/platform/android/file_dialog_saf.cpp
+    src/platform/android/log_logcat.cpp
+    src/platform/android/gl_context_egl.cpp
+)
+target_sources(mpvx_core PRIVATE ${MPVX_PLATFORM_SOURCES_${MPVX_PLATFORM}})
+
+# Compile-time capabilities (spec §3.4).
+if(MPVX_PLATFORM STREQUAL "android")
+    set(MPVX_CAP_DESKTOP false)
+    set(MPVX_CAP_ANDROID true)
+    set(MPVX_CAP_YTDLP false)
+    set(MPVX_CAP_KEYBOARD_UI false)
+    set(MPVX_CAP_IN_WINDOW_MINI false)
+    set(MPVX_CAP_GL_VIDEO true)
+else()
+    set(MPVX_CAP_DESKTOP true)
+    set(MPVX_CAP_ANDROID false)
+    set(MPVX_CAP_YTDLP true)
+    set(MPVX_CAP_KEYBOARD_UI true)
+    set(MPVX_CAP_IN_WINDOW_MINI true)
+    set(MPVX_CAP_GL_VIDEO false) # desktop switches in the Phase 0 GL renderer change
+endif()
+configure_file(include/mpvx/platform/caps.hpp.in
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/include/mpvx/platform/caps.hpp" @ONLY)
 
 target_include_directories(mpvx_core
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated/include>
         $<INSTALL_INTERFACE:include>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -95,13 +161,16 @@ target_link_libraries(mpvx_core
         ${MPVX_EXTRA_DEPS}
 )
 
-if(TARGET PkgConfig::SYSTEMD)
+if(MPVX_PLATFORM STREQUAL "linux" AND TARGET PkgConfig::SYSTEMD)
     target_link_libraries(mpvx_core PRIVATE PkgConfig::SYSTEMD)
     target_compile_definitions(mpvx_core PRIVATE MPVX_HAVE_PORTAL=1)
 endif()
+if(MPVX_PLATFORM STREQUAL "android")
+    target_link_libraries(mpvx_core PUBLIC log EGL)
+endif()
 
 target_compile_features(mpvx_core PUBLIC cxx_std_26)
-target_compile_options(mpvx_core PUBLIC -freflection)
+target_compile_options(mpvx_core PUBLIC ${MPVX_REFLECTION_FLAG_LIST})
 
 # ==============================================================================
 # mpvx_cloud Library (Google Drive, docs/google-drive-spec.md §3.1, §9.1)
@@ -159,21 +228,26 @@ set(MPVX_APP_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/queue_controller.cpp
 )
 
-add_executable(mpvx
-    src/main.cpp
-    ${MPVX_APP_SOURCES}
-)
+if(MPVX_PLATFORM STREQUAL "android")
+    # Android: the app is a shared library loaded by NativeActivity. Slint's runtime library owns
+    # android_main and calls slint_main(), defined in the Android entry (spec §3.5, §4.2).
+    add_library(mpvx SHARED src/platform/android/entry.cpp)
+    target_link_libraries(mpvx PRIVATE mpvx_core Slint::Slint mpvx::avcodec mpvx_warnings android EGL)
+else()
+    add_executable(mpvx
+        src/main.cpp
+        ${MPVX_APP_SOURCES}
+    )
+    target_link_libraries(mpvx
+        PRIVATE
+            mpvx_core
+            ${MPVX_CLOUD_LIBS}
+            Slint::Slint
+            mpvx_warnings
+    )
+    target_compile_definitions(mpvx PRIVATE ${MPVX_CLOUD_DEFS})
+endif()
 target_include_directories(mpvx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-
-target_link_libraries(mpvx
-    PRIVATE
-        mpvx_core
-        ${MPVX_CLOUD_LIBS}
-        Slint::Slint
-        mpvx_warnings
-)
-target_compile_definitions(mpvx PRIVATE ${MPVX_CLOUD_DEFS})
-
 target_compile_features(mpvx PRIVATE cxx_std_26)
 
 # Slint language edition: slint-project.json is the single source (the LSP and viewer read it
@@ -194,7 +268,7 @@ slint_target_sources(mpvx
 )
 
 # Linker RPATH & rpath-link configuration for Linux
-if(UNIX AND NOT APPLE)
+if(MPVX_PLATFORM STREQUAL "linux")
     set(_DEPS_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.deps/libmpv/lib")
     if(Slint_DIR)
         get_filename_component(_SLINT_DIR "${Slint_DIR}/../.." ABSOLUTE)
@@ -220,6 +294,7 @@ endif()
 include(GNUInstallDirs)
 install(TARGETS mpvx
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
 )
 
 # ==============================================================================

@@ -1,0 +1,256 @@
+# Android build, packaging and device tasks (docs/android-port-spec.md §13).
+# Included from Taskfile.yml under the `android:` namespace. Pinned inputs come from
+# android/toolchain.env; per-machine overrides (ADB_BIN, paths) from android/local.env.
+# Every adb call goes through {{.ADB}}; tasks that open the app on the phone are [interactive].
+version: '3'
+
+vars:
+  JOBS: '{{.JOBS | default "2"}}'
+  PRESET: '{{.PRESET | default "android-arm64-debug"}}'
+  SDK: '{{.ANDROID_SDK_ROOT | default (print (env "HOME") "/Android/Sdk")}}'
+  TOOLS: '{{.ANDROID_TOOLS_DIR | default (print (env "HOME") "/Android/tools")}}'
+  NDK: '{{.SDK}}/ndk/{{.NDK_VERSION}}'
+  NDK_BIN: '{{.NDK}}/toolchains/llvm/prebuilt/linux-x86_64/bin'
+  DEPS: '{{.ROOT_DIR}}/.deps/android'
+  CLANG_PREFIX: '{{.DEPS}}/clang-p2996/install'
+  MPV_PREFIX: '{{.DEPS}}/mpv-android/buildscripts/prefix/arm64'
+  OUT: '{{.ROOT_DIR}}/build/android'
+  JNILIBS: '{{.OUT}}/jniLibs/arm64-v8a'
+  ADB_BIN: '{{.ADB_BIN | default "adb"}}'
+  ADB: '{{.ADB_BIN}}{{if .SERIAL}} -s {{.SERIAL}}{{end}}'
+  DEVICE_TEST_DIR: /data/local/tmp/mpvx-test
+  # Task never overrides a variable already set in the OS environment (PATH), so commands
+  # that need the Android host tools start with `export PATH="{{.TOOLPATH}}"`.
+  TOOLPATH: '{{.TOOLS}}/bin:{{.TOOLS}}/jdk/bin:{{env "HOME"}}/.cargo/bin:{{env "PATH"}}'
+  IMPORT_DIR: /sdcard/Android/data/{{.APP_ID}}/files/import
+  BUILD_DIR: '{{.ROOT_DIR}}/build/{{.PRESET}}'
+  SYMBOLS: '{{.BUILD_DIR}}/symbols'
+  APK: '{{.OUT}}/mpvx-debug.apk'
+  ACTIVITY: '{{.APP_ID}}/dev.mpvx.android.MpvxActivity'
+  LIB_SEARCH: '{{.BUILD_DIR}}:{{.BUILD_DIR}}/_deps/slint-build:{{.MPV_PREFIX}}/lib:{{.NDK}}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android'
+
+env:
+  ANDROID_SDK_ROOT: '{{.SDK}}'
+  ANDROID_HOME: '{{.SDK}}'
+  RUSTUP_TOOLCHAIN: '{{.RUST_TOOLCHAIN}}'
+  ANDROID_NDK_ROOT: '{{.NDK}}'
+  ANDROID_TOOLS_DIR: '{{.TOOLS}}'
+  JAVA_HOME: '{{.TOOLS}}/jdk'
+  JOBS: '{{.JOBS}}'
+  CARGO_BUILD_JOBS: '{{.JOBS}}'
+  MAKEFLAGS: '-j{{.JOBS}}'
+  # Rust (Slint's runtime library) and the cc crate link/compile through the NDK clang driver.
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: '{{.NDK_BIN}}/aarch64-linux-android{{.MIN_SDK}}-clang'
+  CC_aarch64_linux_android: '{{.NDK_BIN}}/aarch64-linux-android{{.MIN_SDK}}-clang'
+  CXX_aarch64_linux_android: '{{.NDK_BIN}}/aarch64-linux-android{{.MIN_SDK}}-clang++'
+  AR_aarch64_linux_android: '{{.NDK_BIN}}/llvm-ar'
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
+
+tasks:
+  # ---------------------------------------------------------------- toolchain
+  doctor:
+    desc: Verify SDK/NDK/JDK/Rust/adb/reflection toolchain against android/toolchain.env (no side effects)
+    silent: true
+    cmds:
+      - |
+        export PATH="{{.TOOLPATH}}"
+        ok=0
+        chk() { if eval "$2" >/dev/null 2>&1; then printf '  ok   %s\n' "$1"; else printf '  MISSING %s  -> %s\n' "$1" "$3"; ok=1; fi; }
+        echo "Android toolchain (pins: android/toolchain.env)"
+        chk "JDK {{.JDK_VERSION}}"        'test -x "{{.TOOLS}}/jdk/bin/javac"'                        "task android:setup"
+        chk "ninja"                        'test -x "{{.TOOLS}}/bin/ninja"'                            "task android:setup"
+        chk "meson"                        'test -x "{{.TOOLS}}/bin/meson"'                            "task android:setup"
+        chk "gperf"                        'test -x "{{.TOOLS}}/bin/gperf"'                            "task android:setup"
+        chk "SDK platform {{.PLATFORM_API}}" 'test -d "{{.SDK}}/platforms/android-{{.PLATFORM_API}}"' "task android:setup"
+        chk "build-tools {{.BUILD_TOOLS}}" 'test -x "{{.SDK}}/build-tools/{{.BUILD_TOOLS}}/zipalign"' "task android:setup"
+        chk "NDK {{.NDK_VERSION}}"         'grep -q "{{.NDK_VERSION}}" "{{.NDK}}/source.properties"'   "task android:setup"
+        chk "Rust {{.RUST_TOOLCHAIN}} + aarch64-linux-android" 'rustup target list --installed --toolchain {{.RUST_TOOLCHAIN}} | grep -q aarch64-linux-android' "task android:setup"
+        chk "clang-p2996 @{{.REFLECT_TOOLCHAIN | trunc 9}}" 'grep -q "{{.REFLECT_TOOLCHAIN}}" "{{.CLANG_PREFIX}}/REVISION"' "task android:toolchain"
+        chk "libc++ (p2996) for aarch64-android" 'test -f "{{.CLANG_PREFIX}}/android/aarch64/lib/libc++.a"' "task android:toolchain"
+        chk "libmpv for arm64"            'test -f "{{.MPV_PREFIX}}/lib/libmpv.so"'                   "task android:deps"
+        chk "Slint source {{.SLINT_VERSION}}" 'test -f "{{.DEPS}}/slint/Cargo.toml"'                  "task android:deps"
+        chk "adb ({{.ADB_BIN | trunc 40}})" '{{.ADB_BIN}} version'                                     "set ADB_BIN in android/local.env"
+        exit $ok
+
+  setup:
+    desc: Install the pinned SDK components, NDK, JDK, Rust target and host build tools (downloads several GB)
+    prompt: This downloads several GB into {{.SDK}}, {{.TOOLS}} and ~/.rustup. Continue?
+    cmds:
+      - scripts/android/setup.sh
+
+  toolchain:
+    desc: Build the pinned clang-p2996 compiler plus its libc++ for host and aarch64-android (hours; cached)
+    status:
+      - grep -q "{{.REFLECT_TOOLCHAIN}}" "{{.CLANG_PREFIX}}/REVISION"
+      - test -f "{{.CLANG_PREFIX}}/android/aarch64/lib/libc++.a"
+    cmds:
+      - export PATH="{{.TOOLPATH}}"; scripts/android/build-clang-p2996.sh "{{.DEPS}}/clang-p2996" "{{.NDK}}" "{{.MIN_SDK}}"
+
+  # ---------------------------------------------------------------- devices
+  _one-device:
+    internal: true
+    silent: true
+    cmds:
+      - |
+        n=$({{.ADB_BIN}} devices | awk 'NR>1 && $2=="device"' | wc -l)
+        if [ -z "{{.SERIAL}}" ] && [ "$n" -gt 1 ]; then echo "More than one device attached: set SERIAL=<serial>" >&2; exit 1; fi
+        if [ "$n" -eq 0 ]; then echo "No device attached (task android:devices)" >&2; exit 1; fi
+
+  devices:
+    desc: List attached devices
+    cmds:
+      - '{{.ADB_BIN}} devices -l'
+
+  # ---------------------------------------------------------------- native deps
+  deps:
+    desc: Build libmpv + ffmpeg + libass + libplacebo for arm64 (mpv-android buildscripts) and fetch Slint source (cached)
+    status:
+      - test -f "{{.MPV_PREFIX}}/lib/libmpv.so"
+      - grep -qx "{{.MPV_ANDROID_REV}}+lavfi-indev" "{{.DEPS}}/mpv-android.stamp"
+      - test -f "{{.DEPS}}/slint/Cargo.toml"
+    cmds:
+      - export PATH="{{.TOOLPATH}}"; scripts/android/build-deps.sh "{{.DEPS}}" "{{.NDK}}" "{{.SDK}}"
+
+  deps:clean:
+    desc: Remove the Android native dependency builds (.deps/android/mpv-android)
+    prompt: Delete {{.DEPS}}/mpv-android (rebuilding takes an hour or more)?
+    cmds:
+      - rm -rf "{{.DEPS}}/mpv-android"
+
+  # ---------------------------------------------------------------- build & package
+  configure:
+    desc: Configure the Android CMake preset (PRESET=android-arm64-debug|android-arm64-release)
+    status:
+      - test -f "{{.BUILD_DIR}}/CMakeCache.txt"
+    cmds:
+      - export PATH="{{.TOOLPATH}}"; cmake --preset "{{.PRESET}}"
+
+  build:
+    desc: Build libmpvx.so, Slint's runtime library and the on-device test binary
+    deps: [configure]
+    cmds:
+      - export PATH="{{.TOOLPATH}}"; cmake --build --preset "{{.PRESET}}" -j {{.JOBS}} --target mpvx mpvx_tests
+
+  apk:
+    desc: Package the debug APK with Gradle (no native build in Gradle; native libs come from the CMake build)
+    deps: [build]
+    cmds:
+      - rm -rf "{{.OUT}}/jniLibs"
+      - scripts/android/stage-libs.sh "{{.JNILIBS}}" "{{.SYMBOLS}}" "{{.NDK_BIN}}/llvm-readelf" "{{.LIB_SEARCH}}" "{{.BUILD_DIR}}/libmpvx.so"
+      - |
+        export PATH="{{.TOOLPATH}}"
+        cd android && ./gradlew --no-daemon -q --max-workers={{.JOBS}} \
+          -Pmpvx.appId={{.APP_ID}} -Pmpvx.agpVersion={{.AGP_VERSION}} -Pmpvx.compileSdk={{.PLATFORM_API}} \
+          -Pmpvx.minSdk={{.MIN_SDK}} -Pmpvx.ndkVersion={{.NDK_VERSION}} -Pmpvx.jniLibsDir="{{.OUT}}/jniLibs" \
+          assembleDebug
+      - cp android/app/build/outputs/apk/debug/app-debug.apk "{{.APK}}"
+      - ls -l "{{.APK}}"
+
+  check:align:
+    desc: Verify every .so in the APK is stored uncompressed, 16 KB-aligned, with 16 KB PT_LOAD alignment
+    cmds:
+      - scripts/android/check-align.py "{{.APK}}"
+
+  # ---------------------------------------------------------------- device
+  install:
+    desc: Install the debug APK on the device
+    deps: [_one-device]
+    cmds:
+      - '{{.ADB}} install -r -t "{{.APK}}"'
+
+  run:
+    desc: "[interactive] Start mpvx on the device (opens the app on the phone)"
+    deps: [_one-device]
+    cmds:
+      - '{{.ADB}} shell am start -W -n {{.ACTIVITY}}'
+
+  stop:
+    desc: Force-stop mpvx on the device
+    deps: [_one-device]
+    cmds:
+      - '{{.ADB}} shell am force-stop {{.APP_ID}}'
+
+  log:
+    desc: Show mpvx logcat (tags mpvx, mpv, slint, crashes). DUMP=1 prints the buffer and exits; CLEAR=1 clears it first
+    deps: [_one-device]
+    cmds:
+      - '{{if .CLEAR}}{{.ADB}} logcat -c{{else}}true{{end}}'
+      - '{{.ADB}} logcat {{if .DUMP}}-d{{end}} -v time -s mpvx:V mpv:V slint:V i_slint:V RustStdoutStderr:V AndroidRuntime:E DEBUG:V libc:E linker:V'
+
+  log:save:
+    desc: Save the current mpvx logcat buffer to build/android/logs/<timestamp>.log
+    deps: [_one-device]
+    cmds:
+      - mkdir -p "{{.OUT}}/logs"
+      - '{{.ADB}} logcat -d -v time > "{{.OUT}}/logs/$(date +%Y%m%d-%H%M%S).log"'
+      - ls -t "{{.OUT}}/logs" | head -1
+
+  crash:
+    desc: Show the crash buffer, symbolized with ndk-stack against build/<preset>/symbols
+    deps: [_one-device]
+    cmds:
+      - '{{.ADB}} logcat -d -b crash | "{{.NDK}}/ndk-stack" -sym "{{.SYMBOLS}}"'
+
+  test:
+    desc: Push and run the Catch2 unit + headless UI tests on the device; JUnit XML goes to build/android/test/
+    deps: [build, _one-device]
+    cmds:
+      - rm -rf "{{.OUT}}/test-stage"
+      - scripts/android/stage-libs.sh "{{.OUT}}/test-stage" "{{.SYMBOLS}}" "{{.NDK_BIN}}/llvm-readelf" "{{.LIB_SEARCH}}" "{{.BUILD_DIR}}/tests/mpvx_tests"
+      - cp -r tests/data "{{.OUT}}/test-stage/data"
+      - '{{.ADB}} shell rm -rf {{.DEVICE_TEST_DIR}}'
+      - '{{.ADB}} push "{{.OUT}}/test-stage" {{.DEVICE_TEST_DIR}}'
+      - mkdir -p "{{.OUT}}/test"
+      - |
+        set +e
+        {{.ADB}} shell "cd {{.DEVICE_TEST_DIR}} && mkdir -p tmp && chmod +x mpvx_tests && LD_LIBRARY_PATH=. TMPDIR={{.DEVICE_TEST_DIR}}/tmp MPVX_TEST_DATA_DIR={{.DEVICE_TEST_DIR}}/data ./mpvx_tests --reporter JUnit::out=junit.xml --reporter console::colour-mode=none {{.CLI_ARGS | default "\"~[linux]\""}}"
+        rc=$?
+        {{.ADB}} pull {{.DEVICE_TEST_DIR}}/junit.xml "{{.OUT}}/test/junit.xml"
+        exit $rc
+
+  push-media:
+    desc: Generate the 1080p H.264/HEVC test clips and push them to the app's import dir (run the app once first)
+    deps: [_one-device]
+    preconditions:
+      # The app must create the folder: one made by adb belongs to `shell` and the app can't enter it.
+      - sh: '{{.ADB}} shell test -d {{.IMPORT_DIR}}'
+        msg: "{{.IMPORT_DIR}} doesn't exist yet: start the app once (task android:run), then retry"
+      - sh: 'test "$({{.ADB}} shell stat -c %U {{.IMPORT_DIR}} | tr -d "\r")" != shell'
+        msg: "{{.IMPORT_DIR}} was made by adb and the app can't read it: task android:clear-data, task android:run, then retry"
+    cmds:
+      - scripts/android/make-media-clips.sh "{{.OUT}}/media"
+      - '{{.ADB}} push "{{.OUT}}/media/clip-1080p.mp4" "{{.OUT}}/media/clip-1080p-hevc.mp4" {{.IMPORT_DIR}}/'
+      - '{{.ADB}} shell ls -l {{.IMPORT_DIR}}'
+
+  prop:
+    desc: Set a debug switch, debug.mpvx.<NAME> (NAME=file|hwdec|mpvlog|mpvopts VALUE=...; empty VALUE clears it)
+    deps: [_one-device]
+    requires:
+      vars: [NAME]
+    preconditions:
+      - sh: echo "file hwdec mpvlog mpvopts" | tr ' ' '\n' | grep -qx "{{.NAME}}"
+        msg: "NAME must be one of: file hwdec mpvlog mpvopts"
+    cmds:
+      - "{{.ADB}} shell setprop debug.mpvx.{{.NAME}} \"'{{.VALUE}}'\""
+
+  screenshot:
+    desc: Save a device screenshot to build/android/shots/<timestamp>.png
+    deps: [_one-device]
+    cmds:
+      - mkdir -p "{{.OUT}}/shots"
+      - '{{.ADB}} exec-out screencap -p > "{{.OUT}}/shots/$(date +%Y%m%d-%H%M%S).png"'
+      - ls -t "{{.OUT}}/shots" | head -1
+
+  uninstall:
+    desc: Uninstall mpvx from the device (deletes its data)
+    prompt: Uninstall {{.APP_ID}} and delete its data on the device?
+    deps: [_one-device]
+    cmds:
+      - '{{.ADB}} uninstall {{.APP_ID}}'
+
+  clear-data:
+    desc: Clear mpvx's app data on the device
+    prompt: Delete all app data of {{.APP_ID}} on the device?
+    deps: [_one-device]
+    cmds:
+      - '{{.ADB}} shell pm clear {{.APP_ID}}'

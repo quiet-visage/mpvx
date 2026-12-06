@@ -13,7 +13,6 @@ add_executable(mpvx_tests
     test_settings_ui.cpp
     test_renderer_policy.cpp
     test_media_meta.cpp
-    test_file_dialog.cpp
     test_glass_ui.cpp
     test_queue.cpp
     test_end_hud_ui.cpp
@@ -22,8 +21,15 @@ add_executable(mpvx_tests
     test_queue_ui.cpp
     ${MPVX_APP_SOURCES}
 )
+# Platform tests (docs/android-port-spec.md §11.1, T-platform): own platform only.
+if(MPVX_PLATFORM STREQUAL "linux")
+    target_sources(mpvx_tests PRIVATE test_file_dialog.cpp)
+else()
+    # libslint_cpp.so references the app's slint_main(); the test binary provides an empty one.
+    target_sources(mpvx_tests PRIVATE support/android_test_main.cpp)
+endif()
+target_include_directories(mpvx_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 if(MPVX_ENABLE_CLOUD)
-    target_include_directories(mpvx_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_sources(mpvx_tests PRIVATE
         support/fake_google.cpp
         test_cloud_json.cpp
@@ -69,7 +75,7 @@ slint_target_sources(mpvx_tests
 )
 unset(SLINT_COMPILER_ENV_VARS)
 
-if(UNIX AND NOT APPLE)
+if(MPVX_PLATFORM STREQUAL "linux")
     set(_DEPS_LIB_DIR "${CMAKE_SOURCE_DIR}/.deps/libmpv/lib")
     get_target_property(_SLINT_LOC Slint::Slint IMPORTED_LOCATION)
     if(_SLINT_LOC)
@@ -93,6 +99,10 @@ if(MPVX_BUILD_FUZZERS)
 endif()
 
 include(CTest)
+if(CMAKE_CROSSCOMPILING)
+    # The binary runs on the device through `task android:test`, not through ctest.
+    return()
+endif()
 if(EXISTS "${Catch2_SOURCE_DIR}/extras/Catch.cmake")
     list(APPEND CMAKE_MODULE_PATH "${Catch2_SOURCE_DIR}/extras")
     include(Catch)
@@ -106,14 +116,14 @@ endif()
 
 # Compile-fail check: enum_cast between enums with different enumerator names must not build.
 add_test(NAME compile_fail_enum_cast_mismatch
-    COMMAND ${CMAKE_CXX_COMPILER} -std=c++26 -freflection -fsyntax-only
+    COMMAND ${CMAKE_CXX_COMPILER} -std=c++26 ${MPVX_REFLECTION_FLAG_LIST} -fsyntax-only
             -I${CMAKE_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/enum_cast_mismatch.cpp)
 set_tests_properties(compile_fail_enum_cast_mismatch PROPERTIES
     PASS_REGULAR_EXPRESSION "enumerator names differ")
 
 # Compile-fail check: a typo in a default keybind fails the build (spec §8.1, §8.3).
 add_test(NAME compile_fail_bind_typo
-    COMMAND ${CMAKE_CXX_COMPILER} -std=c++26 -freflection -fsyntax-only
+    COMMAND ${CMAKE_CXX_COMPILER} -std=c++26 ${MPVX_REFLECTION_FLAG_LIST} -fsyntax-only
             -I${CMAKE_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/bind_typo.cpp)
 set_tests_properties(compile_fail_bind_typo PROPERTIES
     PASS_REGULAR_EXPRESSION "unknown modifier")
