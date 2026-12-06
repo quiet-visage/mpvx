@@ -227,9 +227,13 @@ Result<void> Player::initialize(const PlayerOptions& options) {
 
     // Configure sensible default options for frontend integration
     mpv_set_option_string(mpv_, "vo", "libmpv");
-    mpv_set_option_string(mpv_, "terminal", "yes");
-    mpv_set_option_string(mpv_, "msg-level", "all=v");
-    mpv_set_option_string(mpv_, "ytdl", "yes");
+    if (options.terminal_log) {
+        mpv_set_option_string(mpv_, "terminal", "yes");
+        mpv_set_option_string(mpv_, "msg-level", "all=v");
+    } else {
+        mpv_set_option_string(mpv_, "terminal", "no");
+    }
+    mpv_set_option_string(mpv_, "ytdl", options.ytdl ? "yes" : "no");
     mpv_set_option_string(mpv_, "keep-open", "yes");
     mpv_set_option_string(mpv_, "idle", "yes");
     mpv_set_option_string(mpv_, "hwdec", options.hwdec.c_str());
@@ -247,6 +251,15 @@ Result<void> Player::initialize(const PlayerOptions& options) {
     mpv_set_option_string(mpv_, "speed", speed.c_str());
     mpv_set_option_string(mpv_, "volume-max", volume_max.c_str());
     mpv_set_option_string(mpv_, "volume", volume.c_str());
+
+    for (const auto& [name, value] : options.extra_options) {
+        if (mpv_set_option_string(mpv_, name.c_str(), value.c_str()) < 0) {
+            std::println(stderr, "[mpvx] mpv option {}={} rejected", name, value);
+        }
+    }
+    if (!options.log_level.empty()) {
+        mpv_request_log_messages(mpv_, options.log_level.c_str());
+    }
 
     int status = mpv_initialize(mpv_);
     if (status < 0) {
@@ -1027,6 +1040,13 @@ void Player::event_loop() {
 
         if (event->event_id == MPV_EVENT_SHUTDOWN) {
             break;
+        }
+        if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
+            const auto* msg = static_cast<const mpv_event_log_message*>(event->data);
+            std::string_view text = msg->text ? msg->text : "";
+            if (text.ends_with('\n')) text.remove_suffix(1);
+            std::println("[mpv/{}] {}: {}", msg->prefix ? msg->prefix : "", msg->level ? msg->level : "", text);
+            continue;
         }
 
         handle_mpv_event(event);
