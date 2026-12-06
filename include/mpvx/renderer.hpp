@@ -93,7 +93,8 @@ public:
     // Stops delivering frames to the frame callback. Call *before* stopping playback:
     // after `stop`, libmpv usually renders one black clear frame, which must not reach
     // the UI. Frames are still rendered (vo_libmpv blocks until every queued frame is
-    // rendered), only their delivery is suppressed.
+    // rendered), only their delivery is suppressed. Once it returns, no frame reaches the
+    // callback until resume_output().
     void suspend_output() noexcept;
 
     // Resumes frame delivery.
@@ -105,6 +106,8 @@ public:
     enum class ResumeFrom : uint8_t { Latest, NextFrame };
     void resume_output(ResumeFrom from = ResumeFrom::Latest) noexcept;
 
+    // The callback runs on the render thread under an internal lock: it must not call back into
+    // this renderer (post to the GUI thread instead).
     void set_frame_callback(FrameCallback callback);
 
     // Mini player 30 fps cap: when enabled, frames rendered less than 29 ms after the last

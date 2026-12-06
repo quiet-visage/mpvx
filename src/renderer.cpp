@@ -100,10 +100,15 @@ void VideoRenderer::request_redraw() noexcept {
 }
 
 void VideoRenderer::suspend_output() noexcept {
-    std::lock_guard lock(latest_frame_mutex_);
-    output_enabled_.store(false, std::memory_order_release);
-    has_frame_.store(false, std::memory_order_release);
-    latest_frame_ = {};
+    {
+        std::lock_guard lock(latest_frame_mutex_);
+        output_enabled_.store(false, std::memory_order_release);
+        has_frame_.store(false, std::memory_order_release);
+        latest_frame_ = {};
+    }
+    // Waits out a delivery already past its output_enabled_ check (render_frame() delivers under
+    // cb_mutex_), so no frame reaches the callback once this returns.
+    std::lock_guard barrier(cb_mutex_);
 }
 
 void VideoRenderer::resume_output(ResumeFrom from) noexcept {
@@ -269,15 +274,11 @@ void VideoRenderer::render_frame() {
     }
     last_handoff_ = now;
 
-    FrameCallback cb;
-    {
-        std::lock_guard lock(cb_mutex_);
-        cb = frame_callback_;
-    }
-
-    if (cb) {
+    // Re-checked here: suspend_output() may have run while mpv was rendering.
+    std::lock_guard lock(cb_mutex_);
+    if (frame_callback_ && output_enabled_.load(std::memory_order_acquire)) {
         frames_delivered_.fetch_add(1, std::memory_order_relaxed);
-        cb(buffer);
+        frame_callback_(buffer);
     }
 }
 
