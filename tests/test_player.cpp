@@ -285,10 +285,17 @@ TEST_CASE("Player A/B Loop state machine", "[player][ab-loop]") {
     REQUIRE(!player.ab_loop_a().has_value());
     REQUIRE(!player.ab_loop_b().has_value());
 
-    char* ab_a_str = mpv_get_property_string(player.handle(), "ab-loop-a");
-    REQUIRE(ab_a_str != nullptr);
-    REQUIRE(std::string(ab_a_str) == "no");
-    mpv_free(ab_a_str);
+    // clear_ab_loop() sets the properties asynchronously; give mpv a moment to apply them.
+    std::string ab_a = "unset";
+    for (int waited = 0; waited <= 2000; waited += 10) {
+        char* ab_a_str = mpv_get_property_string(player.handle(), "ab-loop-a");
+        REQUIRE(ab_a_str != nullptr);
+        ab_a = ab_a_str;
+        mpv_free(ab_a_str);
+        if (ab_a == "no") break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(ab_a == "no");
 
     player.shutdown();
 }
@@ -342,8 +349,8 @@ TEST_CASE("Player Speed, Track, and Aspect controls", "[player][settings]") {
 }
 
 TEST_CASE("Player absolute seek forward and backward", "[player][seek]") {
-    // Generate a 10-second seekable PCM WAV file in /tmp (8000 Hz, mono, 8-bit unsigned PCM)
-    const std::string wav_path = "/tmp/mpvx_test_seek_10s.wav";
+    // Generate a 10-second seekable PCM WAV file in the temp dir (8000 Hz, mono, 8-bit unsigned PCM)
+    const std::string wav_path = (std::filesystem::temp_directory_path() / "mpvx_test_seek_10s.wav").string();
     {
         constexpr uint32_t sample_rate = 8000;
         constexpr uint32_t num_samples = sample_rate * 10; // 10.0 seconds
@@ -580,7 +587,8 @@ TEST_CASE("A file still opening never reports the previous file's position", "[p
     REQUIRE(player.is_opening());
     REQUIRE(player.time_pos() == 0.0);
     REQUIRE(player.duration() == 0.0);
-    for (int i = 0; i < 80 && !player.is_file_loaded(); ++i) {
+    // Loaded on FILE_LOADED; opening ends later, on PLAYBACK_RESTART.
+    for (int i = 0; i < 80 && (!player.is_file_loaded() || player.is_opening()); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
     REQUIRE(player.is_file_loaded());

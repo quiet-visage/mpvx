@@ -1,4 +1,5 @@
 // Up Next: seeing and editing the watch queue (docs/playlists-queue-spec.md §3.9).
+#include "support/slint_testing.hpp"
 #include "app-window.h"
 #include "app/queue_controller.hpp"
 #include "mpvx/queue.hpp"
@@ -18,14 +19,6 @@
 #include <vector>
 
 namespace {
-
-void ensure_slint_testing_backend() {
-    static const bool initialized = []() {
-        slint::cbindgen_private::slint_testing_init_backend();
-        return true;
-    }();
-    (void)initialized;
-}
 
 std::vector<mpvx::QueueItem> episodes(int n) {
     std::vector<mpvx::QueueItem> out;

@@ -2,6 +2,7 @@
 // test_picker_ui.cpp): dual-polarity tokens, glass gating, shared card/grid geometry and the
 // hero stage visibility rules.
 
+#include "support/slint_testing.hpp"
 #include "app-window.h"
 
 #include <private/slint_testing_internal.h>
@@ -18,14 +19,6 @@
 #include <string>
 
 namespace {
-
-void ensure_slint_testing_backend() {
-    static const bool initialized = []() {
-        slint::cbindgen_private::slint_testing_init_backend();
-        return true;
-    }();
-    (void)initialized;
-}
 
 bool same_color(slint::Color a, uint32_t rgb) {
     return a.red() == ((rgb >> 16) & 0xFF) && a.green() == ((rgb >> 8) & 0xFF) && a.blue() == (rgb & 0xFF);

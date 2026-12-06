@@ -42,7 +42,7 @@ void write_dummy_file(const std::filesystem::path& p, std::string_view content =
 
 } // namespace
 
-TEST_CASE("XDG user-dirs.dirs zero-regex parser", "[library][xdg]") {
+TEST_CASE("XDG user-dirs.dirs zero-regex parser", "[library][xdg][linux]") {
     TempDirGuard tmp("xdg");
     const auto home = tmp.path / "home";
     const auto custom_movies = home / "MyMovies";

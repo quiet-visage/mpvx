@@ -1,5 +1,6 @@
 // Add-to-playlist popover, Quick add, Undo and Save queue (docs/playlists-queue-spec.md §5.3–§5.8):
 // the pure picker model, then PlaylistController driving MainWindow with a real store.
+#include "support/slint_testing.hpp"
 #include "app-window.h"
 #include "app/playlist_controller.hpp"
 #include "app/playlist_picker.hpp"
@@ -29,14 +30,6 @@ namespace fs = std::filesystem;
 using mpvx::app::PickerActivation;
 using mpvx::app::PickerRow;
 using mpvx::app::PlaylistPickerModel;
-
-void ensure_slint_testing_backend() {
-    static const bool initialized = []() {
-        slint::cbindgen_private::slint_testing_init_backend();
-        return true;
-    }();
-    (void)initialized;
-}
 
 mpvx::PlaylistSummary summary(std::string id, std::string name, std::size_t count, int64_t changed, bool ro = false) {
     return mpvx::PlaylistSummary{std::move(id), std::move(name), count, changed, ro};

@@ -1,3 +1,4 @@
+#include "support/slint_testing.hpp"
 #include "app/config_bridge.hpp"
 #include "fs_util.hpp"
 #include "mpvx/cloud_uri.hpp"
@@ -129,14 +130,6 @@ struct MigrationRoot {
     RenamedSection playback;
     friend bool operator==(const MigrationRoot&, const MigrationRoot&) = default;
 };
-
-void ensure_slint_testing_backend() {
-    static const bool initialized = []() {
-        slint::cbindgen_private::slint_testing_init_backend();
-        return true;
-    }();
-    (void)initialized;
-}
 
 } // namespace
 
@@ -485,7 +478,7 @@ TEST_CASE("Missing config file loads defaults without writing", "[config][io]") 
     REQUIRE_FALSE(std::filesystem::exists(path));
 }
 
-TEST_CASE("XDG config dir resolution", "[config][io]") {
+TEST_CASE("XDG config dir resolution", "[config][io][linux]") {
     if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && xdg[0] != '\0') {
         REQUIRE(mpvx::resolve_xdg_config_dir("/home/x") == std::filesystem::path(xdg) / "mpvx");
     } else {

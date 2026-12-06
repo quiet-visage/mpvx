@@ -1,6 +1,7 @@
 // Headless Slint UI tests for Settings (docs/configuration-ui-spec.md §11.3), same harness as
 // test_picker_ui.cpp / test_mini_player_ui.cpp.
 
+#include "support/slint_testing.hpp"
 #include "app-window.h"
 #include "app/config_bridge.hpp"
 #include "app/key_controller.hpp"
@@ -28,14 +29,6 @@
 #include <vector>
 
 namespace {
-
-void ensure_slint_testing_backend() {
-    static const bool initialized = []() {
-        slint::cbindgen_private::slint_testing_init_backend();
-        return true;
-    }();
-    (void)initialized;
-}
 
 std::string_view sv(std::u8string_view k) { return {reinterpret_cast<const char*>(k.data()), k.size()}; }
 

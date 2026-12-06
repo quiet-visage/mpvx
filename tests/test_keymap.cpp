@@ -1,3 +1,4 @@
+#include "support/slint_testing.hpp"
 #include "app-window.h"
 #include "app/key_controller.hpp"
 #include "mpvx/config.hpp"
@@ -76,14 +77,6 @@ std::string utf8(char32_t cp) {
 }
 
 std::string_view sv(std::u8string_view k) { return {reinterpret_cast<const char*>(k.data()), k.size()}; }
-
-void ensure_slint_testing_backend() {
-    static const bool initialized = []() {
-        slint::cbindgen_private::slint_testing_init_backend();
-        return true;
-    }();
-    (void)initialized;
-}
 
 } // namespace
 
@@ -170,7 +163,10 @@ TEST_CASE("Chord parse/format round-trip", "[keymap]") {
             const auto c = mpvx::normalize_key(text, bits & 1, bits & 2, bits & 4, bits & 8);
             REQUIRE(c.has_value());
             const std::string s = mpvx::format_chord(*c);
-            REQUIRE(mpvx::parse_chord(s) == *c);
+            // Unwrapped first: libc++'s expected<T>==T constraint recurses under Catch's decomposer.
+            const auto parsed = mpvx::parse_chord(s);
+            REQUIRE(parsed.has_value());
+            REQUIRE(*parsed == *c);
         }
     }
     for (char32_t ch = 0x21; ch < 0x7f; ++ch) {
@@ -180,7 +176,10 @@ TEST_CASE("Chord parse/format round-trip", "[keymap]") {
             const auto c = mpvx::normalize_key(text, bits & 1, bits & 2, bits & 4, bits & 8);
             REQUIRE(c.has_value());
             const std::string s = mpvx::format_chord(*c);
-            REQUIRE(mpvx::parse_chord(s) == *c);
+            // Unwrapped first: libc++'s expected<T>==T constraint recurses under Catch's decomposer.
+            const auto parsed = mpvx::parse_chord(s);
+            REQUIRE(parsed.has_value());
+            REQUIRE(*parsed == *c);
         }
     }
     REQUIRE(mpvx::format_chord(chord("shift+ctrl+n")) == "Ctrl+Shift+N");

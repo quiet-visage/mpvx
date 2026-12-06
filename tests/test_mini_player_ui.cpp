@@ -1,6 +1,7 @@
 // Headless Slint UI tests for the mini player (docs/mini-player-ui-spec.md §10.2).
 // These drive MainWindow directly; the C++ state machine in main.cpp is simulated by
 // handlers that assign view-mode / mini-state the way MiniPlayerController does.
+#include "support/slint_testing.hpp"
 #include "app-window.h"
 #include "app/key_controller.hpp"
 
@@ -22,14 +23,6 @@
 #include <vector>
 
 namespace {
-
-void ensure_slint_testing_backend() {
-    static const bool initialized = []() {
-        slint::cbindgen_private::slint_testing_init_backend();
-        return true;
-    }();
-    (void)initialized;
-}
 
 // Advances Slint's animation clock past any mini player transition and processes timers.
 // Top-corner geometry follows the floating header rail (glass spec §4.4): read the tokens,

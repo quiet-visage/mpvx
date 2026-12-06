@@ -1,4 +1,5 @@
 // Headless Slint UI tests for Google Drive (docs/google-drive-spec.md §12.3).
+#include "support/slint_testing.hpp"
 #include "app-window.h"
 #include "app/cloud_controller.hpp"
 #include "app/config_bridge.hpp"
@@ -19,18 +20,10 @@ using namespace mpvx;
 
 namespace {
 
-void ensure_backend() {
-    static const bool init = [] {
-        slint::cbindgen_private::slint_testing_init_backend();
-        return true;
-    }();
-    (void)init;
-}
-
 struct UiHarness {
     test::CloudTempDir tmp{"ui"};
     test::FakeGoogle g;
-    slint::ComponentHandle<MainWindow> ui = (ensure_backend(), MainWindow::create());
+    slint::ComponentHandle<MainWindow> ui = (ensure_slint_testing_backend(), MainWindow::create());
     std::shared_ptr<ConfigStore> store;
     std::shared_ptr<LibraryService> library = std::make_shared<LibraryService>();
     std::shared_ptr<app::ConfigPersistence> persistence;

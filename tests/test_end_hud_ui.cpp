@@ -1,5 +1,6 @@
 // End-of-video HUD and Autoplay (docs/playlists-queue-spec.md §3.4, §3.7, §4): the decision
 // table, the controller's countdown and the HUD rendered by MainWindow.
+#include "support/slint_testing.hpp"
 #include "app-window.h"
 #include "app/end_hud_controller.hpp"
 #include "mpvx/thread_check.hpp"
@@ -16,14 +17,6 @@
 #include <string>
 
 namespace {
-
-void ensure_slint_testing_backend() {
-    static const bool initialized = []() {
-        slint::cbindgen_private::slint_testing_init_backend();
-        return true;
-    }();
-    (void)initialized;
-}
 
 void advance_ms(int ms) {
     for (int t = 0; t < ms; t += 100) slint::cbindgen_private::slint_mock_elapsed_time(100);
