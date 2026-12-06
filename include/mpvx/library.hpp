@@ -289,6 +289,8 @@ static_assert(sizeof(MpxtHeader) == 16);
     }
 }
 
+// Directory resolvers. Defined per platform: src/platform/linux/paths_xdg.cpp reads the XDG
+// environment; src/platform/android/paths_context.cpp maps them to app-private directories.
 [[nodiscard]] std::filesystem::path resolve_xdg_videos_dir(
     std::string_view env_xdg_videos = {},
     std::string_view user_dirs_content = {},
@@ -507,7 +509,7 @@ public:
     // Persistence on T3 (config.toml, state.toml): atomic, fsync'd, symlink-preserving.
     // A later write to the same path replaces a pending one. Flushed by shutdown().
     void write_file(std::filesystem::path path, std::string data);
-    // Opens `path` with xdg-open, first creating it from `default_content` if it does not exist.
+    // Opens `path` with the platform URL opener (xdg-open on Linux), first creating it from `default_content` if it does not exist.
     // Runs on T3 in order with write_file(), so it never races a pending write to the same path.
     void open_file_creating(std::filesystem::path path, std::string default_content);
 
@@ -526,7 +528,7 @@ public:
     void clear_thumbnail_cache();
     // Size of the thumbnail cache, computed on T3; `on_done` runs on T3.
     void request_thumbnail_cache_size(std::function<void(uint64_t)> on_done);
-    // Opens a file with the desktop's default application (xdg-open).
+    // Opens a file with the default application (platform::UrlOpener; xdg-open on Linux).
     void open_path(std::string_view path);
 
     // Called on T0 inside slint::invoke_from_event_loop to drain coalesced outbox
@@ -676,7 +678,6 @@ private:
     std::atomic<bool> dialog_open_{false};
     std::mutex dialog_mutex_;
     std::jthread dialog_thread_;
-    std::vector<pid_t> spawned_pids_;
 
     // Background worker threads
     std::jthread scanner_thread_;

@@ -1,4 +1,5 @@
 #include "mpvx/library.hpp"
+#include "mpvx/platform/url_opener.hpp"
 
 #include "fs_util.hpp"
 #include "mpvx/cloud_uri.hpp"
@@ -61,20 +62,6 @@ constexpr uint64_t kCrc64Poly = 0xC96C5795D7870F42ULL;
 [[nodiscard]] int64_t now_steady_ms() noexcept {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-}
-
-[[nodiscard]] std::string_view trim_ascii_left(std::string_view sv) noexcept {
-    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r')) {
-        sv.remove_prefix(1);
-    }
-    return sv;
-}
-
-[[nodiscard]] std::string_view trim_ascii_right(std::string_view sv) noexcept {
-    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r')) {
-        sv.remove_suffix(1);
-    }
-    return sv;
 }
 
 [[nodiscard]] bool icase_contains(std::string_view haystack, std::string_view needle) noexcept {
@@ -169,20 +156,6 @@ constexpr uint64_t kCrc64Poly = 0xC96C5795D7870F42ULL;
         return std::format("{:.0f} KB", static_cast<double>(bytes) / static_cast<double>(1ULL << 10));
     }
     return std::format("{} B", bytes);
-}
-
-[[nodiscard]] std::string read_small_file(const std::filesystem::path& p) {
-    std::ifstream ifs(p, std::ios::binary);
-    if (!ifs) return {};
-    std::string out;
-    ifs.seekg(0, std::ios::end);
-    const auto sz = ifs.tellg();
-    if (sz > 0 && sz < 1024 * 1024) {
-        out.resize(static_cast<size_t>(sz));
-        ifs.seekg(0, std::ios::beg);
-        ifs.read(out.data(), sz);
-    }
-    return out;
 }
 
 [[nodiscard]] uint64_t directory_size_bytes(const std::filesystem::path& dir) {
@@ -1531,152 +1504,6 @@ std::optional<uint64_t> parse_cache_key_hex(std::string_view hex) noexcept {
     return val;
 }
 
-std::filesystem::path resolve_xdg_videos_dir(
-    std::string_view env_xdg_videos,
-    std::string_view user_dirs_content,
-    std::string_view home_dir)
-{
-    if (home_dir.empty()) {
-        if (const char* env_home = std::getenv("HOME")) {
-            home_dir = env_home;
-        }
-    }
-    if (env_xdg_videos.empty()) {
-        if (const char* env_vid = std::getenv("XDG_VIDEOS_DIR")) {
-            env_xdg_videos = env_vid;
-        }
-    }
-
-    if (!env_xdg_videos.empty() && env_xdg_videos.front() == '/') {
-        std::filesystem::path p(env_xdg_videos);
-        std::error_code ec;
-        if (std::filesystem::is_directory(p, ec)) {
-            return p;
-        }
-    }
-
-    std::string file_buf;
-    if (user_dirs_content.empty()) {
-        std::filesystem::path cfg_dir;
-        if (const char* xdg_cfg = std::getenv("XDG_CONFIG_HOME"); xdg_cfg && xdg_cfg[0] != '\0') {
-            cfg_dir = xdg_cfg;
-        } else if (!home_dir.empty()) {
-            cfg_dir = std::filesystem::path(home_dir) / ".config";
-        }
-        if (!cfg_dir.empty()) {
-            file_buf = read_small_file(cfg_dir / "user-dirs.dirs");
-            user_dirs_content = file_buf;
-        }
-    }
-
-    constexpr std::string_view kKeyPrefix = "XDG_VIDEOS_DIR=\"";
-    size_t pos = 0;
-    while (pos < user_dirs_content.size()) {
-        const size_t nl = user_dirs_content.find('\n', pos);
-        const std::string_view line = trim_ascii_right(
-            trim_ascii_left(nl == std::string_view::npos
-                                ? user_dirs_content.substr(pos)
-                                : user_dirs_content.substr(pos, nl - pos)));
-        pos = (nl == std::string_view::npos) ? user_dirs_content.size() : (nl + 1);
-
-        if (line.empty() || line.front() == '#') {
-            continue;
-        }
-        if (line.starts_with(kKeyPrefix) && line.size() > kKeyPrefix.size() && line.back() == '"') {
-            std::string_view raw = line.substr(kKeyPrefix.size(), line.size() - kKeyPrefix.size() - 1);
-            std::string expanded;
-            if (raw.starts_with("$HOME/")) {
-                expanded = std::string(home_dir) + std::string(raw.substr(5));
-            } else if (raw == "$HOME") {
-                expanded = std::string(home_dir);
-            } else if (raw.starts_with("${HOME}/")) {
-                expanded = std::string(home_dir) + std::string(raw.substr(7));
-            } else if (raw == "${HOME}") {
-                expanded = std::string(home_dir);
-            } else {
-                expanded = std::string(raw);
-            }
-            if (!expanded.empty()) {
-                std::filesystem::path candidate(expanded);
-                std::error_code ec;
-                if (std::filesystem::is_directory(candidate, ec)) {
-                    return candidate;
-                }
-            }
-        }
-    }
-
-    if (!home_dir.empty()) {
-        std::filesystem::path fallback = std::filesystem::path(home_dir) / "Videos";
-        std::error_code ec;
-        if (std::filesystem::is_directory(fallback, ec)) {
-            return fallback;
-        }
-        return std::filesystem::path(home_dir);
-    }
-    return std::filesystem::current_path();
-}
-
-std::filesystem::path resolve_xdg_state_dir(std::string_view home_dir) {
-    if (const char* xdg_state = std::getenv("XDG_STATE_HOME"); xdg_state && xdg_state[0] != '\0') {
-        return std::filesystem::path(xdg_state) / "mpvx";
-    }
-    if (home_dir.empty()) {
-        if (const char* env_home = std::getenv("HOME")) {
-            home_dir = env_home;
-        }
-    }
-    if (!home_dir.empty()) {
-        return std::filesystem::path(home_dir) / ".local" / "state" / "mpvx";
-    }
-    return std::filesystem::temp_directory_path() / "mpvx-state";
-}
-
-std::filesystem::path resolve_xdg_data_dir(std::string_view home_dir) {
-    if (const char* xdg_data = std::getenv("XDG_DATA_HOME"); xdg_data && xdg_data[0] != '\0') {
-        return std::filesystem::path(xdg_data) / "mpvx";
-    }
-    if (home_dir.empty()) {
-        if (const char* env_home = std::getenv("HOME")) {
-            home_dir = env_home;
-        }
-    }
-    if (!home_dir.empty()) {
-        return std::filesystem::path(home_dir) / ".local" / "share" / "mpvx";
-    }
-    return std::filesystem::temp_directory_path() / "mpvx-data";
-}
-
-std::filesystem::path resolve_xdg_config_dir(std::string_view home_dir) {
-    if (const char* xdg_config = std::getenv("XDG_CONFIG_HOME"); xdg_config && xdg_config[0] != '\0') {
-        return std::filesystem::path(xdg_config) / "mpvx";
-    }
-    if (home_dir.empty()) {
-        if (const char* env_home = std::getenv("HOME")) {
-            home_dir = env_home;
-        }
-    }
-    if (!home_dir.empty()) {
-        return std::filesystem::path(home_dir) / ".config" / "mpvx";
-    }
-    return std::filesystem::temp_directory_path() / "mpvx-config";
-}
-
-std::filesystem::path resolve_xdg_cache_dir(std::string_view home_dir) {
-    if (const char* xdg_cache = std::getenv("XDG_CACHE_HOME"); xdg_cache && xdg_cache[0] != '\0') {
-        return std::filesystem::path(xdg_cache) / "mpvx";
-    }
-    if (home_dir.empty()) {
-        if (const char* env_home = std::getenv("HOME")) {
-            home_dir = env_home;
-        }
-    }
-    if (!home_dir.empty()) {
-        return std::filesystem::path(home_dir) / ".cache" / "mpvx";
-    }
-    return std::filesystem::temp_directory_path() / "mpvx-cache";
-}
-
 StringSlice normalize_video_title_to(std::string_view filename, StringArena& arena) {
     const auto dot = filename.rfind('.');
     if (dot != std::string_view::npos && dot > 0) {
@@ -2744,16 +2571,8 @@ void LibraryService::request_thumbnail_cache_size(std::function<void(uint64_t)> 
 }
 
 void LibraryService::open_path(std::string_view path) {
-    reap_spawned_children();
     if (path.empty()) return;
-    std::string target(path);
-    char prog[] = "xdg-open";
-    char* argv[] = {prog, target.data(), nullptr};
-    pid_t pid = -1;
-    if (posix_spawnp(&pid, "xdg-open", nullptr, nullptr, argv, environ) == 0 && pid > 0) {
-        std::lock_guard lock(dialog_mutex_);
-        spawned_pids_.push_back(pid);
-    }
+    (void)platform::UrlOpener{}.open(path);
 }
 
 void LibraryService::navigate(LibraryNavKind kind, std::string folder_path) {
@@ -3087,28 +2906,15 @@ void LibraryService::open_media_file_dialog(
 }
 
 void LibraryService::reap_spawned_children() {
-    std::lock_guard lock(dialog_mutex_);
-    std::erase_if(spawned_pids_, [](pid_t pid) {
-        int status = 0;
-        const pid_t res = waitpid(pid, &status, WNOHANG);
-        return res == pid || (res < 0 && errno != EINTR);
-    });
+    platform::UrlOpener{}.reap();
 }
 
 void LibraryService::reveal_in_file_manager(std::string_view path) {
-    reap_spawned_children();
     if (path.empty()) return;
     std::filesystem::path p(path);
     std::string parent = p.has_parent_path() ? p.parent_path().string() : p.string();
     if (parent.empty()) return;
-
-    char prog[] = "xdg-open";
-    char* argv[] = {prog, parent.data(), nullptr};
-    pid_t pid = -1;
-    if (posix_spawnp(&pid, "xdg-open", nullptr, nullptr, argv, environ) == 0 && pid > 0) {
-        std::lock_guard lock(dialog_mutex_);
-        spawned_pids_.push_back(pid);
-    }
+    (void)platform::UrlOpener{}.open(parent);
 }
 
 bool LibraryService::take_ui_flush_slot_locked() {
