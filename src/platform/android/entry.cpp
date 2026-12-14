@@ -1,146 +1,102 @@
-// Android composition root (docs/android-port-spec.md §3.5, §5.1), Phase 1 "hello video".
+// Android composition root (docs/android-port-spec.md §3.5, §5.1).
 //
 // Startup: MpvxActivity (Kotlin) loads libmpvx.so, which records the JavaVM in JNI_OnLoad, then
-// hands over the app directories through nativeInit() before NativeActivity starts. Slint's
-// runtime library (libslint_cpp.so) owns android_main: it installs the Android platform and calls
-// slint_main() below on the native app thread, which is the Slint GUI thread.
+// hands over the activity, its directories and the launch intent's target through nativeInit()
+// before NativeActivity starts. Slint's runtime library (libslint_cpp.so) owns android_main: it
+// installs the Android platform and calls slint_main() below on the native app thread, which is
+// the Slint GUI thread. slint_main() builds the Android ports and runs the portable app.
 //
-// Phase 1 plays one file: debug.mpvx.file if set (task android:prop NAME=file VALUE=...),
-// otherwise <externalFilesDir>/import/clip-1080p.mp4 (task android:push-media).
+// Java -> native events (intents, lifecycle, picture-in-picture, audio interruptions) arrive on
+// the Java UI thread and are posted to the Slint loop, where they reach the app through
+// AppControl.
 #include "android_platform.hpp"
+#include "jni_bridge.hpp"
 
-#include "app-window.h"
-#include "mpvx/gl_renderer.hpp"
-#include "mpvx/platform/gl_context.hpp"
+#include "app/app_run.hpp"
 #include "mpvx/platform/paths.hpp"
 #include "mpvx/player.hpp"
-#include "mpvx/renderer.hpp"
-#include "mpvx/thread_check.hpp"
 
 #include <jni.h>
-#include <mpv/client.h>
+#include <slint.h>
 
-#include <chrono>
-#include <cstdlib>
+#include <atomic>
 #include <filesystem>
-#include <memory>
+#include <mutex>
+#include <optional>
 #include <print>
 #include <string>
 #include <string_view>
+#include <utility>
 
 extern "C" {
 // libavcodec (shared, from the mpv-android build): MediaCodec needs the JavaVM before mpv
 // initializes, or hardware decoding silently falls back to software (spec §5.3.2, C11).
 int av_jni_set_java_vm(void* vm, void* log_ctx);
+// FFmpeg's "content" protocol (ContentResolver.openFileDescriptor through JNI) needs the app's
+// Context as a global reference (spec §6.2).
+int av_jni_set_android_app_ctx(void* app_ctx, void* log_ctx);
 }
 
 namespace {
 
+namespace android = mpvx::platform::android;
+namespace jni = mpvx::platform::android::jni;
+
 struct InitData {
-    JavaVM* vm{nullptr};
     std::string files_dir;
     std::string cache_dir;
     std::string external_files_dir;
+    std::string movies_dir;
+    bool media_granted{false};
     int sdk_int{0};
 };
 InitData g_init;
 
-std::string jstring_to_string(JNIEnv* env, jstring s) {
-    if (s == nullptr) return {};
-    const char* chars = env->GetStringUTFChars(s, nullptr);
-    std::string out = chars != nullptr ? chars : "";
-    if (chars != nullptr) env->ReleaseStringUTFChars(s, chars);
-    return out;
-}
+// Set while app::run() is between on_ready and its return (Slint thread only reads/writes the
+// control; the flag gates posting from the Java thread).
+std::atomic<bool> g_app_ready{false};
+mpvx::app::AppControl g_control; // Slint thread only
 
-std::string mpv_prop(mpv_handle* mpv, const char* name) {
-    char* v = mpv_get_property_string(mpv, name);
-    std::string out = v != nullptr ? v : "n/a";
-    mpv_free(v);
-    return out;
-}
-
-void log_playback_stats(mpv_handle* mpv, const char* tag) {
-    std::println("[mpvx] {}: hwdec-current={} frame-drop-count={} decoder-frame-drop-count={} "
-                 "vo-delayed-frame-count={} estimated-vf-fps={} video-params/w={} video-params/h={} "
-                 "time-pos={} eof-reached={}",
-                 tag, mpv_prop(mpv, "hwdec-current"), mpv_prop(mpv, "frame-drop-count"),
-                 mpv_prop(mpv, "decoder-frame-drop-count"), mpv_prop(mpv, "vo-delayed-frame-count"),
-                 mpv_prop(mpv, "estimated-vf-fps"), mpv_prop(mpv, "video-params/w"),
-                 mpv_prop(mpv, "video-params/h"), mpv_prop(mpv, "time-pos"), mpv_prop(mpv, "eof-reached"));
-}
+// A target that arrived (nativeInit, onNewIntent) before the app was ready.
+std::mutex g_pending_mutex;
+std::string g_pending_target;
 
 std::string prop_or(const char* name, std::string fallback) {
-    auto v = mpvx::platform::android::debug_prop(name);
+    auto v = android::debug_prop(name);
     return v.empty() ? std::move(fallback) : v;
 }
 
-} // namespace
-
-extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
-    g_init.vm = vm;
-    return JNI_VERSION_1_6;
+// Posts `fn` to the Slint loop if the app is running; dropped otherwise (nothing to act on).
+template <class F>
+void post_to_app(F&& fn) {
+    if (!g_app_ready.load()) return;
+    slint::invoke_from_event_loop([fn = std::forward<F>(fn)]() mutable {
+        if (g_app_ready.load()) fn(g_control);
+    });
 }
 
-extern "C" JNIEXPORT void JNICALL Java_dev_mpvx_android_MpvxActivity_nativeInit(
-    JNIEnv* env, jobject /*activity*/, jstring files_dir, jstring cache_dir, jstring external_files_dir, jint sdk_int) {
-    g_init.files_dir = jstring_to_string(env, files_dir);
-    g_init.cache_dir = jstring_to_string(env, cache_dir);
-    g_init.external_files_dir = jstring_to_string(env, external_files_dir);
-    g_init.sdk_int = sdk_int;
-}
-
-extern "C" void slint_main() {
-    namespace platform = mpvx::platform;
-    namespace fs = std::filesystem;
-    platform::android::start_logcat_pipe();
-    std::println("[mpvx] slint_main: sdk={} files={} external={}", g_init.sdk_int, g_init.files_dir,
-                 g_init.external_files_dir);
-
-    {
-        const fs::path files = g_init.files_dir;
-        const fs::path external = g_init.external_files_dir.empty() ? files : fs::path(g_init.external_files_dir);
-        platform::AppDirs dirs;
-        dirs.config = files / "config";
-        dirs.state = files / "state";
-        dirs.data = files / "data";
-        dirs.cache = g_init.cache_dir.empty() ? files / "cache" : fs::path(g_init.cache_dir);
-        dirs.bulk = external;
-        dirs.user_import = external / "import";
-        dirs.default_library_roots = {dirs.user_import.string()};
-        platform::android::set_app_dirs(std::move(dirs));
-    }
-
-    if (g_init.vm != nullptr) {
-        av_jni_set_java_vm(g_init.vm, nullptr);
-    } else {
-        std::println(stderr, "[mpvx] no JavaVM: MediaCodec hardware decoding unavailable");
-    }
-
-    auto ui = MainWindow::create();
-    mpvx::mark_gui_thread();
-    ui->set_view_mode(AppViewMode::Player);
-    ui->set_hud_visible(true);
-
-    auto player = std::make_shared<mpvx::Player>();
-    mpvx::PlayerOptions opts;
-    opts.hwdec = prop_or("hwdec", "mediacodec");
-    opts.ytdl = false;
-    opts.terminal_log = false;
-    opts.log_level = prop_or("mpvlog", "info");
-    const std::string mpvopts = prop_or("mpvopts", "");
-    if (!mpvopts.empty()) std::println("[mpvx] debug.mpvx.mpvopts: {}", mpvopts);
+void adjust_player_options(mpvx::PlayerOptions& opts) {
+    // hwdec: MediaCodec with the AImageReader GL interop (S3); config "auto"/"auto-safe" maps to
+    // it, an explicit choice ("no", "mediacodec-copy") is kept. debug.mpvx.hwdec overrides.
+    if (opts.hwdec.starts_with("auto")) opts.hwdec = "mediacodec";
+    opts.hwdec = prop_or("hwdec", opts.hwdec);
+    opts.ytdl = false;         // no yt-dlp on Android (§7.4)
+    opts.terminal_log = false; // stdout goes to logcat; mpv's own log via log_level
+    opts.log_level = prop_or("mpvlog", "warn");
     opts.extra_options = {
         {"ao", "aaudio,opensles,audiotrack"},
         {"input-default-bindings", "no"},
+        // Demuxer cache (§9): forward 64 MiB, back 16 MiB.
         {"demuxer-max-bytes", "64MiB"},
         {"demuxer-max-back-bytes", "16MiB"},
         {"vd-lavc-film-grain", "cpu"},
         // Bilinear scaling, no dithering or linear-light downscaling: mpv's default scalers cost
-        // ~5 ms per 1080p frame on a Mali-G68, enough to miss 60 fps frames.
+        // ~5 ms per 1080p frame on a Mali-G68, enough to miss 60 fps frames (§5.4).
         {"profile", "fast"},
     };
     // debug.mpvx.mpvopts="key=value,key=value": extra mpv options for tuning on a device.
+    const std::string mpvopts = prop_or("mpvopts", "");
+    if (!mpvopts.empty()) std::println("[mpvx] debug.mpvx.mpvopts: {}", mpvopts);
     for (std::string_view rest = mpvopts; !rest.empty();) {
         const auto comma = rest.find(',');
         const std::string_view item = rest.substr(0, comma);
@@ -149,140 +105,204 @@ extern "C" void slint_main() {
             opts.extra_options.emplace_back(std::string(item.substr(0, eq)), std::string(item.substr(eq + 1)));
         }
     }
-    if (auto res = player->initialize(opts); !res) {
-        std::println(stderr, "[mpvx] player init failed: {}", res.error().message);
+}
+
+} // namespace
+
+extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
+    jni::set_vm(vm);
+    return JNI_VERSION_1_6;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_dev_mpvx_android_MpvxActivity_nativeInit(
+    JNIEnv* env, jobject activity, jstring files_dir, jstring cache_dir, jstring external_files_dir,
+    jstring movies_dir, jboolean media_granted, jint sdk_int, jstring target) {
+    jni::set_activity(env, activity);
+    g_init.files_dir = jni::to_string(env, files_dir);
+    g_init.cache_dir = jni::to_string(env, cache_dir);
+    g_init.external_files_dir = jni::to_string(env, external_files_dir);
+    g_init.movies_dir = jni::to_string(env, movies_dir);
+    g_init.media_granted = media_granted == JNI_TRUE;
+    g_init.sdk_int = sdk_int;
+    std::lock_guard lock(g_pending_mutex);
+    g_pending_target = jni::to_string(env, target);
+}
+
+// onNewIntent (VIEW/SEND while running) and the debug launch target.
+extern "C" JNIEXPORT void JNICALL Java_dev_mpvx_android_MpvxActivity_nativeOpen(JNIEnv* env, jobject /*self*/,
+                                                                               jstring target) {
+    std::string t = jni::to_string(env, target);
+    if (t.empty()) return;
+    if (!g_app_ready.load()) {
+        std::lock_guard lock(g_pending_mutex);
+        g_pending_target = std::move(t);
         return;
     }
+    post_to_app([t = std::move(t)](mpvx::app::AppControl& c) {
+        if (c.open) c.open(t);
+    });
+}
 
-    slint::ComponentWeakHandle<MainWindow> weak_ui(ui);
-    auto renderer = std::make_shared<mpvx::GlVideoRenderer>(
-        player->handle(),
-        [weak_ui](slint::Image image) {
-            if (auto ui = weak_ui.lock()) {
-                (*ui)->set_video_frame(std::move(image));
+// Lifecycle and system events (spec §5.2, §5.4, §8.6). `arg` depends on the event.
+enum class NativeEvent : int {
+    Pause = 0,            // Activity.onPause; arg: keep playing (entering picture-in-picture)
+    Stop = 1,             // Activity.onStop
+    TrimMemory = 2,       // onTrimMemory (RUNNING_LOW or worse)
+    PipChanged = 3,       // arg: in picture-in-picture
+    MediaPermission = 4,  // arg: READ_MEDIA_VIDEO granted
+    AudioInterrupted = 5, // ACTION_AUDIO_BECOMING_NOISY or audio focus loss: pause
+    TogglePause = 6,      // picture-in-picture play/pause action
+};
+
+extern "C" JNIEXPORT void JNICALL Java_dev_mpvx_android_MpvxActivity_nativeOnEvent(JNIEnv* /*env*/, jobject /*self*/,
+                                                                                  jint event, jboolean arg) {
+    const bool flag = arg == JNI_TRUE;
+    switch (static_cast<NativeEvent>(event)) {
+        case NativeEvent::Pause:
+            post_to_app([flag](mpvx::app::AppControl& c) {
+                if (c.app_paused) c.app_paused(flag);
+            });
+            break;
+        case NativeEvent::Stop:
+            post_to_app([flag](mpvx::app::AppControl& c) {
+                if (c.app_stopped) c.app_stopped(flag);
+            });
+            break;
+        case NativeEvent::TrimMemory:
+            post_to_app([](mpvx::app::AppControl& c) {
+                if (c.trim_memory) c.trim_memory();
+            });
+            break;
+        case NativeEvent::PipChanged:
+            post_to_app([flag](mpvx::app::AppControl& c) {
+                if (c.pip_changed) c.pip_changed(flag);
+            });
+            break;
+        case NativeEvent::MediaPermission: {
+            std::string movies;
+            {
+                std::lock_guard lock(g_pending_mutex);
+                movies = g_init.movies_dir;
             }
-        },
-        [weak_ui] {
-            if (auto ui = weak_ui.lock()) (*ui)->window().request_redraw();
-        });
-    if (auto res = renderer->attach(ui->window()); !res) {
-        std::println(stderr, "[mpvx] GL video renderer unavailable: {}", res.error().message);
+            android::set_shared_media(movies, flag);
+            post_to_app([](mpvx::app::AppControl& c) {
+                if (c.default_root_changed) c.default_root_changed();
+            });
+            break;
+        }
+        case NativeEvent::AudioInterrupted:
+            post_to_app([](mpvx::app::AppControl& c) {
+                if (c.pause) c.pause();
+            });
+            break;
+        case NativeEvent::TogglePause:
+            post_to_app([](mpvx::app::AppControl& c) {
+                if (c.toggle_pause) c.toggle_pause();
+            });
+            break;
+    }
+}
+
+extern "C" void slint_main() {
+    namespace fs = std::filesystem;
+    android::start_logcat_pipe();
+    std::println("[mpvx] slint_main: sdk={} files={} external={} movies={} media={}", g_init.sdk_int,
+                 g_init.files_dir, g_init.external_files_dir, g_init.movies_dir, g_init.media_granted);
+
+    {
+        const fs::path files = g_init.files_dir;
+        const fs::path external = g_init.external_files_dir.empty() ? files : fs::path(g_init.external_files_dir);
+        mpvx::platform::AppDirs dirs;
+        dirs.config = files / "config";
+        dirs.state = files / "state";
+        dirs.data = files / "data";
+        dirs.cache = g_init.cache_dir.empty() ? files / "cache" : fs::path(g_init.cache_dir);
+        dirs.bulk = external / "bulk";
+        dirs.user_import = external / "import";
+        dirs.default_library_roots = {dirs.user_import.string()};
+        android::set_app_dirs(std::move(dirs));
+        android::set_shared_media(g_init.movies_dir, g_init.media_granted);
+    }
+    android::configure_fonts(mpvx::platform::Paths{}.dirs().cache.string());
+
+    if (JavaVM* vm = jni::vm()) {
+        av_jni_set_java_vm(vm, nullptr);
+        // Lives as long as the process; FFmpeg keeps the pointer.
+        static jobject app_ctx = [] {
+            JNIEnv* env = jni::env();
+            jobject activity = jni::activity();
+            if (env == nullptr || activity == nullptr) return jobject{nullptr};
+            jclass cls = env->GetObjectClass(activity);
+            jmethodID get = env->GetMethodID(cls, "getApplicationContext", "()Landroid/content/Context;");
+            jobject local = get != nullptr ? env->CallObjectMethod(activity, get) : nullptr;
+            jni::check_exception(env, "getApplicationContext");
+            jobject global = local != nullptr ? env->NewGlobalRef(local) : nullptr;
+            if (local != nullptr) env->DeleteLocalRef(local);
+            env->DeleteLocalRef(cls);
+            return global;
+        }();
+        if (app_ctx == nullptr || av_jni_set_android_app_ctx(app_ctx, nullptr) < 0) {
+            std::println(stderr, "[mpvx] content:// playback unavailable: no application context for FFmpeg");
+        }
+    } else {
+        std::println(stderr, "[mpvx] no JavaVM: MediaCodec hardware decoding unavailable");
     }
 
-    // Render target = largest rectangle of the video's aspect inside the window (as on desktop).
-    auto video_aspect = std::make_shared<double>(0.0);
-    auto fit_target = [weak_ui, renderer, video_aspect] {
-        auto ui = weak_ui.lock();
-        if (!ui) return;
-        const auto size = (*ui)->window().size();
-        const auto [w, h] = mpvx::fit_aspect(static_cast<int>(size.width), static_cast<int>(size.height), *video_aspect);
-        renderer->set_target_size(w, h);
+    mpvx::app::AppPorts ports;
+    ports.renderer_label = "Skia on OpenGL ES (Android)";
+    ports.adjust_player_options = &adjust_player_options;
+    ports.source_factory = [](std::string_view uri) { return android::make_saf_tree_source(uri); };
+    ports.touch_mode = true;
+    ports.playing_changed = [](bool playing) {
+        // Keep-screen-on, audio focus and the PiP play/pause action follow playback (§9, §5.4).
+        jni::call_void("onPlayingChanged", "(Z)V", static_cast<jboolean>(playing ? JNI_TRUE : JNI_FALSE));
+    };
+    ports.video_aspect_changed = [](double aspect) {
+        jni::call_void("onVideoAspectChanged", "(D)V", static_cast<jdouble>(aspect));
+    };
+    ports.player_view_changed = [](bool in_player) {
+        jni::call_void("onPlayerViewChanged", "(Z)V", static_cast<jboolean>(in_player ? JNI_TRUE : JNI_FALSE));
+    };
+    ports.adjust_brightness = [](float delta) {
+        jni::call_void("adjustBrightness", "(F)V", static_cast<jfloat>(delta));
+    };
+    // Background audio (§5.4): MpvxActivity keeps playing on stop and runs PlaybackService.
+    ports.media_title_changed = [](const std::string& title) {
+        JNIEnv* env = jni::env();
+        if (env == nullptr) return;
+        jstring jtitle = jni::to_jstring(env, title);
+        jni::call_void("onMediaTitle", "(Ljava/lang/String;)V", jtitle);
+        env->DeleteLocalRef(jtitle);
+    };
+    ports.background_audio_changed = [](bool enabled) {
+        jni::call_void("onBackgroundAudioChanged", "(Z)V", static_cast<jboolean>(enabled ? JNI_TRUE : JNI_FALSE));
+    };
+    ports.play_audio_in_background = []() { jni::call_void("playAudioInBackground", "()V"); };
+    ports.on_ready = [](mpvx::app::AppControl control) {
+        g_control = std::move(control);
+        g_app_ready.store(true);
+        // A VIEW intent that arrived while the app was starting.
+        std::string late;
+        {
+            std::lock_guard lock(g_pending_mutex);
+            late = std::exchange(g_pending_target, {});
+        }
+        if (!late.empty() && g_control.open) g_control.open(late);
     };
 
-    mpvx::PlayerCallbacks cb;
-    cb.on_file_loaded = [weak_ui](const std::string& filename) {
-        slint::invoke_from_event_loop([weak_ui, filename] {
-            if (auto ui = weak_ui.lock()) {
-                (*ui)->set_has_video(true);
-                (*ui)->set_media_title(slint::SharedString(fs::path(filename).filename().string()));
-            }
-        });
-    };
-    cb.on_video_size = [video_aspect, fit_target](mpvx::VideoDisplaySize size) {
-        slint::invoke_from_event_loop([video_aspect, fit_target, size] {
-            *video_aspect = size.aspect();
-            fit_target();
-        });
-    };
-    cb.on_state_changed = [weak_ui](mpvx::PlaybackState state) {
-        slint::invoke_from_event_loop([weak_ui, state] {
-            if (auto ui = weak_ui.lock()) (*ui)->set_is_playing(state == mpvx::PlaybackState::Playing);
-        });
-    };
-    cb.on_error = [](const std::string& msg) { std::println(stderr, "[mpvx] playback error: {}", msg); };
-    player->set_callbacks(std::move(cb));
+    mpvx::app::AppArgs args;
+    {
+        std::lock_guard lock(g_pending_mutex);
+        args.open_target = std::exchange(g_pending_target, {});
+    }
+    // debug.mpvx.file: play this file at launch (task android:prop NAME=file VALUE=...).
+    if (args.open_target.empty()) {
+        args.open_target = android::debug_prop("file");
+        if (!args.open_target.empty()) std::println(stderr, "[mpvx] opening debug.mpvx.file: {}", args.open_target);
+    }
 
-    ui->on_play_pause_clicked([player] { (void)player->toggle_pause(); });
-
-    // Window size changes (rotation, split screen) and periodic playback stats for logcat.
-    slint::Timer resize_timer;
-    auto last_size = std::make_shared<slint::PhysicalSize>(slint::Size<uint32_t>{0, 0});
-    resize_timer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(250), [weak_ui, last_size, fit_target] {
-        auto ui = weak_ui.lock();
-        if (!ui) return;
-        const auto size = (*ui)->window().size();
-        if (size.width != last_size->width || size.height != last_size->height) {
-            *last_size = size;
-            fit_target();
-        }
-    });
-    slint::Timer stats_timer;
-    auto summary_done = std::make_shared<bool>(false);
-    stats_timer.start(slint::TimerMode::Repeated, std::chrono::seconds(5), [player, renderer, summary_done] {
-        mpv_handle* mpv = player->handle();
-        if (mpv == nullptr) return;
-        log_playback_stats(mpv, "stats");
-        const auto rs = renderer->stats();
-        std::println("[mpvx] renderer: frames_rendered={} contexts_created={} long_gaps={} max_gap_ms={:.1f} "
-                     "max_mpv_ms={:.1f} avg_mpv_ms={:.2f} max_ui_ms={:.1f}",
-                     rs.frames_rendered, rs.contexts_created, rs.long_gaps, rs.max_gap_us / 1000.0,
-                     rs.max_mpv_us / 1000.0, rs.avg_mpv_us / 1000.0, rs.max_ui_us / 1000.0);
-        if (!*summary_done && mpv_prop(mpv, "eof-reached") == "yes") {
-            *summary_done = true;
-            log_playback_stats(mpv, "playback-summary");
-        }
-    });
-
-    // Playback starts once the renderer has an mpv render context (vo=libmpv needs one). When the
-    // context is recreated after the GL surface was lost, the video track is reloaded so mpv's
-    // video output binds to the new context.
-    const std::string file =
-        prop_or("file", (platform::Paths{}.dirs().user_import / "clip-1080p.mp4").string());
-    auto started = std::make_shared<bool>(false);
-    // The file opens paused and starts once its first frame has been painted: the first paint
-    // (shader compilation, texture setup) takes ~100 ms, which would cost a dropped frame.
-    auto start_gate = std::make_shared<slint::Timer>();
-    // Freeing the render context makes mpv drop the video track; it is selected again once a new
-    // context exists (background -> foreground).
-    auto saved_vid = std::make_shared<std::string>();
-    renderer->set_lost_callback([player, saved_vid] {
-        *saved_vid = mpv_prop(player->handle(), "vid");
-        std::println("[mpvx] GL surface lost: video track {} released", *saved_vid);
-    });
-    renderer->set_ready_callback([player, file, started, start_gate, renderer, saved_vid] {
-        if (*started) {
-            if (!saved_vid->empty() && *saved_vid != "no" && *saved_vid != "n/a") {
-                std::println("[mpvx] render context recreated: selecting video track {} again", *saved_vid);
-                const char* vid = saved_vid->c_str(); // mpv copies the value before returning
-                (void)mpv_set_property_async(player->handle(), 0, "vid", MPV_FORMAT_STRING, &vid);
-            }
-            return;
-        }
-        *started = true;
-        std::println("[mpvx] playing {}", file);
-        if (auto res = player->load_file(file); !res) {
-            std::println(stderr, "[mpvx] load_file failed: {}", res.error().message);
-            return;
-        }
-        (void)player->pause();
-        auto first_frame_at = std::make_shared<std::chrono::steady_clock::time_point>();
-        start_gate->start(slint::TimerMode::Repeated, std::chrono::milliseconds(20),
-                          [player, renderer, start_gate, first_frame_at] {
-            if (!player->is_file_loaded() || renderer->frames_rendered() == 0) return;
-            const auto now = std::chrono::steady_clock::now();
-            if (*first_frame_at == std::chrono::steady_clock::time_point{}) *first_frame_at = now;
-            if (now - *first_frame_at < std::chrono::milliseconds(500)) return;
-            start_gate->stop();
-            (void)player->play();
-        });
-    });
-
-    ui->run();
-
-    std::println("[mpvx] event loop finished");
-    log_playback_stats(player->handle(), "exit");
-    stats_timer.stop();
-    resize_timer.stop();
-    renderer->shutdown();
-    player->shutdown();
+    const int rc = mpvx::app::run(ports, args);
+    g_app_ready.store(false);
+    g_control = {};
+    std::println("[mpvx] app finished ({})", rc);
 }

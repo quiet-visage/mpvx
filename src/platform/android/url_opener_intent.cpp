@@ -1,19 +1,20 @@
-// Android UrlOpener backend (docs/android-port-spec.md §3.3). Phase 1 logs the request; Phase 2
-// forwards it to MpvxActivity as Intent.ACTION_VIEW over JNI.
+// Android UrlOpener backend (docs/android-port-spec.md §3.3): Intent.ACTION_VIEW, started by
+// MpvxActivity on its UI thread.
 #include "android_platform.hpp"
+#include "jni_bridge.hpp"
 
 #include "mpvx/platform/url_opener.hpp"
-
-#include <android/log.h>
-
-#include <string>
 
 namespace mpvx::platform {
 
 bool UrlOpener::open(std::string_view target) {
-    const std::string t(target);
-    __android_log_print(ANDROID_LOG_INFO, "mpvx", "UrlOpener: not wired yet (Phase 2), ignoring %s", t.c_str());
-    return false;
+    namespace jni = android::jni;
+    JNIEnv* env = jni::env();
+    if (env == nullptr) return false;
+    jstring j = jni::to_jstring(env, target);
+    const bool ok = jni::call_bool("openUrl", "(Ljava/lang/String;)Z", j);
+    env->DeleteLocalRef(j);
+    return ok;
 }
 
 void UrlOpener::reap() {}

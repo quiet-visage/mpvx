@@ -3,11 +3,14 @@
 // line to __android_log_write (stdout -> INFO, stderr -> WARN, tag "mpvx").
 #include "android_platform.hpp"
 
+#include "mpvx/platform/debug_flag.hpp"
+
 #include <android/log.h>
 #include <sys/system_properties.h>
 #include <unistd.h>
 
 #include <cstdio>
+#include <print>
 #include <string>
 #include <thread>
 
@@ -67,3 +70,16 @@ std::string debug_prop(const char* name) {
 }
 
 } // namespace mpvx::platform::android
+
+namespace mpvx::platform {
+
+// Debug switches (spec §5.6): debug.mpvx.<name> system properties.
+std::optional<std::string> debug_flag(std::string_view name) {
+    const std::string n(name);
+    std::string v = android::debug_prop(n.c_str());
+    if (v.empty()) return std::nullopt;
+    std::println(stderr, "[mpvx] debug switch {} = {}", n, v);
+    return v;
+}
+
+} // namespace mpvx::platform
