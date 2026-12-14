@@ -90,6 +90,7 @@ struct GlVideoRenderer::Impl {
     RedrawCallback request_redraw;
     ReadyCallback on_ready;
     ReadyCallback on_lost;
+    std::function<void()> on_frame;
     std::weak_ptr<Impl> self;
 
     platform::GlContext gl; // private context; every mpv and FBO call runs with it current
@@ -104,6 +105,8 @@ struct GlVideoRenderer::Impl {
     std::atomic<uint64_t> target{pack(1280, 720)};
     std::atomic<bool> alive{true};
     std::atomic<bool> redraw_scheduled{false};
+    std::atomic<bool> output_enabled{true};
+    std::atomic<bool> force_render{false};
     std::atomic<uint64_t> frames_rendered{0};
     // Frame timing (GUI thread writes; stats() reads from the GUI thread too).
     std::chrono::steady_clock::time_point last_frame{};
@@ -204,7 +207,11 @@ struct GlVideoRenderer::Impl {
         if (!gl.make_current()) return;
         const bool resized = ensure_target();
         const uint64_t flags = mpv_render_context_update(ctx);
-        if (resized || (flags & MPV_RENDER_UPDATE_FRAME) != 0) {
+        // Output disabled: the update flags are consumed, so a frame produced meanwhile (libmpv's
+        // clear frame after `stop`) is never drawn later.
+        const bool enabled = output_enabled.load(std::memory_order_acquire);
+        const bool forced = enabled && force_render.exchange(false, std::memory_order_acq_rel);
+        if (enabled && (resized || forced || (flags & MPV_RENDER_UPDATE_FRAME) != 0)) {
             mpv_opengl_fbo target_fbo{.fbo = static_cast<int>(fbo), .w = tex_w, .h = tex_h, .internal_format = 0};
             int flip_y = 0; // texture rows top-down, matching BorrowedOpenGLTextureOrigin::TopLeft
             int block = 0;  // never stall the GUI thread waiting for a frame's display time
@@ -241,6 +248,7 @@ struct GlVideoRenderer::Impl {
             fn.WaitSync(sync, 0, kTimeoutIgnored);
             fn.DeleteSync(sync);
         }
+        if (rendered_this_frame && on_frame) on_frame();
         if (resized && on_image) {
             on_image(slint::Image::create_from_borrowed_gl_2d_rgba_texture(
                 texture, slint::Size<uint32_t>{static_cast<uint32_t>(tex_w), static_cast<uint32_t>(tex_h)},
@@ -324,6 +332,22 @@ void GlVideoRenderer::shutdown() {
     if (!impl_ || !impl_->alive.exchange(false)) return;
     impl_->teardown();
 }
+
+void GlVideoRenderer::render_latest() {
+    if (!impl_->output_enabled.load(std::memory_order_acquire)) return;
+    impl_->force_render.store(true, std::memory_order_release);
+    // request_redraw talks to the window: always from the GUI thread.
+    slint::invoke_from_event_loop([weak = std::weak_ptr(impl_)] {
+        if (auto s = weak.lock(); s && s->alive.load() && s->request_redraw) s->request_redraw();
+    });
+}
+
+void GlVideoRenderer::set_output_enabled(bool enabled, bool render_latest_frame) {
+    impl_->output_enabled.store(enabled, std::memory_order_release);
+    if (enabled && render_latest_frame) render_latest();
+}
+
+void GlVideoRenderer::set_frame_callback(std::function<void()> on_frame) { impl_->on_frame = std::move(on_frame); }
 
 void GlVideoRenderer::set_ready_callback(ReadyCallback on_ready) { impl_->on_ready = std::move(on_ready); }
 

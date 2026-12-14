@@ -60,6 +60,20 @@ public:
     // mpv handle is destroyed.
     void shutdown();
 
+    // Re-renders the current frame on the window's next paint, unless output is disabled.
+    // Thread-safe.
+    void render_latest();
+
+    // While output is disabled, mpv's frames are consumed but not rendered: the texture keeps the
+    // last frame (VideoOutput::suspend_output(), spec §5.3.1). Enabling it with `render_latest`
+    // renders the current frame at once; without it, the next frame mpv produces is the first.
+    // Thread-safe.
+    void set_output_enabled(bool enabled, bool render_latest = false);
+
+    // Called on the GUI thread, from inside the window's paint, after each frame mpv rendered.
+    // It must not change Slint properties directly (post them with invoke_from_event_loop).
+    void set_frame_callback(std::function<void()> on_frame);
+
     void set_ready_callback(ReadyCallback on_ready);
     // Called on the GUI thread just before mpv's render context is freed (GL surface lost, or
     // shutdown()). Freeing it stops mpv's video output, and mpv deselects the video track.
