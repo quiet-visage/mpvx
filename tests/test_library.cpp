@@ -1,3 +1,4 @@
+#include "mpvx/file_dialog.hpp"
 #include "app/queue_builder.hpp"
 #include "mpvx/library.hpp"
 
@@ -1859,4 +1860,20 @@ TEST_CASE("Search: a query matching nothing leaves no videos and no shelves", "[
     REQUIRE(snap);
     REQUIRE(snap->direct_videos.empty());
     REQUIRE(snap->shelves.empty());
+}
+
+TEST_CASE("Document picker MIME types follow the first filter (Android SAF, android-port-spec §6.3)",
+          "[file-dialog][android]") {
+    using mpvx::DialogRequest;
+    REQUIRE(mpvx::picker_mime_types(DialogRequest{.title = "", .directory = false, .start_dir = {},
+                                                  .filters = mpvx::video_file_filters()}) ==
+            std::vector<std::string>{"video/*"});
+    REQUIRE(mpvx::picker_mime_types(DialogRequest{.title = "", .directory = false, .start_dir = {},
+                                                  .filters = mpvx::subtitle_file_filters()}) ==
+            std::vector<std::string>{"*/*"});
+    const auto json = mpvx::picker_mime_types(DialogRequest{
+        .title = "", .directory = false, .start_dir = {}, .filters = {{"OAuth client (JSON)", {"*.json"}}}});
+    REQUIRE(std::ranges::find(json, std::string("application/json")) != json.end());
+    REQUIRE(mpvx::picker_mime_types(DialogRequest{.title = "", .directory = true, .start_dir = {}, .filters = {}}) ==
+            std::vector<std::string>{"*/*"});
 }

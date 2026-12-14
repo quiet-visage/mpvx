@@ -46,6 +46,10 @@ struct DialogResult {
 // directory holding it. Empty for URLs and for paths whose folder does not exist.
 [[nodiscard]] std::string picker_start_dir_for(std::string_view media_path);
 
+// MIME types for a document picker that filters by type instead of by glob (Android's
+// ACTION_OPEN_DOCUMENT, docs/android-port-spec.md §6.3), from the request's first filter.
+[[nodiscard]] std::vector<std::string> picker_mime_types(const DialogRequest& request);
+
 // --- Pure helpers, exposed for tests ---
 
 // "file:///home/a%20b.mkv" -> "/home/a b.mkv". Only local file URIs are accepted.

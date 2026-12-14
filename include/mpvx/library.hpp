@@ -564,7 +564,7 @@ private:
     [[nodiscard]] static std::string home_folder_of(const SourceList& sources);
     // The source holding `folder` (deepest root wins), or a temporary LocalSource for a local
     // folder outside every root (Open Folder…), or nullptr.
-    [[nodiscard]] static std::shared_ptr<LibrarySource> source_for(const SourceList& sources, std::string_view folder);
+    [[nodiscard]] std::shared_ptr<LibrarySource> source_for(const SourceList& sources, std::string_view folder) const;
 
     SourceFactory source_factory_;
     std::function<void(mpv_handle*)> mpv_hook_;

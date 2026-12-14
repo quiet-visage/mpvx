@@ -107,8 +107,29 @@ namespace {
 
 } // namespace
 
+std::optional<std::string> content_media_key(std::string_view uri) {
+    constexpr std::string_view scheme = "content://";
+    if (!uri.starts_with(scheme)) return std::nullopt;
+    const std::string_view rest = uri.substr(scheme.size());
+    const auto slash = rest.find('/');
+    if (slash == std::string_view::npos || slash == 0) return std::string(uri);
+    const std::string_view authority = rest.substr(0, slash);
+    const std::string_view path = rest.substr(slash); // "/tree/T/document/D" or "/document/D"
+    std::string_view doc;
+    if (const auto d = path.rfind("/document/"); d != std::string_view::npos) {
+        // Only the two SAF shapes: /document/D and /tree/T/document/D.
+        if (d == 0 || path.starts_with("/tree/")) doc = path.substr(d + std::string_view("/document/").size());
+    }
+    if (doc.empty() || doc.contains('/')) return std::string(uri);
+    std::string out;
+    out.reserve(scheme.size() + authority.size() + 1 + doc.size());
+    out.append(scheme).append(authority).append("/").append(doc);
+    return out;
+}
+
 std::string history_key_for(std::string_view path) {
     if (path.empty()) return {};
+    if (auto key = content_media_key(path)) return std::move(*key);
     if (is_gdrive_uri(path)) {
         if (auto u = parse_cloud_uri(path); u && u->kind == CloudUriKind::File) {
             return drive_history_key(u->id);

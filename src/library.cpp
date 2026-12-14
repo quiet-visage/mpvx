@@ -2262,8 +2262,9 @@ void LibraryService::attach_media_meta(ThumbnailUpdate& u, bool may_compute) {
 LibraryService::SourceList LibraryService::build_sources(const std::vector<std::string>& roots) const {
     SourceList out;
     for (const std::string& uri : roots) {
-        if (is_gdrive_uri(uri)) {
-            // Kept in config.toml either way; scanned only when the cloud layer provides a source.
+        if (is_gdrive_uri(uri) || uri.contains("://")) {
+            // gdrive:// (cloud layer) and platform URIs such as Android content:// trees. Kept in
+            // config.toml either way; scanned only when a factory provides a source.
             if (source_factory_) {
                 if (auto src = source_factory_(uri)) out.push_back(std::move(src));
             }
@@ -2281,13 +2282,18 @@ std::string LibraryService::home_folder_of(const SourceList& sources) {
     return sources.size() == 1 ? sources.front()->root_uri() : std::string();
 }
 
-std::shared_ptr<LibrarySource> LibraryService::source_for(const SourceList& sources, std::string_view folder) {
+std::shared_ptr<LibrarySource> LibraryService::source_for(const SourceList& sources, std::string_view folder) const {
     std::shared_ptr<LibrarySource> best;
     for (const auto& src : sources) {
         if (src->contains(folder) && (!best || src->root_uri().size() > best->root_uri().size())) best = src;
     }
     if (!best && !folder.empty() && !is_gdrive_uri(folder) && folder.front() == '/') {
         best = std::make_shared<LocalSource>(std::filesystem::path(folder));
+    }
+    // A platform folder outside the roots (Android: a content:// tree opened with Open folder).
+    // The factory is set once before initialize(), like build_sources() reads it.
+    if (!best && !is_gdrive_uri(folder) && folder.contains("://") && source_factory_) {
+        best = source_factory_(folder);
     }
     return best;
 }

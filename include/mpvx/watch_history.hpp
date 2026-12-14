@@ -162,6 +162,13 @@ struct WatchHistoryStats {
 // - local filesystem paths -> canonicalize_local_path(path)
 [[nodiscard]] std::string history_key_for(std::string_view path);
 
+// Media key of an Android content:// URI (docs/android-port-spec.md §6.4, C20). Storage Access
+// Framework document URIs, reached through a tree grant or a single-document grant, become
+// "content://<authority>/<document-id>": the document id is stable across sessions, the tree
+// part is not part of the file's identity. Other content URIs (MediaStore ids) are kept as
+// they are. nullopt if `uri` is not a content:// URI.
+[[nodiscard]] std::optional<std::string> content_media_key(std::string_view uri);
+
 // Strict single-pass TSV parser & deterministic serializer (spec §5.3).
 [[nodiscard]] WatchHistoryMap parse_watch_history(
     std::string_view content,

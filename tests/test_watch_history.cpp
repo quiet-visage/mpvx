@@ -408,3 +408,25 @@ TEST_CASE("Watch history micro-benchmarks against spec §8.3 budgets", "[watch_h
     CHECK(scan_ms < 100.0);
 #endif
 }
+
+TEST_CASE("Content URIs normalise to authority and document id (Android, android-port-spec §6.4)",
+          "[watch_history][media_key]") {
+    using mpvx::content_media_key;
+    using mpvx::history_key_for;
+    // The same document through a tree grant and a single-document grant: one key.
+    const std::string tree = "content://com.android.externalstorage.documents/tree/primary%3AMovies/document/"
+                             "primary%3AMovies%2Fa.mkv";
+    const std::string single = "content://com.android.externalstorage.documents/document/primary%3AMovies%2Fa.mkv";
+    const std::string key = "content://com.android.externalstorage.documents/primary%3AMovies%2Fa.mkv";
+    REQUIRE(content_media_key(tree) == key);
+    REQUIRE(content_media_key(single) == key);
+    REQUIRE(history_key_for(tree) == key);
+    REQUIRE(history_key_for(single) == key);
+    // A tree root and MediaStore ids are kept as they are.
+    const std::string root = "content://com.android.externalstorage.documents/tree/primary%3AMovies";
+    REQUIRE(content_media_key(root) == root);
+    REQUIRE(content_media_key("content://media/external/video/media/42") == "content://media/external/video/media/42");
+    // Not a content URI.
+    REQUIRE_FALSE(content_media_key("/home/a.mkv").has_value());
+    REQUIRE_FALSE(content_media_key("gdrive://acc/file/1").has_value());
+}

@@ -2,6 +2,7 @@
 // The pickers themselves are per platform (src/platform/<p>/file_dialog_*.cpp).
 #include "mpvx/file_dialog.hpp"
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <format>
@@ -60,6 +61,26 @@ std::vector<FileFilter> video_file_filters() {
 
 std::vector<FileFilter> subtitle_file_filters() {
     return {make_filter("Subtitle files", k_subtitle_extensions), all_files_filter()};
+}
+
+std::vector<std::string> picker_mime_types(const DialogRequest& request) {
+    if (request.directory || request.filters.empty() || request.filters.front().globs.empty()) return {"*/*"};
+    bool all_video = true;
+    bool all_json = true;
+    for (const std::string& glob : request.filters.front().globs) {
+        if (!glob.starts_with("*.")) return {"*/*"};
+        std::string ext = glob.substr(2);
+        for (auto& c : ext) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        all_video = all_video && std::ranges::find(k_video_extensions, ext) != k_video_extensions.end();
+        all_json = all_json && ext == "json";
+    }
+    if (all_video) return {"video/*"};
+    // Downloaded JSON files are often typed as plain text or as unknown binary data.
+    if (all_json) return {"application/json", "text/plain", "application/octet-stream"};
+    // Subtitles and other types have no dependable MIME types on Android.
+    return {"*/*"};
 }
 
 std::string picker_start_dir_for(std::string_view media_path) {
