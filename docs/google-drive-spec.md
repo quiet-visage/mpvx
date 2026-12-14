@@ -450,7 +450,7 @@ Today `LibraryConfig` has a single `root`. Before any Drive code lands, it becom
 struct LibraryConfig {
     [[=cfg::label("Library folders"),
       =cfg::help("Folders the library scans. Local folders and Google Drive folders can be mixed. "
-                 "Empty uses your XDG Videos folder."),
+                 "Empty uses the system Videos folder."),
       =cfg::roots{}]]
     std::vector<std::string> roots;   // URIs: absolute local paths or gdrive://… (§3.3); max 32
     // thumbnails, clear_thumbnail_cache, clear_watch_history: unchanged

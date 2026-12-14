@@ -7,6 +7,7 @@
 #include "app/key_controller.hpp"
 #include "app/settings_controller.hpp"
 #include "mpvx/config.hpp"
+#include "mpvx/platform/caps.hpp"
 #include "mpvx/keymap.hpp"
 
 #include <private/slint_testing_internal.h>
@@ -330,7 +331,8 @@ TEST_CASE("Global shortcuts suppressed in Settings", "[ui][settings]") {
 TEST_CASE("Setting rows are generated from the field table", "[ui][settings]") {
     Harness h;
     h.settings->open(mpvx::SettingsPage::Playback);
-    REQUIRE(h.ui->get_settings_rows()->row_count() == 14);  // + 5 Resume fields (watch-history spec §3.4)
+    // + 5 Resume fields (watch-history spec §3.4); + background audio on Android (cfg::android_only)
+    REQUIRE(h.ui->get_settings_rows()->row_count() == (mpvx::platform::caps::android ? 15 : 14));
     const auto seek = field("playback", "seek_step_s");
     auto r = h.row(seek);
     REQUIRE(r.has_value());

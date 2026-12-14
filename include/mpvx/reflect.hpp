@@ -48,6 +48,15 @@ struct custom {};     // section member with its own codec (e.g. [keybinds]); sk
 struct action {      // member type for a Settings button (never stored in the file)
     friend constexpr bool operator==(action, action) = default;
 };
+// Platforms a field exists on (docs/android-port-spec.md §3.4); default: all. Elsewhere the field
+// is neither shown in Settings nor read from or written to config.toml (a key already in the
+// file is kept as is), and the member keeps its default.
+struct platforms {
+    bool desktop = true;
+    bool android = true;
+};
+inline constexpr platforms android_only{.desktop = false, .android = true};
+inline constexpr platforms desktop_only{.desktop = true, .android = false};
 
 } // namespace mpvx::cfg
 

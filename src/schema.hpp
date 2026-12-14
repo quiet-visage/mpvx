@@ -8,6 +8,7 @@
 // and their cfg:: annotations; nothing is written twice.
 
 #include "mpvx/config.hpp"
+#include "mpvx/platform/caps.hpp"
 #include "toml_subset.hpp"
 
 #include <algorithm>
@@ -43,8 +44,19 @@ consteval std::vector<meta::info> sections_of(meta::info root) {
     return out;
 }
 
+// cfg::platforms: does the field exist on the platform this build is for?
+consteval bool on_this_platform(meta::info field) {
+    const auto p = annotation_of<cfg::platforms>(field);
+    if (!p) return true;
+    return platform::caps::android ? p->android : p->desktop;
+}
+
 consteval std::vector<meta::info> fields_of(meta::info section) {
-    return data_members_of(meta::remove_cvref(meta::type_of(section)));
+    std::vector<meta::info> out;
+    for (meta::info f : data_members_of(meta::remove_cvref(meta::type_of(section)))) {
+        if (on_this_platform(f)) out.push_back(f);
+    }
+    return out;
 }
 
 template <typename Root>

@@ -184,6 +184,12 @@ struct PlaybackConfig {
       =cfg::range{0, 10, 1}, =cfg::unit("s")]]
     int autoplay_delay = 0;
 
+    // docs/android-port-spec.md §5.4. Off: the player's headphones button does it on demand.
+    [[=cfg::label("Background audio"),
+      =cfg::help("Keep playing the sound when the screen locks or you leave the app."),
+      =cfg::android_only]]
+    bool background_audio = false;
+
     // docs/watch-history-resume-spec.md §3.4
     [[=cfg::label("Resume where you left off"),
       =cfg::help("Continue partly watched videos from the last position."),
@@ -254,7 +260,7 @@ struct LibraryConfig {
     // URIs: absolute local paths or gdrive://… (docs/google-drive-spec.md §6.1). Replaces the
     // legacy single `root` key, which is migrated on load (src/config.cpp).
     [[=cfg::label("Library folders"),
-      =cfg::help("Folders the library scans. Empty uses your XDG Videos folder."),
+      =cfg::help("Folders the library scans. Empty uses the system Videos folder."),
       =cfg::roots{}]]
     std::vector<std::string> roots;  // empty = resolve_xdg_videos_dir(); at most kMaxLibraryRoots
 

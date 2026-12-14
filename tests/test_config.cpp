@@ -3,6 +3,7 @@
 #include "fs_util.hpp"
 #include "mpvx/cloud_uri.hpp"
 #include "mpvx/config.hpp"
+#include "mpvx/platform/caps.hpp"
 #include "schema.hpp"
 #include "toml_subset.hpp"
 
@@ -209,6 +210,22 @@ TEST_CASE("Field table is generated from the annotations", "[config][reflect]") 
     REQUIRE(mpvx::format_field_value(c, field("playback", "speed")) == "1.25×");
     REQUIRE(mpvx::format_field_value(c, field("playback", "seek_step_s")) == "5 s");
     REQUIRE(mpvx::format_field_value(c, field("video", "hwdec")) == "Auto (safe)");
+}
+
+// docs/android-port-spec.md §3.4: cfg::platforms hides a field where it doesn't exist.
+TEST_CASE("Platform-only fields exist only on their platform", "[config][reflect]") {
+    const auto field = mpvx::find_config_field("playback", "background_audio");
+    const auto r = mpvx::parse_config("[playback]\nbackground_audio = true\n");
+    if constexpr (mpvx::platform::caps::android) {
+        REQUIRE(field.has_value());
+        REQUIRE(mpvx::config_fields()[*field].kind == mpvx::SettingKind::Toggle);
+        REQUIRE(r.config.playback.background_audio);
+    } else {
+        // Not in Settings, not read; the key is kept when the file is written back.
+        REQUIRE_FALSE(field.has_value());
+        REQUIRE_FALSE(r.config.playback.background_audio);
+        REQUIRE(mpvx::serialize_config(r.config, r.passthrough).contains("background_audio = true"));
+    }
 }
 
 TEST_CASE("Grammar: accepted subset", "[config][parse]") {
