@@ -164,6 +164,29 @@ tasks:
     cmds:
       - '{{.ADB}} shell am start -W -n {{.ACTIVITY}}'
 
+  open:
+    desc: "[interactive] Open a file or URL in mpvx through a VIEW intent (FILE=/sdcard/... | content://... | https://...)"
+    deps: [_one-device]
+    requires:
+      vars: [FILE]
+    cmds:
+      - |
+        f="{{.FILE}}"
+        case "$f" in /*) f="file://$f" ;; esac
+        {{.ADB}} shell am start -W -a android.intent.action.VIEW -d "'$f'" -t video/any -n {{.ACTIVITY}}
+
+  process-death:
+    desc: "[interactive] Send mpvx to the background, kill its process as the low-memory killer would, then start it again (spec §5.2)"
+    deps: [_one-device]
+    cmds:
+      - '{{.ADB}} shell input keyevent KEYCODE_HOME'
+      - sleep 3
+      # am kill only kills a process that is in the background and safe to kill, like the LMK.
+      - '{{.ADB}} shell am kill {{.APP_ID}}'
+      - sleep 1
+      - '{{.ADB}} shell pidof {{.APP_ID}} && echo "still running" || echo "process killed"'
+      - '{{.ADB}} shell am start -W -n {{.ACTIVITY}}'
+
   stop:
     desc: Force-stop mpvx on the device
     deps: [_one-device]
@@ -209,7 +232,7 @@ tasks:
         exit $rc
 
   push-media:
-    desc: Generate the 1080p H.264/HEVC test clips and push them to the app's import dir (run the app once first)
+    desc: Generate the test clips (1080p H.264/HEVC, 5 min 720p) and push them to the app's import dir (run the app once first)
     deps: [_one-device]
     preconditions:
       # The app must create the folder: one made by adb belongs to `shell` and the app can't enter it.
@@ -219,17 +242,17 @@ tasks:
         msg: "{{.IMPORT_DIR}} was made by adb and the app can't read it: task android:clear-data, task android:run, then retry"
     cmds:
       - scripts/android/make-media-clips.sh "{{.OUT}}/media"
-      - '{{.ADB}} push "{{.OUT}}/media/clip-1080p.mp4" "{{.OUT}}/media/clip-1080p-hevc.mp4" {{.IMPORT_DIR}}/'
+      - '{{.ADB}} push "{{.OUT}}/media/clip-1080p.mp4" "{{.OUT}}/media/clip-1080p-hevc.mp4" "{{.OUT}}/media/clip-long-720p.mp4" {{.IMPORT_DIR}}/'
       - '{{.ADB}} shell ls -l {{.IMPORT_DIR}}'
 
   prop:
-    desc: Set a debug switch, debug.mpvx.<NAME> (NAME=file|hwdec|mpvlog|mpvopts VALUE=...; empty VALUE clears it)
+    desc: Set a debug switch, debug.mpvx.<NAME> (NAME=file|hwdec|mpvlog|mpvopts|debug_settings|debug_snapshot|… VALUE=...; empty VALUE clears it)
     deps: [_one-device]
     requires:
       vars: [NAME]
     preconditions:
-      - sh: echo "file hwdec mpvlog mpvopts" | tr ' ' '\n' | grep -qx "{{.NAME}}"
-        msg: "NAME must be one of: file hwdec mpvlog mpvopts"
+      - sh: 'echo "{{.NAME}}" | grep -qxE "file|hwdec|mpvlog|mpvopts|debug_[a-z_]+"'
+        msg: "NAME must be file, hwdec, mpvlog, mpvopts or a debug_* switch (platform::debug_flag)"
     cmds:
       - "{{.ADB}} shell setprop debug.mpvx.{{.NAME}} \"'{{.VALUE}}'\""
 

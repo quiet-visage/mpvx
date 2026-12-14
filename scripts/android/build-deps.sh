@@ -22,6 +22,14 @@ fetch() { # fetch <dir> <repo> <rev>
 if [ ! -f "$deps/slint/Cargo.toml" ]; then
   git clone -q --depth 1 --branch "v$SLINT_VERSION" https://github.com/slint-ui/slint "$deps/slint"
 fi
+# Local fixes to the pinned Slint (patches/slint/*.patch); each is applied once.
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+for p in "$repo"/patches/slint/*.patch; do
+  [ -f "$p" ] || continue
+  if git -C "$deps/slint" apply --reverse --check "$p" 2>/dev/null; then continue; fi
+  echo "Applying $(basename "$p") to Slint"
+  git -C "$deps/slint" apply "$p"
+done
 
 # mpv-android buildscripts
 src=$deps/mpv-android

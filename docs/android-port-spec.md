@@ -1,6 +1,6 @@
 # Android Port & Compile-Time Platform Architecture — Technical Specification
 
-> **Document Status:** `IN PROGRESS`: Phase 1 complete on 2026-12-06 (§14.1); pending work in §14.2. (Authored 2026-12-05 after a codebase audit of build, renderer, platform seams and cloud layer.)  
+> **Document Status:** `IN PROGRESS`: Phase 1 complete on 2026-12-06 (§14.1); Phase 2 implemented, device verification pending (§14.3); remaining work in §14.2. (Authored 2026-12-05 after a codebase audit of build, renderer, platform seams and cloud layer.)  
 > **Related Specs:** [Configuration UI Spec](configuration-ui-spec.md) · [Glass Visual Language UI Spec](glass-visual-language-ui-spec.md) · [Mini Player UI Spec](mini-player-ui-spec.md) · [Main Media Controls UI Spec](main-media-controls-ui-spec.md) · [Video Picker UI Spec](video-picker-ui-spec.md) · [Google Drive Spec](google-drive-spec.md) · [Watch History & Resume Spec](watch-history-resume-spec.md) · [Playlists & Watch Queue Spec](playlists-queue-spec.md)  
 > **Target Toolchain & Dependencies:** Desktop unchanged (GCC 16 `-freflection`, Slint `1.19.0`, `libmpv` 2.5). Android: NDK r30 (exact pin in `android/toolchain.env`) with the **clang-p2996** reflection fork and its libc++ as the compiler (commit pinned in `android/toolchain.env`, §4.1), `arm64-v8a`, minSdk 29, Slint built from source with the Android backend and Skia-GL (Rust stable builds Slint's `libslint_cpp.so`; there is no mpvx Rust code), prebuilt `libmpv` from pinned mpv-android buildscripts.
 
@@ -705,7 +705,7 @@ Desktop (GCC 16, `dev-debug`) after the Phase 1 changes: builds; 359 of 360 test
 
 ### 14.2 Pending Work (as of 2026-12-06)
 
-**Recommended next:** finish Phase 0, starting with the `main.cpp` → `app::run` split and the GL renderer on desktop. Most of Phase 2 (paths, picker, lifecycle, touch UI) builds on the shared `app::run` and the `@platform` UI path.
+**Recommended next:** verify Phase 2 on the reference device (§14.3), then the rest of Phase 0 (`check:platform`, Linux-only modules, desktop GL default).
 
 **Phase 1 carry-overs**
 
@@ -715,28 +715,20 @@ Desktop (GCC 16, `dev-debug`) after the Phase 1 changes: builds; 359 of 360 test
 | `compat.hpp` over the 50-line S1 budget | 124 lines, plus about 20 at call sites (§4.1). Delete the stand-ins once the fork's libc++ ships `std::inplace_vector` and `std::function_ref`. |
 | No CPU copy in the mediacodec path (S3) | Confirm with simpleperf; moved to Phase 4 profiling. |
 | `task check` | §16 relies on it building desktop GCC and Android clang-p2996 on every change; it does not exist yet. Only `check:symbols` and `android:check:align` do. |
-| Uncommitted | The Phase 0/1 work is not committed yet. Commit it in small steps, as §16 asks for the `main.cpp` split. |
 
 **Phase 0 remaining**
 
-1. Split `main.cpp` into `src/platform/linux/main.cpp` + `app::run(ports)` (§3.5). Android's `entry.cpp` then calls `app::run` instead of building a player-only window.
-2. The `@platform` Slint path with desktop stubs (§3.6).
-3. `cfg::platforms` and platform-aware config defaults (§3.4).
+1. ~~Split `main.cpp`~~ Done for Phase 2: `src/app/app_run.cpp` (`app::run(AppPorts&, AppArgs)`), `src/platform/linux/main.cpp`, and the Android `entry.cpp` call it (§14.3).
+2. ~~The `@platform` Slint path~~ Done for Phase 2: `ui/platform/{desktop,android}/index.slint`, passed as `LIBRARY_PATHS platform=` to both Slint targets. The LSP needs `libraryPaths: {"platform": "ui/platform/desktop"}` in the editor's Slint settings; `slint-project.json` has no field for it.
+3. `cfg::platforms` and platform-aware config defaults (§3.4). The annotation is done (`cfg::android_only`, `cfg::desktop_only`; `schema::fields_of` skips the field, so it is neither in Settings nor read or written, and a key already in the file is kept). Still to do: marking the desktop-only fields (yt-dlp, renderer, keybinds) and platform-aware defaults.
 4. The `check:platform` lint (§3.7).
 5. Move the D-Bus secrets and the yt-dlp spawn to `src/platform/linux/`.
 6. The portable logging facade, `mpvx/log.hpp` (§5.5).
-7. `GlVideoRenderer` as the desktop default with `SwVideoRenderer` as fallback. Blocker: Slint allows one rendering notifier per window, and `RendererBoot::attach` already registers one; they need to share it.
-8. `platform::debug_flag(name)` replacing the env vars and the Phase 1 `debug.mpvx.*` reads in `entry.cpp` (§5.6).
+7. `GlVideoRenderer` as the desktop default with `SwVideoRenderer` as fallback. The app now sees one `app::VideoOutput` interface (`src/app/video_output_{sw,gl}.cpp`, picked by `caps::gl_video`), so the switch is a CMake change. Blocker unchanged: Slint allows one rendering notifier per window, and `RendererBoot::attach` already registers one; they need to share it.
+8. ~~`platform::debug_flag(name)`~~ Done: `include/mpvx/platform/debug_flag.hpp`; the `MPVX_DEBUG_*` switches in `app_run.cpp` use it (Android: `debug.mpvx.debug_*`). `MPVX_CLOUD_DEBUG` and `SLINT_BACKEND` still read the environment.
 9. The persisted renderer crash guard for Android (§5.3.4).
 
-**Phase 2: usable local player** (scope in §14)
-
-- Storage: app directories (§6.1), the SAF picker and `SafTreeSource` (§6.3), `content://` fds, VIEW/SEND intents, `MediaKey` (§6.4). Run spike S4 first: it decides whether direct `/sdcard/Movies` paths can be used next to SAF.
-- Lifecycle (§5.2): survive process death; library browse and resume keep working.
-- UI (§8): touch mode, `PlayerGestures`, insets, keyboard, density, Back, PiP, keep-screen-on.
-- First on-device tests of touch input and IME (left untested by S2).
-- Audio: audio focus and pausing on `ACTION_AUDIO_BECOMING_NOISY`; a bundled subtitle font (§5.4).
-- Exit: library browse and resume work across process death; T-contract green on device; usable one-handed.
+**Phase 2: usable local player:** implemented, not yet verified on a device. See §14.3.
 
 **Phase 3: cloud and background** (scope in §14)
 
@@ -750,6 +742,80 @@ Desktop (GCC 16, `dev-debug`) after the Phase 1 changes: builds; 359 of 360 test
 - `reduced-effects` for the glass UI, frame-rate hints, APK size (78 MB debug in Phase 1), release signing and `android:apk:release`.
 - Optional SurfaceView path (§5.3.3) if the power targets are missed.
 - Tasks deferred from Phase 1: `debug` (lldb), `selftest`, `bench`, `profile:*`, `sanitize`, `push-lib`, `pull-state`, `wifi`, `mirror`, `record`.
+
+### 14.3 Phase 2 Status (2026-12-06)
+
+**Implemented; the interactive checks are pending.** Automated results on the reference device:
+
+| Check | Result |
+| :--- | :--- |
+| T-unit, T-ui, T-contract on device (`task android:test`) | 277 test cases: 275 passed, 2 skipped (XDG-only, `[linux]`); 18,700 assertions |
+| Desktop (GCC 16, `dev-debug`) | 364 of 365 pass; the failure is the pre-existing `/home` → `/var/home` symlink test (§14.1) |
+| `check:symbols`, `android:check:align` | No leakage; 11/11 libraries 16 KB aligned |
+
+On the device, driven by tasks only (no touch input), 2026-12-06:
+
+| Check | Result |
+| :--- | :--- |
+| Safe-area insets | Pass: nothing under the status bar or the gesture bar |
+| VIEW intent, `file://` (`android:open`) | Pass: plays with `mediacodec` |
+| Process death during playback (`android:process-death`) | Pass: the relaunch opens the library; Continue Watching shows the video with the right time left; opening it logs `resuming at …` |
+
+Fixed during these checks:
+
+- mpv refused the custom `content` stream protocol (FFmpeg already has one); `content://` now goes through FFmpeg's protocol (table above).
+- A recreated activity replayed its launch intent and asked for the media permission again: both now happen on a fresh start only.
+- The sidebar, remembered open, covered 60% of a phone screen: touch mode starts with it closed.
+- `setPictureInPictureParams` failed at start (aspect 0 before a video): skipped until the video size is known; clamped inside 1:2.39–2.39:1 after rounding.
+- `make-media-clips.sh` adds a 5 min clip: the 30 s clips are "watched" before a process-death check can kill them.
+- Slint 1.19's Android backend aborts on `ACTION_SCROLL` (`MotionAction::Scroll => todo!()`): any mouse wheel or touchpad scroll, including one sent through screen mirroring, crashed the app. Fixed in `patches/slint/0001-android-handle-scroll-motion-events.patch` (wheel → `PointerScrolled`, 60 px a step as on winit), which `build-deps.sh` applies to the Slint checkout. Worth sending upstream.
+- Settings rows under 520 px (a phone) squeezed the label and help into a sliver beside the control, a letter or two per line. Every control except a switch now goes under its label on a narrow row (`SettingControl` in `setting-row.slint`), and the folder list fills the row.
+- The debug switches were compiled out of the debuggable APK (RelWithDebInfo defines `NDEBUG`). They now depend on `MPVX_DEBUG_SWITCHES`, on for Debug builds and `android-arm64-debug`; `android:prop` accepts `debug_*` names, and `debug_settings` takes any page name (`library`).
+
+Still needs touch input (maintainer): the steps below.
+
+Prerequisites taken from Phase 0:
+
+- `main.cpp` → `src/app/app_run.cpp` (`app::run(AppPorts&, const AppArgs&)`), `src/platform/linux/main.cpp` (renderer policy, CLI) and `src/platform/android/entry.cpp` (Android ports). Android now runs the whole app: library, settings, queue, playlists.
+- `AppPorts` differs from §3.5. Platform → app: `boot_renderer` (desktop only), `adjust_player_options`, `register_protocols`, `source_factory`, `touch_mode`. App → platform: `playing_changed`, `video_aspect_changed`, `player_view_changed`, `adjust_brightness`. Platform → running app: `AppControl` (`open`, `app_paused`, `app_stopped`, `trim_memory`, `pip_changed`, `pause`, `toggle_pause`, `default_root_changed`). The picker and URL opener stay link-time ports.
+- `app::VideoOutput`: one interface over `VideoRenderer` (desktop) and `GlVideoRenderer` (Android). `GlVideoRenderer` gained output gating (`set_output_enabled`, `render_latest`) and a per-frame callback for `has-video`.
+- `@platform` Slint path and `platform::debug_flag` (§14.2).
+
+Phase 2 scope:
+
+| Item | Implementation |
+| :--- | :--- |
+| App directories (§6.1) | From `MpvxActivity`; `bulk` is `externalFilesDir/bulk`. Default library root: the shared Movies folder once `READ_MEDIA_VIDEO` is granted (asked at first start), else `externalFilesDir/import`. A later grant rebuilds the library (`default_root_changed`). |
+| SAF picker (§6.3) | `file_dialog_saf.cpp` → `MpvxActivity.openDocument` (`ACTION_OPEN_DOCUMENT` / `_TREE`), result via `nativeOnPickerResult`; the grant is persisted. Filters map to MIME types with the portable `picker_mime_types()`. |
+| `content://` (§6.2) | FFmpeg's built-in `content` protocol (`--enable-jni`), which calls `ContentResolver.openFileDescriptor` itself; `entry.cpp` hands it the application Context (`av_jni_set_android_app_ctx`). Every mpv handle (player and thumbnail extractors) gets it, the URI stays the playback URI everywhere, and seeking works. This replaces the `fdclose://` plan. A custom `mpv_stream_cb` protocol can't be used: mpv refuses to register a protocol name FFmpeg already has. The library's own reads use `open_content_fd`. |
+| `SafTreeSource` (§6.2) | `saf_tree_source.cpp` over `DocumentsContract` (`listChildren`, `documentInfo`, `documentPath`, `treeAvailable`). The library sends any non-path root URI and unrooted `content://` folders to the source factory. |
+| `MediaKey` (§6.4) | `content_media_key()` in `history_key_for()`: SAF document URIs, by tree or single grant, become `content://<authority>/<document-id>`. |
+| VIEW/SEND intents (§6.2) | Manifest filters for `content`/`file` video and audio, `http(s)` streams, `SEND` text and video. Targets go to `AppControl::open` (`onNewIntent`) or `AppArgs` (launch). |
+| Lifecycle (§5.2) | `onPause`: progress flushed, playback paused unless in PiP. `onStop`: progress, config and `state.toml` written. `onTrimMemory`: demuxer cache halved. |
+| Touch mode (§8.1) | `Theme.touch-mode`; no window controls; no minimum window size. |
+| Gestures (§8.3) | `ui/platform/android/index.slint` `PlayerGestures`: tap toggles controls, double tap on the side thirds seeks ∓10 s, horizontal drag seeks on release, vertical drag sets volume (right) or window brightness (left), long press plays at 2×, pinch zooms (`ScaleRotateGestureHandler`). |
+| Insets, Back, IME (§8.4, §8.5) | From Slint's Android backend, not Kotlin: `Window.safe-area-insets` (the window shell is inset in touch mode), `Key.Back` (handled as the Back action in `KeyController`; unhandled, the activity finishes), and the soft keyboard. |
+| PiP (§8.6) | Auto-enter on API 31+ (`onUserLeaveHint` below), aspect from the video, a play/pause remote action. The in-window mini player stays; in PiP only the video is drawn (`in-pip`). |
+| Keep screen on (§9) | Only while playing. |
+| Audio (§5.4) | Audio focus requested on play; focus loss and `ACTION_AUDIO_BECOMING_NOISY` pause. |
+| Background audio (§5.4) | `playback.background_audio` (Android only, off by default): locking the screen or leaving the app keeps the sound playing. Off: a headphones button in the player controls does it once (resumes a paused video, holds off PiP, `moveTaskToBack`) until the app is back in front. While hidden, `PlaybackService` (foreground service, `mediaPlayback`) keeps the process from being frozen; its `MediaSession` gives the notification and lock screen play/pause. The video track is released with the surface and reselected on return. Swiping the app from Recents stops playback. |
+| Subtitle fonts (§5.4) | No bundled font: the pinned libass uses fontconfig, so `fonts_android.cpp` writes a `fonts.conf` for `/system/fonts` (cache under `cacheDir`) and sets `FONTCONFIG_FILE`. |
+| T-contract (§11.1) | `tests/platform/contract/test_ports_contract.cpp` (paths, debug switches), run by `task test` and `task android:test`. The test binary sets app directories under `$TMPDIR`. |
+| Tasks | `android:open FILE=…` and `android:process-death`, both `[interactive]`. |
+
+Deviations and limits:
+
+- The 500 ms start gate of Phase 1 (§5.3.4) is gone: the shared play path starts at once, so the first second may drop 1–6 frames.
+- The GL path has no CPU copy of the last frame, so resume stills of the watch history are not captured on Android; library thumbnails still come from the extractors.
+- Continue Watching resolves `content://` entries through tree roots only. Files opened with the single-file picker or an intent resume when opened again, but don't show in Continue Watching.
+- Spike S4 has not run. With the media permission the shared Movies folder is a plain path root (`LocalSource`), which S4 has to confirm.
+
+Verification (maintainer, on the reference device):
+
+1. `task android:apk`, `task android:install`.
+2. `task android:run`: grant media access; browse the library; add a folder with the folder picker; play; check gestures, Back, rotation and the soft keyboard in search.
+3. Home while playing: PiP with play/pause. Unplug headphones: playback pauses.
+4. Share a video from another app (a `content://` URI), and open one with the file picker.
 
 **Decisions needed (§1.4):** O1 distribution channel, O2 form factors, O3 final application ID (placeholder `dev.mpvx.player`), O5 Google sign-in model (before Phase 3).
 

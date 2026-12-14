@@ -70,7 +70,8 @@
       "inherits": "android-base",
       "description": "Debuggable APK build. RelWithDebInfo so Slint's Rust runtime and the video path run at speed.",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "MPVX_DEBUG_SWITCHES": "ON"
       }
     },
     {
