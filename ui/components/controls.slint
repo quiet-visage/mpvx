@@ -32,6 +32,8 @@ export component ControlsBar inherits Rectangle {
     in property <float> ab-loop-b-norm: -1.0;
     in property <[ChapterItem]> chapters: [];
     in property <bool> is-fullscreen: false;
+    // Headphones: keep only the sound playing and leave the app (Android, spec §5.4).
+    in property <bool> background-audio-button: false;
     in-out property <ActivePopover> active-popover: ActivePopover.None;
 
     property <bool> is-dragging-volume: false;
@@ -71,6 +73,7 @@ export component ControlsBar inherits Rectangle {
     callback fullscreen-toggled();
     callback seek-requested(float);
     callback pointer-activity();
+    callback background-audio-clicked();
 
     height: Theme.bottom-gradient-height;
     background: Theme.hud-gradient-bottom;
@@ -96,293 +99,343 @@ export component ControlsBar inherits Rectangle {
         alignment: end;
 
         // --- Row 1: Control Button Clusters ---
-        HorizontalLayout {
+        // Wider than the window (a phone): the row scrolls sideways, play/pause first in view,
+        // with edge fades signalling off-screen controls.
+        Rectangle {
             height: 34px;
-            alignment: space-between;
+            clip: true;
 
-            // Left Cluster
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
+            row1-flick := Flickable {
+                width: 100%;
+                height: 100%;
+                content-width: max(self.width, row1.preferred-width);
+                content-height: self.height;
+                interactive: row1.preferred-width > self.width;
 
-                prev-btn := IconButton {
+                row1 := HorizontalLayout {
+                    width: row1-flick.content-width;
+                    height: 34px;
+                    spacing: 12px;
+                    alignment: space-between;
 
-                    media: true;
-                    icon: @image-url("../assets/icons/skip-back.svg");
-                    tooltip: root.has-prev ? "Previous: " + root.prev-title : "Restart";
-                    clicked => {
-                        root.pointer-activity();
-                        root.prev-clicked();
-                    }
-                }
-
-                play-btn := IconButton {
-
-                    media: true;
-                    icon: root.is-playing
-                        ? @image-url("../assets/icons/pause.svg")
-                        : @image-url("../assets/icons/play.svg");
-                    tooltip: root.is-playing ? "Pause" : "Play";
-                    clicked => {
-                        root.pointer-activity();
-                        root.play-pause-clicked();
-                    }
-                }
-
-                next-btn := IconButton {
-
-                    media: true;
-                    icon: @image-url("../assets/icons/skip-forward.svg");
-                    enabled: root.has-next;
-                    tooltip: root.has-next ? "Next: " + root.next-title : "Next";
-                    clicked => {
-                        root.pointer-activity();
-                        root.next-clicked();
-                    }
-
-                }
-
-                // Volume Button + Inline Expanding Volume Drawer
+                // Left Cluster
                 HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
 
-                    vol-btn := IconButton {
+                    prev-btn := IconButton {
 
                         media: true;
-                        icon: (root.is-muted || root.volume <= 0.5)
-                            ? @image-url("../assets/icons/volume-x.svg")
-                            : (root.volume < 50.0)
-                                ? @image-url("../assets/icons/volume-1.svg")
-                                : @image-url("../assets/icons/volume-2.svg");
-                        tooltip: root.is-muted ? "Unmute" : "Mute";
-                        accept-scroll: true;
+                        icon: @image-url("../assets/icons/skip-back.svg");
+                        tooltip: root.has-prev ? "Previous: " + root.prev-title : "Restart";
                         clicked => {
                             root.pointer-activity();
-                            root.mute-toggled();
+                            root.prev-clicked();
                         }
-                        scrolled(dy) => {
+                    }
+
+                    play-btn := IconButton {
+
+                        media: true;
+                        icon: root.is-playing
+                            ? @image-url("../assets/icons/pause.svg")
+                            : @image-url("../assets/icons/play.svg");
+                        tooltip: root.is-playing ? "Pause" : "Play";
+                        clicked => {
                             root.pointer-activity();
-                            if (dy > 0) {
-                                root.volume-changed(min(root.volume-max, root.volume + root.volume-step));
-                            } else if (dy < 0) {
-                                root.volume-changed(max(0.0, root.volume - root.volume-step));
-                            }
+                            root.play-pause-clicked();
                         }
                     }
 
-                    // Inline Volume Drawer (0px -> 76px)
-                    Rectangle {
-                        width: root.volume-drawer-open ? 76px : 0px;
-                        height: 34px;
-                        clip: true;
-                        animate width { duration: Theme.motion-base; easing: ease-out; }
+                    next-btn := IconButton {
 
-                        Rectangle {
-                            x: 6px;
-                            width: 64px;
-                            height: 4px;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 2px;
-                            background: Theme.seek-track;
-
-                            // Volume Fill
-                            Rectangle {
-                                x: 0px;
-                                width: parent.width * (root.is-muted ? 0.0 : max(0.0, min(1.0, root.volume / 100.0)));
-                                height: 100%;
-                                border-radius: 2px;
-                                background: Theme.seek-fill;
-                            }
-
-                            // Volume Thumb
-                            Rectangle {
-                                width: 10px;
-                                height: 10px;
-                                border-radius: 5px;
-                                x: max(0px, min(parent.width - self.width, parent.width * (root.is-muted ? 0.0 : max(0.0, min(1.0, root.volume / 100.0))) - self.width / 2));
-                                y: (parent.height - self.height) / 2;
-                                background: Theme.seek-fill;
-                            }
+                        media: true;
+                        icon: @image-url("../assets/icons/skip-forward.svg");
+                        enabled: root.has-next;
+                        tooltip: root.has-next ? "Next: " + root.next-title : "Next";
+                        clicked => {
+                            root.pointer-activity();
+                            root.next-clicked();
                         }
 
-                        vol-touch := TouchArea {
-                            mouse-cursor: MouseCursor.pointer;
+                    }
 
-                            pointer-event(event) => {
+                    if root.background-audio-button : IconButton {
+                        media: true;
+                        icon: @image-url("../assets/icons/headphones.svg");
+                        tooltip: "Play audio in the background";
+                        clicked => {
+                            root.pointer-activity();
+                            root.background-audio-clicked();
+                        }
+                    }
+
+                    // Volume Button + Inline Expanding Volume Drawer. Touch mode: hardware keys and
+                    // the volume gesture instead (spec §8.3).
+                    HorizontalLayout {
+                        visible: !Theme.touch-mode;
+                        max-width: Theme.touch-mode ? 0px : 100000px;
+
+                        vol-btn := IconButton {
+
+                            media: true;
+                            icon: (root.is-muted || root.volume <= 0.5)
+                                ? @image-url("../assets/icons/volume-x.svg")
+                                : (root.volume < 50.0)
+                                    ? @image-url("../assets/icons/volume-1.svg")
+                                    : @image-url("../assets/icons/volume-2.svg");
+                            tooltip: root.is-muted ? "Unmute" : "Mute";
+                            accept-scroll: true;
+                            clicked => {
                                 root.pointer-activity();
-                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                                    root.is-dragging-volume = true;
-                                    root.volume-changed(max(0.0, min(100.0, ((self.mouse-x - 6px) / 64px) * 100.0)));
-                                } else if (event.kind == PointerEventKind.move && root.is-dragging-volume) {
-                                    root.volume-changed(max(0.0, min(100.0, ((self.mouse-x - 6px) / 64px) * 100.0)));
-                                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
-                                    root.is-dragging-volume = false;
-                                }
+                                root.mute-toggled();
                             }
-
-                            scroll-event(event) => {
+                            scrolled(dy) => {
                                 root.pointer-activity();
-                                if (event.delta-y > 0px) {
+                                if (dy > 0) {
                                     root.volume-changed(min(root.volume-max, root.volume + root.volume-step));
-                                    return accept;
-                                } else if (event.delta-y < 0px) {
+                                } else if (dy < 0) {
                                     root.volume-changed(max(0.0, root.volume - root.volume-step));
-                                    return accept;
                                 }
-                                return reject;
+                            }
+                        }
+
+                        // Inline Volume Drawer (0px -> 76px)
+                        Rectangle {
+                            width: root.volume-drawer-open ? 76px : 0px;
+                            height: 34px;
+                            clip: true;
+                            animate width { duration: Theme.motion-base; easing: ease-out; }
+
+                            Rectangle {
+                                x: 6px;
+                                width: 64px;
+                                height: 4px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 2px;
+                                background: Theme.seek-track;
+
+                                // Volume Fill
+                                Rectangle {
+                                    x: 0px;
+                                    width: parent.width * (root.is-muted ? 0.0 : max(0.0, min(1.0, root.volume / 100.0)));
+                                    height: 100%;
+                                    border-radius: 2px;
+                                    background: Theme.seek-fill;
+                                }
+
+                                // Volume Thumb
+                                Rectangle {
+                                    width: 10px;
+                                    height: 10px;
+                                    border-radius: 5px;
+                                    x: max(0px, min(parent.width - self.width, parent.width * (root.is-muted ? 0.0 : max(0.0, min(1.0, root.volume / 100.0))) - self.width / 2));
+                                    y: (parent.height - self.height) / 2;
+                                    background: Theme.seek-fill;
+                                }
+                            }
+
+                            vol-touch := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+
+                                pointer-event(event) => {
+                                    root.pointer-activity();
+                                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                        root.is-dragging-volume = true;
+                                        root.volume-changed(max(0.0, min(100.0, ((self.mouse-x - 6px) / 64px) * 100.0)));
+                                    } else if (event.kind == PointerEventKind.move && root.is-dragging-volume) {
+                                        root.volume-changed(max(0.0, min(100.0, ((self.mouse-x - 6px) / 64px) * 100.0)));
+                                    } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                                        root.is-dragging-volume = false;
+                                    }
+                                }
+
+                                scroll-event(event) => {
+                                    root.pointer-activity();
+                                    if (event.delta-y > 0px) {
+                                        root.volume-changed(min(root.volume-max, root.volume + root.volume-step));
+                                        return accept;
+                                    } else if (event.delta-y < 0px) {
+                                        root.volume-changed(max(0.0, root.volume - root.volume-step));
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                        }
+                    }
+
+                    sub-btn := IconButton {
+
+                        media: true;
+                        icon: root.has-subtitles-enabled
+                            ? @image-url("../assets/icons/captions.svg")
+                            : @image-url("../assets/icons/captions-off.svg");
+                        tooltip: "Subtitles";
+                        active: root.active-popover == ActivePopover.Subtitles;
+                        muted: !root.has-subtitles-enabled && root.active-popover != ActivePopover.Subtitles;
+                        clicked => {
+                            root.pointer-activity();
+                            if (root.active-popover == ActivePopover.Subtitles) {
+                                root.active-popover = ActivePopover.None;
+                            } else {
+                                root.active-popover = ActivePopover.Subtitles;
+                            }
+                        }
+                    }
+
+                    audio-btn := IconButton {
+
+                        media: true;
+                        icon: @image-url("../assets/icons/audio-lines.svg");
+                        tooltip: "Audio Tracks";
+                        active: root.active-popover == ActivePopover.Audio;
+                        clicked => {
+                            root.pointer-activity();
+                            if (root.active-popover == ActivePopover.Audio) {
+                                root.active-popover = ActivePopover.None;
+                            } else {
+                                root.active-popover = ActivePopover.Audio;
                             }
                         }
                     }
                 }
 
-                sub-btn := IconButton {
+                // Right Cluster
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
 
-                    media: true;
-                    icon: root.has-subtitles-enabled
-                        ? @image-url("../assets/icons/captions.svg")
-                        : @image-url("../assets/icons/captions-off.svg");
-                    tooltip: "Subtitles";
-                    active: root.active-popover == ActivePopover.Subtitles;
-                    muted: !root.has-subtitles-enabled && root.active-popover != ActivePopover.Subtitles;
-                    clicked => {
-                        root.pointer-activity();
-                        if (root.active-popover == ActivePopover.Subtitles) {
-                            root.active-popover = ActivePopover.None;
-                        } else {
-                            root.active-popover = ActivePopover.Subtitles;
+                    ab-btn := IconButton {
+
+                        media: true;
+                        icon: @image-url("../assets/icons/ab-loop.svg");
+                        tooltip: "A/B Loop";
+                        active: root.ab-loop-state != AbLoopState.Off;
+                        accent: root.ab-loop-state != AbLoopState.Off;
+                        clicked => {
+                            root.pointer-activity();
+                            root.ab-loop-cycled();
+                        }
+                        right-clicked => {
+                            root.pointer-activity();
+                            root.ab-loop-cleared();
                         }
                     }
-                }
 
-                audio-btn := IconButton {
+                    queue-btn := IconButton {
+                        media: true;
+                        icon: @image-url("../assets/icons/list-ordered.svg");
+                        tooltip: "Up Next";
+                        active: root.active-popover == ActivePopover.Queue;
+                        clicked => {
+                            root.pointer-activity();
+                            root.queue-clicked();
+                        }
+                    }
 
-                    media: true;
-                    icon: @image-url("../assets/icons/audio-lines.svg");
-                    tooltip: "Audio Tracks";
-                    active: root.active-popover == ActivePopover.Audio;
-                    clicked => {
-                        root.pointer-activity();
-                        if (root.active-popover == ActivePopover.Audio) {
-                            root.active-popover = ActivePopover.None;
-                        } else {
-                            root.active-popover = ActivePopover.Audio;
+                    playlist-btn := IconButton {
+                        media: true;
+                        icon: @image-url("../assets/icons/list-plus.svg");
+                        tooltip: "Add to playlist";
+                        active: root.active-popover == ActivePopover.AddToPlaylist;
+                        clicked => {
+                            root.pointer-activity();
+                            root.add-to-playlist-clicked();
+                        }
+                    }
+
+                    autoplay-switch := AutoplaySwitch {
+                        checked: root.autoplay;
+                        toggled(v) => {
+                            root.pointer-activity();
+                            root.autoplay-toggled(v);
+                        }
+                    }
+
+                    loop-btn := IconButton {
+
+                        media: true;
+                        icon: root.loop-mode == LoopMode.File
+                            ? @image-url("../assets/icons/repeat-1.svg")
+                            : @image-url("../assets/icons/repeat.svg");
+                        // Playlist mode loops mpvx's queue (§3.5).
+                        tooltip: root.loop-mode == LoopMode.File ? "Loop file"
+                            : root.loop-mode == LoopMode.Playlist ? "Loop queue" : "Loop Mode";
+                        active: root.loop-mode != LoopMode.Off;
+                        accent: root.loop-mode != LoopMode.Off;
+                        clicked => {
+                            root.pointer-activity();
+                            root.loop-mode-cycled();
+                        }
+                    }
+
+                    chapters-btn := IconButton {
+
+                        media: true;
+                        icon: @image-url("../assets/icons/list-video.svg");
+                        tooltip: "Chapters";
+                        active: root.active-popover == ActivePopover.Chapters;
+                        clicked => {
+                            root.pointer-activity();
+                            if (root.active-popover == ActivePopover.Chapters) {
+                                root.active-popover = ActivePopover.None;
+                            } else {
+                                root.active-popover = ActivePopover.Chapters;
+                            }
+                        }
+                    }
+
+                    settings-btn := IconButton {
+
+                        media: true;
+                        icon: @image-url("../assets/icons/settings.svg");
+                        tooltip: "Settings";
+                        active: root.active-popover == ActivePopover.Settings;
+                        clicked => {
+                            root.pointer-activity();
+                            if (root.active-popover == ActivePopover.Settings) {
+                                root.active-popover = ActivePopover.None;
+                            } else {
+                                root.active-popover = ActivePopover.Settings;
+                            }
+                        }
+                    }
+
+                    // Touch mode: the app is always full screen.
+                    fs-btn := IconButton {
+                        visible: !Theme.touch-mode;
+                        width: Theme.touch-mode ? 0px : self.preferred-width;
+
+                        media: true;
+                        icon: root.is-fullscreen
+                            ? @image-url("../assets/icons/minimize-2.svg")
+                            : @image-url("../assets/icons/maximize-2.svg");
+                        tooltip: root.is-fullscreen ? "Exit Fullscreen" : "Fullscreen";
+                        clicked => {
+                            root.pointer-activity();
+                            root.fullscreen-toggled();
                         }
                     }
                 }
             }
+            }
 
-            // Right Cluster
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: end;
+            // Left / right scroll-affordance fades when the row overflows on narrow screens.
+            if row1-flick.content-x < -2px : Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 24px;
+                height: 100%;
+                background: @linear-gradient(90deg, #000000cc 0%, #00000000 100%);
+            }
 
-                ab-btn := IconButton {
-
-                    media: true;
-                    icon: @image-url("../assets/icons/ab-loop.svg");
-                    tooltip: "A/B Loop";
-                    active: root.ab-loop-state != AbLoopState.Off;
-                    accent: root.ab-loop-state != AbLoopState.Off;
-                    clicked => {
-                        root.pointer-activity();
-                        root.ab-loop-cycled();
-                    }
-                    right-clicked => {
-                        root.pointer-activity();
-                        root.ab-loop-cleared();
-                    }
-                }
-
-                queue-btn := IconButton {
-                    media: true;
-                    icon: @image-url("../assets/icons/list-ordered.svg");
-                    tooltip: "Up Next";
-                    active: root.active-popover == ActivePopover.Queue;
-                    clicked => {
-                        root.pointer-activity();
-                        root.queue-clicked();
-                    }
-                }
-
-                playlist-btn := IconButton {
-                    media: true;
-                    icon: @image-url("../assets/icons/list-plus.svg");
-                    tooltip: "Add to playlist";
-                    active: root.active-popover == ActivePopover.AddToPlaylist;
-                    clicked => {
-                        root.pointer-activity();
-                        root.add-to-playlist-clicked();
-                    }
-                }
-
-                autoplay-switch := AutoplaySwitch {
-                    checked: root.autoplay;
-                    toggled(v) => {
-                        root.pointer-activity();
-                        root.autoplay-toggled(v);
-                    }
-                }
-
-                loop-btn := IconButton {
-
-                    media: true;
-                    icon: root.loop-mode == LoopMode.File
-                        ? @image-url("../assets/icons/repeat-1.svg")
-                        : @image-url("../assets/icons/repeat.svg");
-                    // Playlist mode loops mpvx's queue (§3.5).
-                    tooltip: root.loop-mode == LoopMode.File ? "Loop file"
-                        : root.loop-mode == LoopMode.Playlist ? "Loop queue" : "Loop Mode";
-                    active: root.loop-mode != LoopMode.Off;
-                    accent: root.loop-mode != LoopMode.Off;
-                    clicked => {
-                        root.pointer-activity();
-                        root.loop-mode-cycled();
-                    }
-                }
-
-                chapters-btn := IconButton {
-
-                    media: true;
-                    icon: @image-url("../assets/icons/list-video.svg");
-                    tooltip: "Chapters";
-                    active: root.active-popover == ActivePopover.Chapters;
-                    clicked => {
-                        root.pointer-activity();
-                        if (root.active-popover == ActivePopover.Chapters) {
-                            root.active-popover = ActivePopover.None;
-                        } else {
-                            root.active-popover = ActivePopover.Chapters;
-                        }
-                    }
-                }
-
-                settings-btn := IconButton {
-
-                    media: true;
-                    icon: @image-url("../assets/icons/settings.svg");
-                    tooltip: "Settings";
-                    active: root.active-popover == ActivePopover.Settings;
-                    clicked => {
-                        root.pointer-activity();
-                        if (root.active-popover == ActivePopover.Settings) {
-                            root.active-popover = ActivePopover.None;
-                        } else {
-                            root.active-popover = ActivePopover.Settings;
-                        }
-                    }
-                }
-
-                fs-btn := IconButton {
-
-                    media: true;
-                    icon: root.is-fullscreen
-                        ? @image-url("../assets/icons/minimize-2.svg")
-                        : @image-url("../assets/icons/maximize-2.svg");
-                    tooltip: root.is-fullscreen ? "Exit Fullscreen" : "Fullscreen";
-                    clicked => {
-                        root.pointer-activity();
-                        root.fullscreen-toggled();
-                    }
-                }
+            if row1-flick.content-x + row1-flick.content-width > row1-flick.width + 2px : Rectangle {
+                x: parent.width - self.width;
+                y: 0px;
+                width: 24px;
+                height: 100%;
+                background: @linear-gradient(270deg, #000000cc 0%, #00000000 100%);
             }
         }
 

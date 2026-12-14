@@ -51,6 +51,8 @@ import { SecondaryButton } from "components/settings/buttons.slint";
 import { EndOfVideoHud } from "components/end-hud.slint";
 import { AddToPlaylistPopover, PlaylistPopoverMode } from "components/playlist-popover.slint";
 import { UpNextPopover } from "components/queue-popover.slint";
+// Platform components (docs/android-port-spec.md §3.6): ui/platform/desktop or ui/platform/android.
+import { PlayerGestures } from "@platform/index.slint";
 
 export {
     Theme,
@@ -100,12 +102,14 @@ export {
 export component MainWindow inherits Window {
     no-frame: true;
     title: root.media-title != "" ? root.media-title + " - mpvx" : "mpvx";
-    min-width: 640px;
-    min-height: 360px;
+    // Phones are narrower than the desktop minimum in portrait (docs/android-port-spec.md §8.4).
+    min-width: Theme.touch-mode ? 0px : 640px;
+    min-height: Theme.touch-mode ? 0px : 360px;
     preferred-width: 1280px;
     preferred-height: 720px;
     default-font-family: "sans-serif";
-    background: transparent;
+    // Desktop: transparent around the rounded shell. Touch mode: the safe-area margins.
+    background: Theme.touch-mode ? Theme.canvas-bg : transparent;
     forward-focus: key-scope;
 
     // --- Core Playback State ---
@@ -183,6 +187,9 @@ export component MainWindow inherits Window {
 
     // --- View Mode & Video Picker State ---
     in-out property <AppViewMode> view-mode: AppViewMode.Picker;
+    // Reported to the platform (Android offers picture-in-picture only from the player).
+    callback view-mode-changed(AppViewMode);
+    changed view-mode => { root.view-mode-changed(root.view-mode); }
     in-out property <bool> sidebar-open: true;
     in-out property <PickerNavKind> active-nav-kind: PickerNavKind.Home;
     in-out property <PickerSortMode> picker-sort-mode: PickerSortMode.Name;
@@ -239,7 +246,10 @@ export component MainWindow inherits Window {
     property <length> mini-portrait-h: clamp(root.height * Theme.mini-portrait-height-ratio, Theme.mini-portrait-min-height, Theme.mini-portrait-max-height);
     out property <length> mini-w: root.mini-portrait ? root.mini-portrait-h * root.mini-aspect : root.mini-landscape-w;
     out property <length> mini-h: root.mini-portrait ? root.mini-portrait-h : root.mini-landscape-w / root.mini-aspect;
-    out property <length> pill-w: mini-pill.ideal-width;
+    out property <length> pill-w: min(mini-pill.ideal-width, max(Theme.mini-pill-min-width, window-shell.width - 2 * Theme.mini-margin));
+    // Hide the floating mini player/pill while the narrow-screen modal sidebar drawer is open
+    // so it never overlaps the sidebar's footer buttons (Open File / Open Folder).
+    property <bool> overlay-sidebar-blocking-mini: root.view-mode == AppViewMode.Picker && picker.overlay-sidebar-open;
     property <bool> mini-at-bottom: root.mini-corner == MiniCorner.BottomRight || root.mini-corner == MiniCorner.BottomLeft;
     out property <length> picker-bottom-inset: !root.mini-at-bottom ? 0px
         : root.mini-state == MiniState.Tile ? root.mini-h + 2 * Theme.mini-margin
@@ -280,6 +290,11 @@ export component MainWindow inherits Window {
     changed mini-h => { root.mini-geometry-changed(); }
 
     // --- Window & HUD State ---
+    // Android picture-in-picture (docs/android-port-spec.md §8.6): only the video is drawn.
+    in property <bool> in-pip: false;
+    // Android, playback.background_audio off: headphones button in the controls (spec §5.4).
+    in property <bool> background-audio-button: false;
+    callback background-audio-clicked();
     in-out property <bool> is-fullscreen: false;
     in-out property <bool> is-maximized: false;
     in-out property <ActivePopover> active-popover: ActivePopover.None;
@@ -392,6 +407,11 @@ export component MainWindow inherits Window {
     callback minimize-clicked();
     callback maximize-toggled();
     callback fullscreen-toggled();
+    // Touch gestures over the player (Android, docs/android-port-spec.md §8.3).
+    callback brightness-delta(float);
+    callback speed-hold(bool);
+    callback video-zoom-changed(float);
+    in-out property <float> video-zoom: 0.0;
     callback close-clicked();
     callback window-drag-requested(float, float); // delta-x, delta-y in logical px
     callback viewport-resized(int, int);
@@ -669,11 +689,15 @@ export component MainWindow inherits Window {
     }
 
     // Rounded Frameless Window Shell (12px radius when windowed, 0px when maximized/fullscreen)
+    // Touch mode (Android, edge-to-edge since API 35): inside the safe area, so nothing sits under
+    // the display cutout or the gesture bar (docs/android-port-spec.md §8.4).
     window-shell := Rectangle {
-        x: 0px;
-        y: 0px;
+        x: Theme.touch-mode ? root.safe-area-insets.left : 0px;
+        y: Theme.touch-mode ? root.safe-area-insets.top : 0px;
+        width: root.width - (Theme.touch-mode ? root.safe-area-insets.left + root.safe-area-insets.right : 0px);
+        height: root.height - (Theme.touch-mode ? root.safe-area-insets.top + root.safe-area-insets.bottom : 0px);
         background: Theme.canvas-bg;
-        border-radius: (root.is-fullscreen || root.is-maximized) ? 0px : Theme.window-radius;
+        border-radius: (Theme.touch-mode || root.is-fullscreen || root.is-maximized) ? 0px : Theme.window-radius;
         clip: true;
 
         // Theme.window-*: MenuSheet popups cover the whole window (menu-sheet.slint). Kept here,
@@ -831,7 +855,8 @@ export component MainWindow inherits Window {
             // Outside a morph, VideoView fades in over the picker (plain crossfade when no
             // mini player is involved, e.g. opening a file from an empty picker).
             visible: (root.view-mode == AppViewMode.Player || root.mini-active || root.picker-opacity < 0.99)
-                  && root.collapse-t < 0.999;
+                  && root.collapse-t < 0.999
+                  && !(root.overlay-sidebar-blocking-mini && root.mini-active);
             opacity: root.close-fade * (root.morphing ? 1.0 : 1.0 - root.picker-opacity);
 
             video-frame: root.video-frame;
@@ -923,6 +948,35 @@ export component MainWindow inherits Window {
         }
 
         // 3. Minimized mini player, drawn above the video so it covers the collapsing tile (§4.4)
+        // Touch gestures over the full player (spec §8.3). Under the top bar and the controls,
+        // which come later and stay tappable.
+        if Theme.touch-mode && root.view-mode == AppViewMode.Player && root.mini-state == MiniState.Hidden
+                && !root.settings-open && !root.in-pip : PlayerGestures {
+            width: parent.width;
+            height: parent.height;
+            volume: root.volume;
+            volume-max: root.volume-max;
+            zoom: root.video-zoom;
+            tapped => {
+                if (root.active-popover != ActivePopover.None) {
+                    root.active-popover = ActivePopover.None;
+                } else if (root.hud-visible) {
+                    root.hud-visible = false;
+                    root.pointer-idle-ms = root.hud-hide-delay-ms;
+                } else {
+                    root.reset-hud-timer();
+                }
+            }
+            seek-by(s) => { root.relative-seek-requested(s); }
+            volume-set(v) => { root.volume-changed(v); }
+            brightness-delta(d) => { root.brightness-delta(d); }
+            speed-hold(on) => { root.speed-hold(on); }
+            zoom-set(z) => {
+                root.video-zoom = z;
+                root.video-zoom-changed(z);
+            }
+        }
+
         mini-pill := MiniPill {
             x: video-view.pill-x;
             y: video-view.pill-y;
@@ -930,7 +984,9 @@ export component MainWindow inherits Window {
             // Expanding from the pill (view-mode becomes Player) keeps it drawn while it fades
             // out over the combined morph (§6.3). After an idle close (still Picker, no longer
             // mini) collapse-t also runs back to 0, but the pill must not reappear then.
-            visible: root.collapse-t > 0.001 && (root.mini-active || root.view-mode == AppViewMode.Player);
+            visible: root.collapse-t > 0.001
+                  && (root.mini-active || root.view-mode == AppViewMode.Player)
+                  && !root.overlay-sidebar-blocking-mini;
             opacity: root.close-fade * clamp((root.collapse-t - 0.4) / 0.6, 0.0, 1.0);
             title: root.media-title;
             restore-clicked => { root.mini-restore-clicked(false); }
@@ -1110,6 +1166,8 @@ export component MainWindow inherits Window {
             width: 100%;
             visible: root.view-mode == AppViewMode.Player && !root.settings-open;
             is-playing: root.is-playing;
+            background-audio-button: root.background-audio-button;
+            background-audio-clicked => { root.background-audio-clicked(); }
             progress: root.progress;
             time-text: root.time-text;
             volume: root.volume;

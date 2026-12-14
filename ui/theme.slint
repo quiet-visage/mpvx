@@ -276,6 +276,10 @@ export global Theme {
     in property <int> light-theme: 0;
     in property <bool> reduce-transparency: false;
     in property <bool> ambient-enabled: true;
+    // Touch-first layout (docs/android-port-spec.md §8.1), set once at startup: 48 px minimum
+    // hit targets, no hover-only affordances. Density, not capability: same components.
+    in property <bool> touch-mode: false;
+    out property <length> touch-target: root.touch-mode ? 48px : 0px;
     // True for one frame during an appearance/theme switch: motion tokens drop to 0 so every
     // surface cuts at once instead of fading one by one (§14 E15).
     in-out property <bool> switching: false;

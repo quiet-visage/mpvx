@@ -1,0 +1,17 @@
+// Desktop @platform components (docs/android-port-spec.md §3.6). ui/platform/android/index.slint
+// exports the same names with the same properties and callbacks; CMake picks the directory.
+
+// Touch gestures over the video (spec §8.3). Desktop: none; the player keeps its mouse and
+// keyboard handling, so this is never instantiated with a size.
+export component PlayerGestures inherits Rectangle {
+    in property <float> volume;
+    in property <float> volume-max: 100.0;
+    in property <float> zoom: 0.0;
+
+    callback tapped();
+    callback seek-by(float);            // relative seconds, on release
+    callback volume-set(float);
+    callback brightness-delta(float);   // -1 .. 1 of the full range
+    callback speed-hold(bool);          // long press: fast playback while held
+    callback zoom-set(float);           // mpv video-zoom (log2 scale)
+}

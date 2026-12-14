@@ -153,6 +153,7 @@ export component VideoPicker inherits Rectangle {
     property <length> inset: Theme.chrome-inset;
     property <length> content-top: Theme.rail-bottom + Theme.chrome-inset;
     property <bool> overlay-sidebar: root.width - 2 * root.inset < Theme.sidebar-overlay-below;
+    out property <bool> overlay-sidebar-open: root.overlay-sidebar && root.sidebar-open;
     property <bool> sidebar-settled: sidebar.width == (root.sidebar-open ? Theme.sidebar-width : 0px);
     property <length> pane-x: root.overlay-sidebar ? 0px
         : root.inset + sidebar.width + (sidebar.width > 1px ? 14px : 0px);

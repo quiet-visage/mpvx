@@ -1,0 +1,179 @@
+// Android @platform components (docs/android-port-spec.md §3.6). Same exported names, properties
+// and callbacks as ui/platform/desktop/index.slint; CMake picks the directory.
+
+import { Theme } from "../../theme.slint";
+
+// Touch gestures over the player (spec §8.3):
+// - tap: show / hide the controls (double tap waits for the second tap first);
+// - double tap on the left / right third: seek -10 s / +10 s;
+// - horizontal drag: seek, previewed while dragging, applied on release;
+// - vertical drag on the right half: volume; on the left half: screen brightness;
+// - long press: 2x speed while held;
+// - pinch: zoom (mpv video-zoom).
+export component PlayerGestures inherits Rectangle {
+    in property <float> volume;
+    in property <float> volume-max: 100.0;
+    in property <float> zoom: 0.0;
+
+    callback tapped();
+    callback seek-by(float);
+    callback volume-set(float);
+    callback brightness-delta(float);
+    callback speed-hold(bool);
+    callback zoom-set(float);
+
+    // Drag state. axis: 0 undecided, 1 horizontal (seek), 2 volume, 3 brightness.
+    property <int> axis: 0;
+    property <float> start-volume;
+    property <float> last-brightness;
+    property <float> seek-preview: 0.0;
+    property <bool> holding: false;
+    property <float> start-zoom;
+    property <string> feedback: "";
+    property <length> slop: 16px;
+    // Seconds for a drag across the full width.
+    property <float> seek-range: 120.0;
+
+    function seconds-text(s: float) -> string {
+        return (s >= 0 ? "+" : "−") + round(abs(s)) + " s";
+    }
+
+    // A tap waits this long for a second tap before it toggles the controls.
+    tap-timer := Timer {
+        interval: 250ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.tapped();
+        }
+    }
+
+    long-press-timer := Timer {
+        interval: 500ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.axis == 0 && touch.pressed) {
+                root.holding = true;
+                root.feedback = "2×";
+                root.speed-hold(true);
+            }
+        }
+    }
+
+    feedback-timer := Timer {
+        interval: 700ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (!root.holding && root.axis == 0) {
+                root.feedback = "";
+            }
+        }
+    }
+
+    pinch := ScaleRotateGestureHandler {
+        started => {
+            root.start-zoom = root.zoom;
+            tap-timer.running = false;
+            long-press-timer.running = false;
+        }
+        updated => {
+            // video-zoom is log2: a pinch to twice the size adds 1.
+            root.zoom-set(clamp(root.start-zoom + log(self.scale, 2), -2.0, 3.0));
+        }
+
+        touch := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    root.axis = 0;
+                    root.seek-preview = 0.0;
+                    root.start-volume = root.volume;
+                    root.last-brightness = 0.0;
+                    long-press-timer.running = true;
+                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    long-press-timer.running = false;
+                    if (root.holding) {
+                        root.holding = false;
+                        root.speed-hold(false);
+                        root.feedback = "";
+                    } else if (root.axis == 1 && event.kind == PointerEventKind.up && abs(root.seek-preview) >= 1.0) {
+                        root.seek-by(root.seek-preview);
+                    }
+                    if (root.axis != 0) {
+                        feedback-timer.running = true;
+                    }
+                    root.axis = 0;
+                }
+            }
+
+            moved => {
+                if (root.holding || pinch.active) {
+                    return;
+                }
+                if (root.axis == 0) {
+                    if (abs(self.mouse-x - self.pressed-x) > root.slop) {
+                        root.axis = 1;
+                    } else if (abs(self.mouse-y - self.pressed-y) > root.slop) {
+                        root.axis = self.pressed-x > root.width / 2 ? 2 : 3;
+                    } else {
+                        return;
+                    }
+                    long-press-timer.running = false;
+                    tap-timer.running = false;
+                }
+                if (root.axis == 1) {
+                    root.seek-preview = (self.mouse-x - self.pressed-x) / root.width * root.seek-range;
+                    root.feedback = root.seconds-text(root.seek-preview);
+                } else {
+                    // A drag over 80 % of the height covers the whole range; up increases.
+                    let travel = -(self.mouse-y - self.pressed-y) / (root.height * 0.8);
+                    if (root.axis == 2) {
+                        let v = clamp(root.start-volume + travel * root.volume-max, 0.0, root.volume-max);
+                        root.volume-set(v);
+                        root.feedback = "Volume " + round(v);
+                    } else {
+                        root.brightness-delta(travel - root.last-brightness);
+                        root.last-brightness = travel;
+                        root.feedback = "Brightness";
+                    }
+                }
+            }
+
+            clicked => {
+                if (root.axis == 0 && !root.holding) {
+                    tap-timer.running = true;
+                }
+            }
+
+            double-clicked => {
+                tap-timer.running = false;
+                if (self.pressed-x < root.width / 3) {
+                    root.seek-by(-10.0);
+                    root.feedback = root.seconds-text(-10.0);
+                    feedback-timer.running = true;
+                } else if (self.pressed-x > root.width * 2 / 3) {
+                    root.seek-by(10.0);
+                    root.feedback = root.seconds-text(10.0);
+                    feedback-timer.running = true;
+                } else {
+                    root.tapped();
+                }
+            }
+        }
+    }
+
+    if root.feedback != "" : Rectangle {
+        width: label.preferred-width + 32px;
+        height: label.preferred-height + 16px;
+        border-radius: self.height / 2;
+        background: Theme.media-scrim;
+
+        label := Text {
+            text: root.feedback;
+            font-size: 18px;
+            font-weight: 600;
+            color: Theme.media-text;
+        }
+    }
+}

@@ -295,7 +295,9 @@ component RootListControl inherits VerticalLayout {
     callback remove(int);
     out property <bool> focused: add-btn.focused;
 
-    width: 340px;
+    // Desktop width inline; stretched to the row when stacked under the label.
+    preferred-width: 340px;
+    horizontal-stretch: 1;
     spacing: 4px;
     alignment: center;
     for item[i] in root.items : Rectangle {
@@ -357,6 +359,108 @@ component RootListControl inherits VerticalLayout {
     }
 }
 
+// The control half of a settings row: inline at the right, or under the label on a narrow row.
+component SettingControl inherits HorizontalLayout {
+    in property <SettingRow> model;
+    // Stacked under the label: wide controls fill the row instead of their desktop width.
+    in property <bool> stacked: false;
+    callback bool-changed(bool);
+    callback number-changed(float);
+    callback choice-changed(int);
+    callback text-committed(string);
+    callback action();
+    callback item-action(string /* verb */, int /* index */);
+    callback focus-changed(bool);
+
+    // Stacked: lists, sliders and text fields fill the row; buttons and pickers stay at their size.
+    alignment: !root.stacked ? LayoutAlignment.end
+        : (root.model.kind == SettingKind.RootList || root.model.kind == SettingKind.Slider
+           || root.model.kind == SettingKind.Text || root.model.kind == SettingKind.LanguageList)
+            ? LayoutAlignment.stretch : LayoutAlignment.start;
+    if root.model.kind == SettingKind.Toggle : ToggleSwitch {
+        y: (parent.height - self.height) / 2;
+        checked: root.model.bool-value;
+        label: root.model.label;
+        toggled(v) => { root.bool-changed(v); }
+        changed focused => { root.focus-changed(self.focused); }
+    }
+    if root.model.kind == SettingKind.Segmented : Segmented {
+        y: (parent.height - 26px) / 2;
+        height: 26px;
+        choices: root.model.choices;
+        index: root.model.choice-index;
+        changed(i) => { root.choice-changed(i); }
+    }
+    if root.model.kind == SettingKind.Dropdown : Dropdown {
+        y: (parent.height - self.height) / 2;
+        choices: root.model.choices;
+        index: root.model.choice-index;
+        label: root.model.label;
+        changed(i) => { root.choice-changed(i); }
+    }
+    if root.model.kind == SettingKind.Slider : SettingSlider {
+        y: (parent.height - self.height) / 2;
+        value: root.model.number-value;
+        minimum: root.model.min;
+        maximum: root.model.max;
+        step: root.model.step;
+        readout: root.model.value-text;
+        label: root.model.label;
+        changed(v) => { root.number-changed(v); }
+        changed focused => { root.focus-changed(self.focused); }
+    }
+    if root.model.kind == SettingKind.LanguageList : LanguageInput {
+        y: (parent.height - self.height) / 2;
+        value: root.model.value-text;
+        error: root.model.error;
+        label: root.model.label;
+        committed(t) => { root.text-committed(t); }
+        changed focused => { root.focus-changed(self.focused); }
+    }
+    if root.model.kind == SettingKind.Text : LanguageInput {
+        y: (parent.height - self.height) / 2;
+        value: root.model.value-text;
+        error: root.model.error;
+        label: root.model.label;
+        placeholder: root.model.placeholder;
+        committed(t) => { root.text-committed(t); }
+        changed focused => { root.focus-changed(self.focused); }
+    }
+    if root.model.kind == SettingKind.RootList : RootListControl {
+        items: root.model.items;
+        label: root.model.label;
+        secondary-text: root.model.secondary-text;
+        add => { root.action(); }
+        add-secondary => { root.item-action("add-secondary", -1); }
+        remove(i) => { root.item-action("remove", i); }
+        changed focused => { root.focus-changed(self.focused); }
+    }
+    if root.model.kind == SettingKind.Folder : HorizontalLayout {
+        spacing: 10px;
+        Text {
+            max-width: 260px;
+            text: root.model.value-text;
+            font-size: 12px;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        SecondaryButton {
+            y: (parent.height - self.height) / 2;
+            text: "Change…";
+            clicked => { root.action(); }
+            changed focused => { root.focus-changed(self.focused); }
+        }
+    }
+    // Button rows: value-text is the button text, default-text the confirm text.
+    if root.model.kind == SettingKind.Button : ConfirmButton {
+        text: root.model.value-text;
+        confirm-text: root.model.default-text;
+        danger: root.model.danger;
+        confirmed => { root.action(); }
+    }
+}
+
 export component SettingRowView inherits Rectangle {
     in property <SettingRow> model;
     in property <bool> show-category: false;  // search results: "Playback ›" link
@@ -373,6 +477,9 @@ export component SettingRowView inherits Rectangle {
     // Keyboard focus on the row's control also reveals the reset button (§3.4). Controls live in
     // `if` branches, so each reports its focus here.
     property <bool> control-focused: false;
+    // Under 520px (a phone) every control but a switch goes under the label, so the label and
+    // help keep a readable width.
+    property <bool> stacked: root.width < 520px && root.model.kind != SettingKind.Toggle;
 
     property <bool> flashing: false;
     changed flash-serial => {
@@ -397,165 +504,111 @@ export component SettingRowView inherits Rectangle {
     }
 
     hover := TouchArea {
-        layout := HorizontalLayout {
+        layout := VerticalLayout {
             padding-left: 10px;
             padding-right: 6px;
             padding-top: 8px;
             padding-bottom: 8px;
-            spacing: 10px;
+            spacing: 8px;
 
-            // Modified dot
-            Rectangle {
-                width: 6px;
-                if root.model.modified : Rectangle {
-                    y: (parent.height - self.height) / 2;
+            HorizontalLayout {
+                spacing: 10px;
+
+                // Modified dot
+                Rectangle {
                     width: 6px;
-                    height: 6px;
-                    border-radius: 3px;
-                    background: Theme.accent;
-                    accessible-role: none;
-                }
-            }
-
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 2px;
-
-                if root.show-category : Text {
-                    text: root.model.category-label + " ›";
-                    font-size: 11px;
-                    font-weight: 600;
-                    color: Theme.icon-accent;
-                    TouchArea {
-                        mouse-cursor: MouseCursor.pointer;
-                        clicked => { root.reveal(); }
+                    if root.model.modified : Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: Theme.accent;
+                        accessible-role: none;
                     }
                 }
-                Text {
-                    text: root.model.label;
-                    font-size: 13px;
-                    font-weight: 500;
-                    color: Theme.text-primary;
-                    overflow: elide;
-                }
-                if root.model.help != "" : Text {
-                    text: root.model.help;
-                    font-size: 11px;
-                    color: Theme.text-muted;
-                    wrap: word-wrap;
-                    overflow: elide;
-                    max-height: 30px;
-                }
-                if root.model.error != "" : Text {
-                    text: root.model.error;
-                    font-size: 11px;
-                    color: Theme.danger;
-                    wrap: word-wrap;
-                }
-            }
 
-            // Control
-            HorizontalLayout {
-                alignment: end;
-                if root.model.kind == SettingKind.Toggle : ToggleSwitch {
-                    y: (parent.height - self.height) / 2;
-                    checked: root.model.bool-value;
-                    label: root.model.label;
-                    toggled(v) => { root.bool-changed(v); }
-                    changed focused => { root.control-focused = self.focused; }
-                }
-                if root.model.kind == SettingKind.Segmented : Segmented {
-                    y: (parent.height - 26px) / 2;
-                    height: 26px;
-                    choices: root.model.choices;
-                    index: root.model.choice-index;
-                    changed(i) => { root.choice-changed(i); }
-                }
-                if root.model.kind == SettingKind.Dropdown : Dropdown {
-                    y: (parent.height - self.height) / 2;
-                    choices: root.model.choices;
-                    index: root.model.choice-index;
-                    label: root.model.label;
-                    changed(i) => { root.choice-changed(i); }
-                }
-                if root.model.kind == SettingKind.Slider : SettingSlider {
-                    y: (parent.height - self.height) / 2;
-                    value: root.model.number-value;
-                    minimum: root.model.min;
-                    maximum: root.model.max;
-                    step: root.model.step;
-                    readout: root.model.value-text;
-                    label: root.model.label;
-                    changed(v) => { root.number-changed(v); }
-                    changed focused => { root.control-focused = self.focused; }
-                }
-                if root.model.kind == SettingKind.LanguageList : LanguageInput {
-                    y: (parent.height - self.height) / 2;
-                    value: root.model.value-text;
-                    error: root.model.error;
-                    label: root.model.label;
-                    committed(t) => { root.text-committed(t); }
-                    changed focused => { root.control-focused = self.focused; }
-                }
-                if root.model.kind == SettingKind.Text : LanguageInput {
-                    y: (parent.height - self.height) / 2;
-                    value: root.model.value-text;
-                    error: root.model.error;
-                    label: root.model.label;
-                    placeholder: root.model.placeholder;
-                    committed(t) => { root.text-committed(t); }
-                    changed focused => { root.control-focused = self.focused; }
-                }
-                if root.model.kind == SettingKind.RootList : RootListControl {
-                    items: root.model.items;
-                    label: root.model.label;
-                    secondary-text: root.model.secondary-text;
-                    add => { root.action(); }
-                    add-secondary => { root.item-action("add-secondary", -1); }
-                    remove(i) => { root.item-action("remove", i); }
-                    changed focused => { root.control-focused = self.focused; }
-                }
-                if root.model.kind == SettingKind.Folder : HorizontalLayout {
-                    spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+
+                    if root.show-category : Text {
+                        text: root.model.category-label + " ›";
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.icon-accent;
+                        TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { root.reveal(); }
+                        }
+                    }
                     Text {
-                        max-width: 260px;
-                        text: root.model.value-text;
-                        font-size: 12px;
-                        color: Theme.text-secondary;
-                        vertical-alignment: center;
+                        text: root.model.label;
+                        font-size: 13px;
+                        font-weight: 500;
+                        color: Theme.text-primary;
                         overflow: elide;
                     }
-                    SecondaryButton {
-                        y: (parent.height - self.height) / 2;
-                        text: "Change…";
-                        clicked => { root.action(); }
-                        changed focused => { root.control-focused = self.focused; }
+                    if root.model.help != "" : Text {
+                        text: root.model.help;
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        max-height: 30px;
+                    }
+                    if root.model.error != "" : Text {
+                        text: root.model.error;
+                        font-size: 11px;
+                        color: Theme.danger;
+                        wrap: word-wrap;
                     }
                 }
-                // Button rows: value-text is the button text, default-text the confirm text.
-                if root.model.kind == SettingKind.Button : ConfirmButton {
-                    text: root.model.value-text;
-                    confirm-text: root.model.default-text;
-                    danger: root.model.danger;
-                    confirmed => { root.action(); }
+
+                if !root.stacked : SettingControl {
+                    model: root.model;
+                    bool-changed(v) => { root.bool-changed(v); }
+                    number-changed(v) => { root.number-changed(v); }
+                    choice-changed(i) => { root.choice-changed(i); }
+                    text-committed(t) => { root.text-committed(t); }
+                    action => { root.action(); }
+                    item-action(verb, i) => { root.item-action(verb, i); }
+                    focus-changed(f) => { root.control-focused = f; }
+                }
+
+                // Trailing reset slot, always reserved so controls never shift.
+                Rectangle {
+                    width: 28px;
+                    // Present whenever the value is modified (so it is in the accessibility tree),
+                    // visible on row hover.
+                    if root.model.modified && root.model.kind != SettingKind.Button : IconButton {
+                        y: (parent.height - self.height) / 2;
+                        opacity: hover.has-hover || root.control-focused ? 1 : 0;
+                        animate opacity { duration: Theme.motion-fast; }
+                        width: 28px;
+                        height: 28px;
+                        icon: @image-url("../../assets/icons/rotate-ccw.svg");
+                        tooltip: "Reset to default (" + root.model.default-text + ")";
+                        clicked => { root.reset(); }
+                    }
                 }
             }
 
-            // Trailing reset slot, always reserved so controls never shift.
-            Rectangle {
-                width: 28px;
-                // Present whenever the value is modified (so it is in the accessibility tree),
-                // visible on row hover.
-                if root.model.modified && root.model.kind != SettingKind.Button : IconButton {
-                    y: (parent.height - self.height) / 2;
-                    opacity: hover.has-hover || root.control-focused ? 1 : 0;
-                    animate opacity { duration: Theme.motion-fast; }
-                    width: 28px;
-                    height: 28px;
-                    icon: @image-url("../../assets/icons/rotate-ccw.svg");
-                    tooltip: "Reset to default (" + root.model.default-text + ")";
-                    clicked => { root.reset(); }
+            // Narrow row (phone): the control gets its own line under the label, lined up with
+            // the label text (dot 6px + spacing 10px) and clear of the reset slot.
+            if root.stacked : HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 38px;
+                SettingControl {
+                    model: root.model;
+                    stacked: true;
+                    bool-changed(v) => { root.bool-changed(v); }
+                    number-changed(v) => { root.number-changed(v); }
+                    choice-changed(i) => { root.choice-changed(i); }
+                    text-committed(t) => { root.text-committed(t); }
+                    action => { root.action(); }
+                    item-action(verb, i) => { root.item-action(verb, i); }
+                    focus-changed(f) => { root.control-focused = f; }
                 }
             }
         }

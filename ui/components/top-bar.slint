@@ -110,9 +110,27 @@ export component TopBar inherits Rectangle {
     property <length> bar-w: root.width - 2 * root.bar-x;
     property <length> bar-h: root.rail-mode ? Theme.rail-height : Theme.top-bar-content-height;
     property <length> ctl: root.rail-mode ? Theme.rail-control-height : Theme.icon-btn-size;
-    // The search pill is centred on the rail but never overlaps the side clusters.
+    // Compact rail on narrow screens (phones): shorten pill labels and clamp the search pill
+    // strictly inside the free gap between the left and right clusters so it never overlaps them.
+    property <bool> compact-rail: root.bar-w < 520px;
     property <length> side-w: max(left-cluster.preferred-width, right-cluster.preferred-width);
-    property <length> search-w: max(160px, min(420px, root.bar-w - 2 * root.side-w - 32px));
+    property <length> search-left-edge: root.bar-x + 6px + left-cluster.preferred-width + 8px;
+    property <length> search-right-edge: root.bar-x + root.bar-w - 6px - right-cluster.preferred-width - 8px;
+    property <length> search-avail-w: max(0px, root.search-right-edge - root.search-left-edge);
+    property <length> search-centered-w: min(420px, root.bar-w - 2 * root.side-w - 32px);
+    property <length> search-w: root.search-centered-w >= 160px
+        ? root.search-centered-w
+        : min(420px, root.search-avail-w);
+    property <length> search-x: clamp(
+        (root.width - root.search-w) / 2,
+        root.search-left-edge,
+        max(root.search-left-edge, root.search-right-edge - root.search-w));
+    // Player HUD title bounds: stay clear of left-cluster and right-cluster; centre
+    // symmetrically when wide enough, otherwise use the full asymmetric gap.
+    property <length> title-left-edge: 16px + left-cluster.preferred-width + 12px;
+    property <length> title-right-edge: root.width - 16px - right-cluster.preferred-width - 12px;
+    property <length> title-sym-margin: max(root.title-left-edge, root.width - root.title-right-edge);
+    property <bool> title-sym-fits: root.width - 2 * root.title-sym-margin >= 240px;
 
     height: root.rail-mode ? Theme.rail-bottom + Theme.chrome-inset : Theme.top-gradient-height;
     background: root.rail-mode ? transparent : Theme.hud-gradient-top;
@@ -161,17 +179,19 @@ export component TopBar inherits Rectangle {
         drop-shadow-color: Theme.rail-shadow;
     }
 
-    // Player layout: media title, centred.
+    // Player layout: media title, constrained between the left and right clusters.
     if !root.rail-mode : Text {
-        x: 0px;
+        x: root.title-sym-fits ? root.title-sym-margin : root.title-left-edge;
         y: 0px;
-        width: 100%;
+        width: max(0px, root.title-sym-fits
+            ? root.width - 2 * root.title-sym-margin
+            : root.title-right-edge - root.title-left-edge);
         height: Theme.top-bar-content-height;
         text: root.media-title != "" ? root.media-title : "mpvx";
         font-size: 13px;
         font-weight: 500;
         color: root.media-title != "" ? Theme.media-text : Theme.media-text-muted;
-        horizontal-alignment: center;
+        horizontal-alignment: root.title-sym-fits ? center : left;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -218,7 +238,8 @@ export component TopBar inherits Rectangle {
 
             if root.view-mode == AppViewMode.Picker && !root.settings-open && root.has-video : RailPill {
                 y: (parent.height - self.height) / 2;
-                text: "Now Playing ›";
+                text: root.compact-rail ? "Playing ›" : "Now Playing ›";
+                a11y-label: "Now Playing ›";
                 raised: true;
                 clicked => { root.return-to-player-clicked(); }
             }
@@ -307,7 +328,14 @@ export component TopBar inherits Rectangle {
             // A playlist keeps its own order (docs/playlists-queue-spec.md §5.6): no sort control.
             if root.view-mode == AppViewMode.Picker && !root.settings-open && !root.sort-hidden : RailPill {
                 y: (parent.height - self.height) / 2;
-                text: root.picker-sort-mode == PickerSortMode.Name ? "Sort: Name"
+                text: root.compact-rail
+                    ? (root.picker-sort-mode == PickerSortMode.Name ? "Name"
+                        : root.picker-sort-mode == PickerSortMode.Recent ? "Recent"
+                        : "Progress")
+                    : (root.picker-sort-mode == PickerSortMode.Name ? "Sort: Name"
+                        : root.picker-sort-mode == PickerSortMode.Recent ? "Sort: Recent"
+                        : "Sort: Progress");
+                a11y-label: root.picker-sort-mode == PickerSortMode.Name ? "Sort: Name"
                     : root.picker-sort-mode == PickerSortMode.Recent ? "Sort: Recent"
                     : "Sort: Progress";
                 clicked => {
@@ -341,50 +369,58 @@ export component TopBar inherits Rectangle {
                 }
             }
 
-            // Spacing instead of a divider line between app and window controls (§7.1).
-            Rectangle { width: root.rail-mode ? 8px : 0px; }
+            // Window controls (desktop only; no phantom spacing in touch mode, android-port-spec §8).
+            HorizontalLayout {
+                visible: !Theme.touch-mode;
+                max-width: Theme.touch-mode ? 0px : 100000px;
+                spacing: root.rail-mode ? 4px : 6px;
+                padding-left: !Theme.touch-mode && root.rail-mode ? 8px : 0px;
 
-            min-btn := IconButton {
-                y: (parent.height - self.height) / 2;
-                width: root.ctl;
-                height: root.ctl;
-                border-radius: root.ctl / 2;
-                media: !root.rail-mode;
-                icon: @image-url("../assets/icons/minus.svg");
-                tooltip: "Minimize";
-                clicked => {
-                    root.pointer-activity();
-                    root.minimize-clicked();
+                min-btn := IconButton {
+                    visible: !Theme.touch-mode;
+                    y: (parent.height - self.height) / 2;
+                    width: Theme.touch-mode ? 0px : root.ctl;
+                    height: root.ctl;
+                    border-radius: root.ctl / 2;
+                    media: !root.rail-mode;
+                    icon: @image-url("../assets/icons/minus.svg");
+                    tooltip: "Minimize";
+                    clicked => {
+                        root.pointer-activity();
+                        root.minimize-clicked();
+                    }
                 }
-            }
 
-            max-btn := IconButton {
-                y: (parent.height - self.height) / 2;
-                width: root.ctl;
-                height: root.ctl;
-                border-radius: root.ctl / 2;
-                media: !root.rail-mode;
-                icon: root.is-maximized
-                    ? @image-url("../assets/icons/copy.svg")
-                    : @image-url("../assets/icons/square.svg");
-                tooltip: root.is-maximized ? "Restore" : "Maximize";
-                clicked => {
-                    root.pointer-activity();
-                    root.maximize-toggled();
+                max-btn := IconButton {
+                    visible: !Theme.touch-mode;
+                    y: (parent.height - self.height) / 2;
+                    width: Theme.touch-mode ? 0px : root.ctl;
+                    height: root.ctl;
+                    border-radius: root.ctl / 2;
+                    media: !root.rail-mode;
+                    icon: root.is-maximized
+                        ? @image-url("../assets/icons/copy.svg")
+                        : @image-url("../assets/icons/square.svg");
+                    tooltip: root.is-maximized ? "Restore" : "Maximize";
+                    clicked => {
+                        root.pointer-activity();
+                        root.maximize-toggled();
+                    }
                 }
-            }
 
-            close-btn := IconButton {
-                y: (parent.height - self.height) / 2;
-                width: root.ctl;
-                height: root.ctl;
-                border-radius: root.ctl / 2;
-                media: !root.rail-mode;
-                icon: @image-url("../assets/icons/x.svg");
-                tooltip: "Close";
-                clicked => {
-                    root.pointer-activity();
-                    root.close-clicked();
+                close-btn := IconButton {
+                    visible: !Theme.touch-mode;
+                    y: (parent.height - self.height) / 2;
+                    width: Theme.touch-mode ? 0px : root.ctl;
+                    height: root.ctl;
+                    border-radius: root.ctl / 2;
+                    media: !root.rail-mode;
+                    icon: @image-url("../assets/icons/x.svg");
+                    tooltip: "Close";
+                    clicked => {
+                        root.pointer-activity();
+                        root.close-clicked();
+                    }
                 }
             }
         }
@@ -392,11 +428,12 @@ export component TopBar inherits Rectangle {
 
     // --- Picker search: command-style pill, centred on the rail (§7.1) ---
     Rectangle {
-        visible: root.view-mode == AppViewMode.Picker && !root.settings-open;
-        x: (root.width - self.width) / 2;
+        visible: root.view-mode == AppViewMode.Picker && !root.settings-open && root.search-w >= 48px;
+        x: root.search-x;
         y: root.bar-y + (root.bar-h - self.height) / 2;
         width: root.search-w;
         height: Theme.rail-control-height;
+        clip: true;
         border-radius: self.height / 2;
         background: search-input.has-focus ? Theme.glass-raised
             : search-hover.has-hover ? Theme.field-bg-hover
@@ -451,8 +488,8 @@ export component TopBar inherits Rectangle {
                 }
             }
 
-            // Trailing shortcut keycap: follows the keymap (FocusSearch), not a literal.
-            if root.hints.focus-search != "" && root.picker-search-query == "" && !search-input.has-focus : KeyCap {
+            // Trailing shortcut keycap: follows the keymap (FocusSearch), hidden in touch mode.
+            if !Theme.touch-mode && root.hints.focus-search != "" && root.picker-search-query == "" && !search-input.has-focus : KeyCap {
                 y: (parent.height - self.height) / 2;
                 label: root.hints.focus-search;
                 a11y: "Shortcut " + root.hints.focus-search;
@@ -461,21 +498,24 @@ export component TopBar inherits Rectangle {
 
         if root.picker-search-query == "" : Text {
             x: 34px;
+            width: max(0px, parent.width - 42px);
             height: 100%;
-            text: "Search library";
+            text: parent.width < 135px ? "Search" : "Search library";
             font-size: 12px;
             color: Theme.text-muted;
             vertical-alignment: center;
+            overflow: elide;
         }
     }
 
     // --- Settings search: same pill, bound to settings-search-query ---
     Rectangle {
-        visible: root.settings-open;
-        x: (root.width - self.width) / 2;
+        visible: root.settings-open && root.search-w >= 48px;
+        x: root.search-x;
         y: root.bar-y + (root.bar-h - self.height) / 2;
         width: root.search-w;
         height: Theme.rail-control-height;
+        clip: true;
         border-radius: self.height / 2;
         background: settings-input.has-focus || root.settings-key-search-active ? Theme.glass-raised : Theme.field-bg;
         border-width: 1px;
