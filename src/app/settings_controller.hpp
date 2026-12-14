@@ -56,6 +56,10 @@ struct SettingsRuntime {
     // playback.autoplay changed from anywhere (Settings page, player switches, key): the End HUD
     // reacts mid-countdown (docs/playlists-queue-spec.md §3.4).
     std::function<void(bool)> autoplay_changed;
+    // playback.background_audio changed (Android, docs/android-port-spec.md §5.4).
+    std::function<void(bool)> background_audio_changed;
+    // Why no folder picker could be shown (AppPorts::no_picker_hint); empty: a generic notice.
+    std::string no_picker_hint;
 };
 
 class SettingsController : public std::enable_shared_from_this<SettingsController> {

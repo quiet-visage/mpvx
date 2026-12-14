@@ -19,6 +19,7 @@ add_executable(mpvx_tests
     test_playlists.cpp
     test_playlist_ui.cpp
     test_queue_ui.cpp
+    platform/contract/test_ports_contract.cpp
     ${MPVX_APP_SOURCES}
 )
 # Platform tests (docs/android-port-spec.md §11.1, T-platform): own platform only.
@@ -71,6 +72,7 @@ set(SLINT_COMPILER_ENV_VARS SLINT_EMIT_DEBUG_INFO=1)
 slint_target_sources(mpvx_tests
     ../ui/app-window.slint
     EDITION ${MPVX_SLINT_EDITION}
+    LIBRARY_PATHS platform=${MPVX_UI_PLATFORM_DIR}
     COMPILATION_UNITS ${MPVX_SLINT_COMPILATION_UNITS}
 )
 unset(SLINT_COMPILER_ENV_VARS)

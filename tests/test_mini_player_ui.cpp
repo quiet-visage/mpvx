@@ -283,6 +283,12 @@ TEST_CASE("Mini player keyboard: Space, Ctrl+W and Esc in the picker", "[ui][min
         REQUIRE(returned == 1);
     }
 
+    SECTION("The system Back key (Android) goes back like Esc, also from the search field") {
+        press(ui, "/"); // focuses search
+        press(ui, "\uF748"); // Slint's Key.Back
+        REQUIRE(returned == 1);
+    }
+
     SECTION("Esc from the pill expands") {
         ui->set_mini_state(MiniState::Pill);
         press(ui, key(slint::platform::key_codes::Escape));

@@ -11,6 +11,9 @@ namespace mpvx::app {
 
 namespace {
 
+// Slint's Key.Back (U+F748), which the Android backend sends for the Back button and gesture.
+constexpr std::string_view kSystemBackKey = "\uF748";
+
 constexpr float kSpeedStep = 0.25f;
 constexpr float kSpeedMin = 0.25f;
 constexpr float kSpeedMax = 4.0f;
@@ -47,6 +50,10 @@ std::shared_ptr<KeyController> KeyController::install(const slint::ComponentHand
 }
 
 bool KeyController::handle(const KeyInput& input, const KeyContext& ctx) {
+    // The system Back button (Android, docs/android-port-spec.md §8.5) is not a bindable key:
+    // it always runs Back, also from a text field. Unhandled (nothing to go back from), the
+    // platform's default applies (Android: the activity closes).
+    if (std::string_view(input.text) == kSystemBackKey) return !input.repeat ? execute(Action::Back, ctx) : true;
     const auto chord = normalize_key(std::string_view(input.text), input.ctrl, input.alt, input.shift, input.meta);
     if (!chord) return false;
     // Text-field rule (§8.4): while a text field has focus, only chords with Ctrl, Alt or

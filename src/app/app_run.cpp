@@ -1,3 +1,7 @@
+// The portable app (docs/android-port-spec.md §3.5). Formerly src/main.cpp; the Linux entry is
+// now src/platform/linux/main.cpp and the Android entry src/platform/android/entry.cpp.
+#include "app/app_run.hpp"
+
 #include "app-window.h"
 #include "app/config_bridge.hpp"
 #include "app/end_hud_controller.hpp"
@@ -8,6 +12,7 @@
 #include "app/renderer_policy.hpp"
 #include "app/settings_controller.hpp"
 #include "app/cloud_controller.hpp"
+#include "app/video_output.hpp"
 #include "fs_util.hpp"
 #include "mpvx/config.hpp"
 #include "mpvx/core.hpp"
@@ -17,6 +22,8 @@
 #include "mpvx/playlists.hpp"
 #include "mpvx/queue.hpp"
 #include "mpvx/reflect.hpp"
+#include "mpvx/platform/debug_flag.hpp"
+#include "mpvx/platform/paths.hpp"
 #include "mpvx/renderer.hpp"
 #include "mpvx/thread_check.hpp"
 
@@ -845,7 +852,7 @@ class MiniPlayerController : public std::enable_shared_from_this<MiniPlayerContr
 public:
     MiniPlayerController(slint::ComponentWeakHandle<MainWindow> ui,
                          std::shared_ptr<mpvx::Player> player,
-                         std::shared_ptr<mpvx::VideoRenderer> renderer,
+                         std::shared_ptr<mpvx::app::VideoOutput> renderer,
                          std::shared_ptr<mpvx::LibraryService> library,
                          std::shared_ptr<std::string> active_media_path)
         : ui_(std::move(ui))
@@ -1118,7 +1125,7 @@ private:
 
     slint::ComponentWeakHandle<MainWindow> ui_;
     std::shared_ptr<mpvx::Player> player_;
-    std::shared_ptr<mpvx::VideoRenderer> renderer_;
+    std::shared_ptr<mpvx::app::VideoOutput> renderer_;
     std::shared_ptr<mpvx::LibraryService> library_;
     std::shared_ptr<std::string> active_media_path_;
     std::function<void(bool)> flush_progress_;
@@ -1132,23 +1139,25 @@ private:
 
 // A file or folder picker could not be shown at all (no portal, zenity or kdialog). Callable
 // from the dialog thread: the toast is posted to the GUI thread.
-void show_no_picker_toast(std::weak_ptr<mpvx::app::SettingsController> settings_weak) {
-    slint::invoke_from_event_loop([settings_weak = std::move(settings_weak)]() {
+void show_no_picker_toast(std::weak_ptr<mpvx::app::SettingsController> settings_weak, std::string hint) {
+    slint::invoke_from_event_loop([settings_weak = std::move(settings_weak), hint = std::move(hint)]() {
         if (auto s = settings_weak.lock()) {
-            s->show_notice("No file picker is available. Install xdg-desktop-portal, zenity or kdialog.");
+            s->show_notice(hint.empty() ? std::string("No file picker is available.") : hint);
         }
     });
 }
 
 } // namespace
 
-int main(int argc, char* argv[]) {
+int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     std::println("[{}] Starting {} v{} (C++26)", mpvx::APP_NAME, mpvx::APP_NAME, mpvx::APP_VERSION);
+    const mpvx::platform::AppDirs& dirs = mpvx::platform::Paths{}.dirs();
+    const std::string no_picker_hint = ports.no_picker_hint;
 
     // Configuration is loaded before the window exists: the values are needed for the first
     // frame, and a broken file never blocks startup (docs/configuration-ui-spec.md §9.2).
-    const auto config_path = mpvx::resolve_xdg_config_dir() / "config.toml";
-    const auto state_path = mpvx::resolve_xdg_state_dir() / "state.toml";
+    const auto config_path = dirs.config / "config.toml";
+    const auto state_path = dirs.state / "state.toml";
     auto config_store = std::make_shared<mpvx::ConfigStore>(mpvx::load_config(config_path), config_path);
     const mpvx::State initial_state = mpvx::load_state(state_path).state;
     for (const auto& p : config_store->problems()) {
@@ -1163,14 +1172,16 @@ int main(int argc, char* argv[]) {
 
     // Renderer policy (docs/glass-visual-language-ui-spec.md §3.2): must run before any Slint
     // object exists, because select_backend() only works before the first window.
-    auto renderer_boot = mpvx::app::RendererBoot::start(state_path, initial_state, argv);
+    // Empty where the windowing backend is fixed (Android).
+    std::shared_ptr<mpvx::app::RendererBoot> renderer_boot =
+        ports.boot_renderer ? ports.boot_renderer(state_path, initial_state) : nullptr;
 
     auto main_window = MainWindow::create();
     auto ui_weak = slint::ComponentWeakHandle(main_window);
+    main_window->global<Theme>().set_touch_mode(ports.touch_mode);
     mpvx::mark_gui_thread();  // thread-affinity guardrail (MPVX_ASSERT_GUI_THREAD)
 
     auto player = std::make_shared<mpvx::Player>();
-    auto renderer = std::make_shared<mpvx::VideoRenderer>();
     auto library = std::make_shared<mpvx::LibraryService>();
     auto picker_ui = std::make_shared<PickerUiController>(main_window);
     auto active_media_path = std::make_shared<std::string>();
@@ -1181,24 +1192,40 @@ int main(int argc, char* argv[]) {
     // Google Drive (docs/google-drive-spec.md §3): created before any mpv handle, because the
     // player and the thumbnail extractors register gdrive:// right after mpv_initialize.
     mpvx::cloud::CloudOptions cloud_options;
-    cloud_options.state_dir = mpvx::resolve_xdg_state_dir();
-    cloud_options.cache_dir = mpvx::resolve_xdg_cache_dir();
+    cloud_options.state_dir = dirs.state;
+    cloud_options.cache_dir = dirs.cache;
     auto cloud = mpvx::cloud::CloudService::create(std::move(cloud_options));
     auto cloud_enabled = std::make_shared<std::atomic<bool>>(cfg.cloud.enabled);
-    library->set_source_factory([cloud, cloud_enabled](std::string_view uri) -> std::shared_ptr<mpvx::LibrarySource> {
-        return cloud_enabled->load() ? cloud->make_source(uri) : nullptr;  // roots kept, not scanned
+    library->set_source_factory([cloud, cloud_enabled, platform_sources = ports.source_factory](
+                                    std::string_view uri) -> std::shared_ptr<mpvx::LibrarySource> {
+        if (mpvx::is_gdrive_uri(uri)) return cloud_enabled->load() ? cloud->make_source(uri) : nullptr;  // roots kept, not scanned
+        return platform_sources ? platform_sources(uri) : nullptr;
     });
-    library->set_mpv_handle_hook([cloud](mpv_handle* h) { cloud->register_gdrive(h, /*is_player=*/false); });
+    library->set_mpv_handle_hook([cloud, protocols = ports.register_protocols](mpv_handle* h) {
+        cloud->register_gdrive(h, /*is_player=*/false);
+        if (protocols) protocols(h);
+    });
+#else
+    if (ports.source_factory) library->set_source_factory(ports.source_factory);
+    if (ports.register_protocols) library->set_mpv_handle_hook(ports.register_protocols);
 #endif
     auto player_opts = mpvx::app::player_options(cfg, initial_state);
+    if (ports.adjust_player_options) ports.adjust_player_options(player_opts);
 #if MPVX_HAS_CLOUD
-    player_opts.on_handle_created = [cloud](mpv_handle* h) { cloud->register_gdrive(h, /*is_player=*/true); };
+    player_opts.on_handle_created = [cloud, protocols = ports.register_protocols](mpv_handle* h) {
+        cloud->register_gdrive(h, /*is_player=*/true);
+        if (protocols) protocols(h);
+    };
+#else
+    player_opts.on_handle_created = ports.register_protocols;
 #endif
     auto init_res = player->initialize(player_opts);
     if (!init_res.has_value()) {
         std::println(stderr, "[mpvx] Error: Could not initialize MPV core: {}", init_res.error().message);
         return 1;
     }
+    // Video output (spec §5.3.1): software frames on desktop, mpv's GL renderer on Android.
+    auto renderer = mpvx::app::VideoOutput::create(player->handle(), ui_weak);
 
     // Initialize LibraryService off the GUI thread (Zero UI Locks)
     mpvx::LibraryServiceCallbacks lib_callbacks;
@@ -1228,7 +1255,7 @@ int main(int argc, char* argv[]) {
     // Saved playlists (docs/playlists-queue-spec.md §5.2): user data under $XDG_DATA_HOME. The
     // library reads them for playlist views (§7.6), so the store exists before its first scan.
     auto playlist_store = std::make_shared<mpvx::PlaylistStore>(mpvx::PlaylistStore::Options{
-        .dir = mpvx::resolve_xdg_data_dir() / "playlists",
+        .dir = dirs.data / "playlists",
         .post = [](std::function<void()> fn) { slint::invoke_from_event_loop(std::move(fn)); },
         .coalesce = std::chrono::milliseconds(500),
         .now_ms = {},
@@ -1433,8 +1460,19 @@ int main(int argc, char* argv[]) {
                 renderer->set_handoff_paused(paused);
                 if (!paused) renderer->request_redraw();
             },
-        .retry_gpu_renderer = [renderer_boot]() { renderer_boot->reset_to_gpu(); },
+        .retry_gpu_renderer =
+            [renderer_boot]() {
+                if (renderer_boot) renderer_boot->reset_to_gpu();
+            },
         .autoplay_changed = [end_hud](bool on) { end_hud->on_autoplay_changed(on); },
+        .background_audio_changed =
+            [ui_weak, has_button = static_cast<bool>(ports.play_audio_in_background),
+             notify = ports.background_audio_changed](bool on) {
+                // The headphones button is the on-demand version of the setting (spec §5.4).
+                if (auto ui = ui_weak.lock()) (*ui)->set_background_audio_button(has_button && !on);
+                if (notify) notify(on);
+            },
+        .no_picker_hint = no_picker_hint,
     };
     auto settings = mpvx::app::SettingsController::install(main_window, config_store, config_persistence,
                                                            std::move(settings_runtime));
@@ -1498,6 +1536,8 @@ int main(int argc, char* argv[]) {
     mpvx::app::apply_preferences(*main_window, cfg);
     mpvx::app::apply_session_defaults(*main_window, cfg);
     mpvx::app::apply_state(*main_window, cfg, initial_state);
+    // Touch mode: on a phone the sidebar covers most of the library, so it starts closed.
+    if (ports.touch_mode) main_window->set_sidebar_open(false);
     settings->show_startup_problems();
     if (library->history_load_failed()) {
         settings->show_notice("Watch history could not be read; preserving existing file without overwriting.");
@@ -1509,18 +1549,24 @@ int main(int argc, char* argv[]) {
     }
 
     // Render tier (§3.2): chrome stays solid until the first frame confirms the renderer.
-    renderer_boot->persist = [library, state_path, initial_state](const mpvx::RendererState& r) {
-        mpvx::State st = initial_state;
-        st.renderer = r;
-        library->write_file(state_path, mpvx::serialize_state(st));
-    };
-    renderer_boot->attach(*main_window, [ui_weak](mpvx::app::RenderTier tier, std::string label, bool demoted) {
-        auto ui = ui_weak.lock();
-        if (!ui) return;
-        (*ui)->global<Theme>().set_render_tier(static_cast<int>(tier));
-        (*ui)->set_about_renderer(slint::SharedString(label));
-        (*ui)->set_about_renderer_demoted(demoted);
-    });
+    if (renderer_boot) {
+        renderer_boot->persist = [library, state_path, initial_state](const mpvx::RendererState& r) {
+            mpvx::State st = initial_state;
+            st.renderer = r;
+            library->write_file(state_path, mpvx::serialize_state(st));
+        };
+        renderer_boot->attach(*main_window, [ui_weak](mpvx::app::RenderTier tier, std::string label, bool demoted) {
+            auto ui = ui_weak.lock();
+            if (!ui) return;
+            (*ui)->global<Theme>().set_render_tier(static_cast<int>(tier));
+            (*ui)->set_about_renderer(slint::SharedString(label));
+            (*ui)->set_about_renderer_demoted(demoted);
+        });
+    } else {
+        // Fixed GPU backend (Android: Skia on OpenGL ES).
+        main_window->global<Theme>().set_render_tier(static_cast<int>(mpvx::app::RenderTier::Gpu));
+        main_window->set_about_renderer(slint::SharedString(ports.renderer_label));
+    }
     {
         // Missing library roots show the picker's empty state plus a Settings link (§10).
         main_window->set_library_root_missing(library->all_roots_missing());
@@ -1532,24 +1578,6 @@ int main(int argc, char* argv[]) {
     auto mini = std::make_shared<MiniPlayerController>(ui_weak, player, renderer, library, active_media_path);
     mini->set_fps_cap(cfg.mini.fps_cap == mpvx::FpsCap::Fps30);
 
-    // Initialize software video renderer -> Slint Image (coalesced to prevent UI queue saturation)
-    auto frame_in_flight = std::make_shared<std::atomic<bool>>(false);
-    auto render_init = renderer->initialize(player->handle(), 1280, 720);
-    if (render_init.has_value()) {
-        renderer->set_frame_callback([ui_weak, frame_in_flight](const mpvx::VideoRenderer::FrameBuffer& buffer) {
-            if (frame_in_flight->exchange(true, std::memory_order_acq_rel)) {
-                return; // Coalesce frame if GUI thread hasn't painted the previous one yet
-            }
-            slint::invoke_from_event_loop([ui_weak, frame_in_flight, buffer]() {
-                frame_in_flight->store(false, std::memory_order_release);
-                if (auto ui_opt = ui_weak.lock()) {
-                    auto ui = *ui_opt;
-                    ui->set_video_frame(slint::Image(buffer));
-                    ui->set_has_video(true);
-                }
-            });
-        });
-    }
 
     // Helper to refresh normalized A/B markers on the UI thread
     auto refresh_ab_markers = [ui_weak, player]() {
@@ -1566,7 +1594,7 @@ int main(int argc, char* argv[]) {
         slint::invoke_from_event_loop([ui_weak, state, a_norm, b_norm]() {
             if (auto ui_opt = ui_weak.lock()) {
                 auto ui = *ui_opt;
-                ui->set_ab_loop_state(mpvx::enum_cast<AbLoopState>(state));
+                ui->set_ab_loop_state(mpvx::enum_cast<::AbLoopState>(state));
                 ui->set_ab_loop_a_norm(a_norm);
                 ui->set_ab_loop_b_norm(b_norm);
             }
@@ -1646,7 +1674,16 @@ int main(int argc, char* argv[]) {
     mini->set_flush_callback(flush_progress_and_frame);
 
     mpvx::PlayerCallbacks callbacks;
-    callbacks.on_state_changed = [ui_weak, player, renderer, mini, end_hud, flush_progress_and_frame](mpvx::PlaybackState state) {
+    // Playback state for the platform (keep-screen-on, audio focus, PiP actions): reported on
+    // change only.
+    auto playing_reported = std::make_shared<std::optional<bool>>();
+    auto report_playing = [playing_reported, hook = ports.playing_changed](bool playing) {
+        if (!hook || *playing_reported == playing) return;
+        *playing_reported = playing;
+        hook(playing);
+    };
+    callbacks.on_state_changed = [ui_weak, player, renderer, mini, end_hud, flush_progress_and_frame,
+                                  report_playing](mpvx::PlaybackState state) {
         if (state == mpvx::PlaybackState::Paused) {
             flush_progress_and_frame(true);
         }
@@ -1655,11 +1692,12 @@ int main(int argc, char* argv[]) {
             // and any resize redraws away from the UI until the next video is configured.
             renderer->suspend_output();
         }
-        slint::invoke_from_event_loop([ui_weak, player, mini, end_hud]() {
+        slint::invoke_from_event_loop([ui_weak, player, mini, end_hud, report_playing]() {
             if (auto ui_opt = ui_weak.lock()) {
                 auto ui = *ui_opt;
                 const auto latest = player->state();
                 ui->set_is_playing(latest == mpvx::PlaybackState::Playing);
+                report_playing(latest == mpvx::PlaybackState::Playing);
                 // Playing again (replay, Space in the tile) leaves the end (§4.3).
                 if (latest == mpvx::PlaybackState::Playing && end_hud->ended()) end_hud->reset();
                 if (latest == mpvx::PlaybackState::Idle) {
@@ -1748,12 +1786,13 @@ int main(int argc, char* argv[]) {
         refresh_chapters();
     };
 
-    callbacks.on_media_title = [ui_weak](const std::string& title) {
-        slint::invoke_from_event_loop([ui_weak, title]() {
+    callbacks.on_media_title = [ui_weak, notify = ports.media_title_changed](const std::string& title) {
+        slint::invoke_from_event_loop([ui_weak, title, notify]() {
             if (auto ui_opt = ui_weak.lock()) {
                 auto ui = *ui_opt;
                 ui->set_media_title(slint::SharedString(title));
             }
+            if (notify) notify(title);
         });
     };
 
@@ -1830,7 +1869,7 @@ int main(int argc, char* argv[]) {
         // FILE_LOADED fires after the old file's clear frame and never on stop, and before
         // the new file's first frame, so anything rendered while suspended is that clear
         // frame: drop it instead of re-rendering it (a black flash before the new file).
-        renderer->resume_output(mpvx::VideoRenderer::ResumeFrom::NextFrame);
+        renderer->resume_output(mpvx::app::VideoOutput::ResumeFrom::NextFrame);
         slint::invoke_from_event_loop([ui_weak]() {
             if (auto ui_opt = ui_weak.lock()) {
                 auto ui = *ui_opt;
@@ -1892,7 +1931,7 @@ int main(int argc, char* argv[]) {
     callbacks.on_loop_mode_changed = [ui_weak, sync_queue_ui](mpvx::LoopMode mode) {
         slint::invoke_from_event_loop([ui_weak, mode, sync_queue_ui]() {
             if (auto ui_opt = ui_weak.lock()) {
-                (*ui_opt)->set_loop_mode(mpvx::enum_cast<LoopMode>(mode));
+                (*ui_opt)->set_loop_mode(mpvx::enum_cast<::LoopMode>(mode));
             }
             (*sync_queue_ui)();  // Loop queue changes whether Next wraps (§3.5)
         });
@@ -1922,12 +1961,49 @@ int main(int argc, char* argv[]) {
         });
     };
 
-    callbacks.on_video_size = [renderer, mini](mpvx::VideoDisplaySize size) {
+    callbacks.on_video_size = [renderer, mini, aspect_hook = ports.video_aspect_changed](mpvx::VideoDisplaySize size) {
         if (size.valid()) {
             renderer->resume_output(); // video (re)configured, e.g. after a track change
         }
-        slint::invoke_from_event_loop([mini, size]() { mini->set_video_size(size); });
+        slint::invoke_from_event_loop([mini, size, aspect_hook]() {
+            mini->set_video_size(size);
+            if (aspect_hook) aspect_hook(size.valid() ? size.aspect() : 0.0);
+        });
     };
+    // Touch gestures (spec §8.3). Long press: 2x speed while held, then the previous speed.
+    auto held_speed = std::make_shared<std::optional<double>>();
+    main_window->on_speed_hold([player, held_speed](bool on) {
+        if (on && !*held_speed) {
+            *held_speed = player->speed();
+            (void)player->set_speed(2.0);
+        } else if (!on && *held_speed) {
+            (void)player->set_speed(**held_speed);
+            held_speed->reset();
+        }
+    });
+    main_window->on_video_zoom_changed([player](float zoom) {
+        (void)player->set_property_async("video-zoom", std::format("{:.3f}", zoom));
+    });
+    main_window->on_brightness_delta([hook = ports.adjust_brightness](float delta) {
+        if (hook) hook(delta);
+    });
+    // Background audio (spec §5.4): the setting, or the headphones button while it is off.
+    {
+        const bool background_audio = config_store->config().playback.background_audio;
+        main_window->set_background_audio_button(ports.play_audio_in_background && !background_audio);
+        if (ports.background_audio_changed) ports.background_audio_changed(background_audio);
+        main_window->on_background_audio_clicked([player, hook = ports.play_audio_in_background]() {
+            if (!hook) return;
+            // "Play just the audio": a paused video starts playing as it goes to the background.
+            if (player->state() == mpvx::PlaybackState::Paused) (void)player->toggle_pause();
+            hook();
+        });
+    }
+    if (ports.player_view_changed) {
+        main_window->on_view_mode_changed([hook = ports.player_view_changed](AppViewMode mode) {
+            hook(mode == AppViewMode::Player);
+        });
+    }
 
     player->set_callbacks(std::move(callbacks));
 
@@ -2020,7 +2096,7 @@ int main(int argc, char* argv[]) {
         (void)player->set_subtitle_track(sid);
     });
 
-    main_window->on_load_external_subtitle_clicked([player, library, active_media_path, settings_weak]() {
+    main_window->on_load_external_subtitle_clicked([player, library, active_media_path, settings_weak, no_picker_hint]() {
         // Subtitles usually sit next to the video, so start the picker in its folder.
         mpvx::DialogRequest request{
             .title = "Select External Subtitle File",
@@ -2028,9 +2104,9 @@ int main(int argc, char* argv[]) {
             .start_dir = mpvx::picker_start_dir_for(*active_media_path),
             .filters = mpvx::subtitle_file_filters(),
         };
-        library->open_media_file_dialog(std::move(request), [player, settings_weak](mpvx::DialogResult result) {
+        library->open_media_file_dialog(std::move(request), [player, settings_weak, no_picker_hint](mpvx::DialogResult result) {
                 if (result.status == mpvx::DialogStatus::Unavailable) {
-                    show_no_picker_toast(settings_weak);
+                    show_no_picker_toast(settings_weak, no_picker_hint);
                     return;
                 }
                 if (result.status != mpvx::DialogStatus::Selected) {
@@ -2133,6 +2209,7 @@ int main(int argc, char* argv[]) {
                 const double resume_sec = entry->effective_resume_position(
                     static_cast<double>(pcfg.resume_rewind_s), whc.policy);
                 if (resume_sec > 0.0) {
+                    std::println(stderr, "[mpvx] resuming at {:.1f} s", resume_sec);
                     player->set_pending_resume(resume_sec);
                 }
             }
@@ -2157,6 +2234,11 @@ int main(int argc, char* argv[]) {
         std::println("[mpvx] Loading media: {}", target);
         if (auto ui_opt = ui_weak.lock()) {
             auto ui = *ui_opt;
+            if (ui->get_video_zoom() != 0.0f) {
+                // A pinch zoom (spec §8.3) belongs to the video it was made on.
+                ui->set_video_zoom(0.0f);
+                (void)player->set_property_async("video-zoom", "0");
+            }
             ui->set_media_title(slint::SharedString(title));
             ui->set_progress(0.0f);
             ui->set_time_text(slint::SharedString(mpvx::format_time_readout(0.0, 0.0)));
@@ -2412,10 +2494,10 @@ int main(int argc, char* argv[]) {
         library->set_sort_mode(mpvx::enum_cast<mpvx::LibrarySortMode>(mode));
     });
 
-    main_window->on_picker_open_external_folder([library, settings_weak]() {
-        library->open_external_folder_dialog([library, settings_weak](mpvx::DialogResult result) {
+    main_window->on_picker_open_external_folder([library, settings_weak, no_picker_hint]() {
+        library->open_external_folder_dialog([library, settings_weak, no_picker_hint](mpvx::DialogResult result) {
             if (result.status == mpvx::DialogStatus::Unavailable) {
-                show_no_picker_toast(settings_weak);
+                show_no_picker_toast(settings_weak, no_picker_hint);
                 return;
             }
             if (result.status != mpvx::DialogStatus::Selected) return;
@@ -2486,11 +2568,12 @@ int main(int argc, char* argv[]) {
         mini->on_window_resized();
     });
 
-    // Check CLI argument
-    if (argc > 1) {
-        std::string arg = argv[1];
-        // History is keyed by absolute path (what the library scans), so `mpvx ./ep1.mkv`
-        // resumes and records progress like a picker click does.
+    // Opens a target handed over by the platform (CLI argument, VIEW/SEND intent). History is
+    // keyed by absolute path (what the library scans), so `mpvx ./ep1.mkv` resumes and records
+    // progress like a picker click does. Playback waits for the video output (GL: the first
+    // render context, spec §5.3.4).
+    auto open_external = [start_playback, renderer](std::string arg) {
+        if (arg.empty()) return;
         if (arg.find("://") == std::string::npos) {
             std::error_code ec;
             if (std::filesystem::is_regular_file(arg, ec)) {
@@ -2499,33 +2582,92 @@ int main(int argc, char* argv[]) {
                 }
             }
         }
-        start_playback(arg, StartOptions{.resume = true, .queue = mpvx::app::sibling_queue(arg, {})});
+        renderer->when_ready([start_playback, arg = std::move(arg)]() {
+            start_playback(arg, StartOptions{.resume = true, .queue = mpvx::app::sibling_queue(arg, {})});
+        });
+    };
+    if (!args.open_target.empty()) {
+        open_external(args.open_target);
     } else {
         main_window->set_view_mode(AppViewMode::Picker);
     }
 
-#ifndef NDEBUG
+    // Platform lifecycle (spec §5.2). Process death runs no destructors, so whatever only lives
+    // in memory goes to disk when the app leaves the foreground.
+    auto write_state_now = [ui_weak, player, library, state_path, initial_state, renderer_boot, config_persistence]() {
+        auto ui = ui_weak.lock();
+        if (!ui) return;
+        config_persistence->flush();
+        mpvx::State st = mpvx::app::capture_state(**ui, *player, initial_state);
+        if (renderer_boot) st.renderer = renderer_boot->state();
+        library->write_file(state_path, mpvx::serialize_state(st));
+    };
+    if (ports.on_ready) {
+        mpvx::app::AppControl control;
+        control.open = open_external;
+        control.app_paused = [player, flush_progress_and_frame](bool keep_playing) {
+            const auto snap = player->progress_snapshot();
+            std::println(stderr, "[mpvx] app paused (keep playing: {}): progress {:.1f}/{:.1f} s{}", keep_playing,
+                         snap.position_sec, snap.duration_sec, snap.can_record ? "" : " (not recordable)");
+            flush_progress_and_frame(true);
+            if (!keep_playing && player->state() == mpvx::PlaybackState::Playing) (void)player->pause();
+        };
+        control.app_stopped = [player, flush_progress_and_frame, write_state_now](bool keep_playing) {
+            std::println(stderr, "[mpvx] app stopped (keep playing: {}): writing progress and state", keep_playing);
+            if (!keep_playing && player->state() == mpvx::PlaybackState::Playing) (void)player->pause();
+            flush_progress_and_frame(false);
+            write_state_now();
+        };
+        // Halves the demuxer cache (spec §9); mpv applies it to the open file.
+        control.trim_memory = [player]() {
+            (void)player->set_property_async("demuxer-max-bytes", "32MiB");
+            (void)player->set_property_async("demuxer-max-back-bytes", "8MiB");
+        };
+        control.pip_changed = [ui_weak](bool in_pip) {
+            if (auto ui = ui_weak.lock()) {
+                (*ui)->set_in_pip(in_pip);
+                if (in_pip) (*ui)->set_active_popover(ActivePopover::None);
+            }
+        };
+        control.pause = [player]() {
+            if (player->state() == mpvx::PlaybackState::Playing) (void)player->pause();
+        };
+        control.toggle_pause = [player]() {
+            if (player->state() != mpvx::PlaybackState::Idle) (void)player->toggle_pause();
+        };
+        control.default_root_changed = [library, config_store, ui_weak]() {
+            library->set_roots(config_store->config().library.roots);
+            if (auto ui = ui_weak.lock()) (*ui)->set_library_root_missing(library->all_roots_missing());
+        };
+        ports.on_ready(std::move(control));
+    }
+
+#if MPVX_DEBUG_SWITCHES
     // Debug-only visual check (docs/glass-visual-language-ui-spec.md §17): writes a PPM of the
     // window after MPVX_DEBUG_SNAPSHOT_MS (default 3000), then quits if MPVX_DEBUG_SNAPSHOT_QUIT.
     // MPVX_DEBUG_RETURN_MS: return to the library after N ms (shows the mini player when a
-    // video was passed on the command line).
-    if (const char* settings_page = std::getenv("MPVX_DEBUG_SETTINGS")) {
-        const auto page = std::string_view(settings_page) == "overview" ? SettingsCategory::Overview
-                                                                        : SettingsCategory::General;
+    // video was passed on the command line). Android: debug.mpvx.debug_* properties (§5.6).
+    using mpvx::platform::debug_flag;
+    if (const auto settings_page = debug_flag("debug_settings")) {
+        // A page name ("library" or "Library", "MiniPlayer"); anything else opens General.
+        std::string name = *settings_page;
+        if (!name.empty()) name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+        const auto page = mpvx::enum_cast<SettingsCategory>(
+            mpvx::enum_from_name<mpvx::SettingsPage>(name).value_or(mpvx::SettingsPage::General));
         slint::Timer::single_shot(std::chrono::milliseconds(1500), [ui_weak, page]() {
             if (auto ui = ui_weak.lock()) (*ui)->invoke_settings_opened(page);
         });
     }
-    if (const char* ret_ms = std::getenv("MPVX_DEBUG_RETURN_MS")) {
-        slint::Timer::single_shot(std::chrono::milliseconds(std::atoi(ret_ms)), [ui_weak]() {
+    if (const auto ret_ms = debug_flag("debug_return_ms")) {
+        slint::Timer::single_shot(std::chrono::milliseconds(std::atoi(ret_ms->c_str())), [ui_weak]() {
             if (auto ui = ui_weak.lock()) (*ui)->invoke_return_to_picker_clicked();
         });
     }
-    if (const char* snap_path = std::getenv("MPVX_DEBUG_SNAPSHOT"); snap_path != nullptr && snap_path[0] != '\0') {
-        const char* ms_env = std::getenv("MPVX_DEBUG_SNAPSHOT_MS");
-        const int ms = ms_env ? std::atoi(ms_env) : 3000;
-        const bool quit = std::getenv("MPVX_DEBUG_SNAPSHOT_QUIT") != nullptr;
-        slint::Timer::single_shot(std::chrono::milliseconds(ms), [ui_weak, path = std::string(snap_path), quit]() {
+    if (const auto snap_path = debug_flag("debug_snapshot"); snap_path && !snap_path->empty()) {
+        const auto ms_env = debug_flag("debug_snapshot_ms");
+        const int ms = ms_env ? std::atoi(ms_env->c_str()) : 3000;
+        const bool quit = debug_flag("debug_snapshot_quit").has_value();
+        slint::Timer::single_shot(std::chrono::milliseconds(ms), [ui_weak, path = *snap_path, quit]() {
             auto ui = ui_weak.lock();
             if (!ui) return;
             auto snap = (*ui)->window().take_snapshot();
@@ -2556,8 +2698,10 @@ int main(int argc, char* argv[]) {
     // A pending debounce and the remembered state go out before T3's own shutdown flush.
     config_persistence->flush();
     mpvx::State final_state = mpvx::app::capture_state(*main_window, *player, initial_state);
-    renderer_boot->finish_clean();
-    final_state.renderer = renderer_boot->state();
+    if (renderer_boot) {
+        renderer_boot->finish_clean();
+        final_state.renderer = renderer_boot->state();
+    }
     library->write_file(state_path, mpvx::serialize_state(final_state));
     library->shutdown();
 #if MPVX_HAS_CLOUD

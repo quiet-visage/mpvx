@@ -22,6 +22,14 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 option(MPVX_BUILD_TESTS "Build mpvx unit tests" ON)
 option(MPVX_ENABLE_WARNINGS "Enable strict compiler warnings" ON)
 option(MPVX_ENABLE_CLOUD "Google Drive support (libcurl + glaze)" ON)
+# The MPVX_DEBUG_* / debug.mpvx.debug_* switches (platform::debug_flag): on for Debug builds and
+# the debuggable Android preset (RelWithDebInfo, so NDEBUG can't decide it).
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(_mpvx_debug_switches_default ON)
+else()
+    set(_mpvx_debug_switches_default OFF)
+endif()
+option(MPVX_DEBUG_SWITCHES "Compile in the debug switches (settings page, snapshot, return timer)" ${_mpvx_debug_switches_default})
 option(MPVX_BUILD_FUZZERS "Build the config/chord fuzz targets (built-in driver; AFL++ variants with afl-g++-fast)" ${MPVX_BUILD_TESTS})
 
 # Platform backend, selected at configure time (docs/android-port-spec.md §3.3). Only
@@ -115,6 +123,7 @@ set(MPVX_PLATFORM_SOURCES_linux
     src/platform/linux/paths_xdg.cpp
     src/platform/linux/url_opener_xdg.cpp
     src/platform/linux/file_dialog_linux.cpp
+    src/platform/linux/debug_flag_env.cpp
 )
 set(MPVX_PLATFORM_SOURCES_android
     src/platform/android/paths_context.cpp
@@ -122,6 +131,10 @@ set(MPVX_PLATFORM_SOURCES_android
     src/platform/android/file_dialog_saf.cpp
     src/platform/android/log_logcat.cpp
     src/platform/android/gl_context_egl.cpp
+    src/platform/android/jni_bridge.cpp
+    src/platform/android/content_fd.cpp
+    src/platform/android/saf_tree_source.cpp
+    src/platform/android/fonts_android.cpp
 )
 target_sources(mpvx_core PRIVATE ${MPVX_PLATFORM_SOURCES_${MPVX_PLATFORM}})
 
@@ -140,6 +153,12 @@ else()
     set(MPVX_CAP_KEYBOARD_UI true)
     set(MPVX_CAP_IN_WINDOW_MINI true)
     set(MPVX_CAP_GL_VIDEO false) # desktop switches in the Phase 0 GL renderer change
+endif()
+# @platform Slint library (spec §3.6): both directories export the same component names.
+if(MPVX_PLATFORM STREQUAL "android")
+    set(MPVX_UI_PLATFORM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ui/platform/android")
+else()
+    set(MPVX_UI_PLATFORM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ui/platform/desktop")
 endif()
 configure_file(include/mpvx/platform/caps.hpp.in
     "${CMAKE_CURRENT_BINARY_DIR}/generated/include/mpvx/platform/caps.hpp" @ONLY)
@@ -227,15 +246,26 @@ set(MPVX_APP_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/playlist_controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/queue_controller.cpp
 )
+# Video output backend, chosen by the gl_video capability (spec §3.4, §5.3.1).
+if(MPVX_CAP_GL_VIDEO STREQUAL "true")
+    list(APPEND MPVX_APP_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/app/video_output_gl.cpp)
+else()
+    list(APPEND MPVX_APP_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/app/video_output_sw.cpp)
+endif()
 
 if(MPVX_PLATFORM STREQUAL "android")
     # Android: the app is a shared library loaded by NativeActivity. Slint's runtime library owns
     # android_main and calls slint_main(), defined in the Android entry (spec §3.5, §4.2).
-    add_library(mpvx SHARED src/platform/android/entry.cpp)
+    add_library(mpvx SHARED
+        src/platform/android/entry.cpp
+        src/app/app_run.cpp
+        ${MPVX_APP_SOURCES}
+    )
     target_link_libraries(mpvx PRIVATE mpvx_core Slint::Slint mpvx::avcodec mpvx_warnings android EGL)
 else()
     add_executable(mpvx
-        src/main.cpp
+        src/platform/linux/main.cpp
+        src/app/app_run.cpp
         ${MPVX_APP_SOURCES}
     )
     target_link_libraries(mpvx
@@ -248,6 +278,9 @@ else()
     target_compile_definitions(mpvx PRIVATE ${MPVX_CLOUD_DEFS})
 endif()
 target_include_directories(mpvx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MPVX_DEBUG_SWITCHES)
+    target_compile_definitions(mpvx PRIVATE MPVX_DEBUG_SWITCHES=1)
+endif()
 target_compile_features(mpvx PRIVATE cxx_std_26)
 
 # Slint language edition: slint-project.json is the single source (the LSP and viewer read it
@@ -264,6 +297,7 @@ set(MPVX_SLINT_COMPILATION_UNITS 8 CACHE STRING "Number of .cpp files the Slint 
 slint_target_sources(mpvx
     ui/app-window.slint
     EDITION ${MPVX_SLINT_EDITION}
+    LIBRARY_PATHS platform=${MPVX_UI_PLATFORM_DIR}
     COMPILATION_UNITS ${MPVX_SLINT_COMPILATION_UNITS}
 )
 

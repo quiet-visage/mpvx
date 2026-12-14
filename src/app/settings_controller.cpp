@@ -373,7 +373,7 @@ SettingRow SettingsController::make_row(FieldId id) const {
         const std::string& p = std::get<std::string>(v);
         const bool staging = std::string_view(f.key) == "staging_dir";
         r.value_text = slint::SharedString(staging && p.empty() ? std::string("Cache folder  (default)") : folder_display(p, !staging));
-        r.default_text = staging ? "Cache folder" : "XDG Videos folder";
+        r.default_text = staging ? "Cache folder" : "System Videos folder";
     } else if (f.kind == SettingKind::RootList) {
         const auto& roots = std::get<std::vector<std::string>>(v);
         for (const std::string& uri : roots) items.push_back(root_item(uri));
@@ -384,7 +384,7 @@ SettingRow SettingsController::make_row(FieldId id) const {
             items.push_back(d);
         }
         r.value_text = slint::SharedString(format_field_value(cfg, id));
-        r.default_text = "XDG Videos folder";
+        r.default_text = "System Videos folder";
         r.secondary_text = rt_.pick_drive_folder && (!rt_.drive_folder_available || rt_.drive_folder_available())
                                ? "Add Google Drive folder…"
                                : "";
@@ -632,6 +632,12 @@ void SettingsController::apply(FieldId id, const Config& prev, const Config& cur
         apply_preferences(ui, cur);
         return;
     }
+    if (sec == "playback" && key == "background_audio") {
+        if (rt_.background_audio_changed && prev.playback.background_audio != cur.playback.background_audio) {
+            rt_.background_audio_changed(cur.playback.background_audio);
+        }
+        return;
+    }
     if (sec == "playback" && key == "autoplay") {
         apply_preferences(ui, cur);
         if (rt_.autoplay_changed && prev.playback.autoplay != cur.playback.autoplay) {
@@ -792,13 +798,15 @@ void SettingsController::on_action(FieldId id) {
             auto self = weak.lock();
             if (!self || result.status == DialogStatus::Cancelled) return;
             if (result.status == DialogStatus::Unavailable) {
-                self->errors_[id] = "No folder picker is available (install xdg-desktop-portal, zenity or kdialog), "
-                                    "or add the folder to config.toml.";
+                const std::string& hint = self->rt_.no_picker_hint;
+                self->errors_[id] = std::format("{} Or add the folder to config.toml.",
+                                                hint.empty() ? std::string("No folder picker is available.") : hint);
                 self->update_row(id);
                 return;
             }
             std::error_code ec;
-            if (!std::filesystem::is_directory(result.path, ec)) {
+            // Pickers on Android return content:// tree URIs, which only the platform can check.
+            if (!result.path.contains("://") && !std::filesystem::is_directory(result.path, ec)) {
                 self->errors_[id] = std::format("Not a folder: {}", result.path);
                 self->update_row(id);
                 return;
@@ -813,8 +821,9 @@ void SettingsController::on_action(FieldId id) {
             auto self = weak.lock();
             if (!self || result.status == DialogStatus::Cancelled) return;
             if (result.status == DialogStatus::Unavailable) {
-                self->errors_[id] = "No folder picker is available (install xdg-desktop-portal, zenity or kdialog), "
-                                    "or set the folder in config.toml.";
+                const std::string& hint = self->rt_.no_picker_hint;
+                self->errors_[id] = std::format("{} Or set the folder in config.toml.",
+                                                hint.empty() ? std::string("No folder picker is available.") : hint);
                 self->update_row(id);
                 return;
             }
