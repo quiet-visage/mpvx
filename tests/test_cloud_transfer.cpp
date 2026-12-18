@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <fstream>
 
+#include <unistd.h>
+
 using namespace mpvx;
 using namespace mpvx::cloud;
 
@@ -99,6 +101,15 @@ void write_staged_record(const std::filesystem::path& dir, std::string_view stat
     std::ofstream(dir / "state" / "transfers.json") << std::format(
         R"({{"version":1,"transfers":[{{"id":"aa","account":"acct","folder_id":"T","page_url":"https://www.youtube.com/watch?v=x","kind":"staged","state":"{}"}}]}})",
         state);
+}
+
+// What yt-dlp leaves behind for a finished download of transfer "aa".
+std::filesystem::path write_prepared_video(const std::filesystem::path& staging, std::string_view content) {
+    std::filesystem::create_directories(staging / "aa");
+    const auto media = staging / "aa" / "media.mkv";
+    std::ofstream(media) << content;
+    std::ofstream(staging / "aa" / "result.txt") << media.string() << "\n";
+    return media;
 }
 
 } // namespace
@@ -362,4 +373,21 @@ TEST_CASE("Transfer queue: a transfer interrupted by a normal quit resumes at th
     QueueHarness next(g, tmp.path, /*workers=*/false);
     REQUIRE(next.view(running)->state == TransferState::Queued);
     REQUIRE(next.view(paused)->state == TransferState::Paused);  // the user's own pause stays
+}
+
+TEST_CASE("Transfer queue: an unreadable prepared video fails instead of uploading wrong bytes", "[cloud][transfer][regression]") {
+    if (::geteuid() == 0) SKIP("root can read any file");
+    test::CloudTempDir tmp("tq_short_read");
+    test::FakeGoogle g;
+    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
+    write_staged_record(tmp.path, "queued");
+    const auto media = write_prepared_video(tmp.path / "staging", "prepared-video");
+    std::filesystem::permissions(media, std::filesystem::perms::none);
+    QueueHarness h(g, tmp.path);
+    REQUIRE(test::wait_until([&] {
+        const auto s = h.view("aa")->state;
+        return s == TransferState::Failed || s == TransferState::Done;
+    }));
+    REQUIRE(h.view("aa")->state == TransferState::Failed);
+    REQUIRE(std::filesystem::exists(media));  // kept, so Retry can upload it
 }

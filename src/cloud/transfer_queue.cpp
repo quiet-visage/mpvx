@@ -732,6 +732,11 @@ Result<void> TransferQueue::run_direct(wire::TransferRecord& rec, const Transfer
         // Continue from what Drive confirmed, not from what was sent (§7.7).
         const uint64_t sent_end = offset + chunk.size();
         const uint64_t confirmed = std::min(p->confirmed, sent_end);
+        if (confirmed < offset) {
+            // Drive lost bytes this stream no longer has: start over from its own offset.
+            stop_all();
+            return fail(ErrorCode::Network, "Google Drive lost part of the upload.");
+        }
         chunk.erase(0, static_cast<std::size_t>(confirmed - offset));
         offset = confirmed;
         rec.confirmed_bytes = confirmed;
@@ -797,6 +802,10 @@ Result<void> TransferQueue::upload_file(wire::TransferRecord& rec, DriveApi& api
         in.clear();
         in.seekg(static_cast<std::streamoff>(offset));
         in.read(chunk.data(), static_cast<std::streamsize>(len));
+        // Anything short would upload stale or zero bytes as if they were the video.
+        if (static_cast<uint64_t>(in.gcount()) != len) {
+            return fail(ErrorCode::Process, std::format("Cannot read the prepared video {}.", file.string()));
+        }
         auto p = api.put_chunk(rec.session_uri, offset, chunk, size);
         if (!p) {
             if (p.error().reason == "sessionExpired") rec.session_uri.clear();
