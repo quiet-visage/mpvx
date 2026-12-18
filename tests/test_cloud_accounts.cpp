@@ -249,3 +249,59 @@ TEST_CASE("A Drive sync with nothing new never rescans the library", "[cloud][ac
     REQUIRE(test::wait_until([&] { return notified > settled; }));
     svc->shutdown();
 }
+
+TEST_CASE("An unreadable secret store mid-session doesn't sign the account out", "[cloud][accounts][service][regression]") {
+    test::CloudTempDir tmp("relock");
+    test::FakeGoogle g;
+    g.set_user("01234567890123456789", "me@example.com");
+    g.set_access_ttl(301);  // usable for 1 s (tokens are renewed 300 s early)
+    auto expire_token = [] { std::this_thread::sleep_for(std::chrono::milliseconds(1100)); };
+    auto svc = CloudService::create(options(g, tmp.path));
+    REQUIRE(await<std::string>([&](Callback<std::string> cb) {
+        svc->import_client(test::read_fixture("client_secret_installed.json"), cb);
+    }));
+    auto acct = await<Account>([&](Callback<Account> cb) { svc->sign_in("c1", std::nullopt, ScopeSet::ReadAndAppFiles, cb); });
+    REQUIRE(acct);
+    const int first = g.refreshes();
+    expire_token();
+    svc->refresh(true);
+    REQUIRE(test::wait_until([&] { return g.refreshes() > first; }));
+
+    // The keyring locks again: the file store stands in for it by becoming unreadable.
+    std::ofstream(tmp.path / "state" / "cloud-secrets.json", std::ios::trunc) << "{locked";
+    const int before = g.refreshes();
+    expire_token();
+    svc->refresh(true);
+    REQUIRE(test::wait_until([&] { return g.refreshes() > before; }, std::chrono::seconds(3)));
+    REQUIRE(svc->account(acct->id)->state == AccountState::Connected);
+    svc->shutdown();
+}
+
+TEST_CASE("A secret store that can't be read is not reported as a deleted client", "[cloud][accounts][service][regression]") {
+    test::CloudTempDir tmp("lockedstart");
+    test::FakeGoogle g;
+    g.set_user("01234567890123456789", "me@example.com");
+    g.set_access_ttl(301);  // usable for 1 s (tokens are renewed 300 s early)
+    auto expire_token = [] { std::this_thread::sleep_for(std::chrono::milliseconds(1100)); };
+    auto svc = CloudService::create(options(g, tmp.path));
+    REQUIRE(await<std::string>([&](Callback<std::string> cb) {
+        svc->import_client(test::read_fixture("client_secret_installed.json"), cb);
+    }));
+    const auto secrets = tmp.path / "state" / "cloud-secrets.json";
+    auto acct = await<Account>([&](Callback<Account> cb) { svc->sign_in("c1", std::nullopt, ScopeSet::ReadAndAppFiles, cb); });
+    REQUIRE(acct);
+    const std::string good = test::read_text(secrets);
+
+    // The client secret is first needed by the next refresh, when the store can't be read.
+    std::ofstream(secrets, std::ios::trunc) << "{locked";
+    expire_token();
+    svc->refresh(true);
+    REQUIRE(test::wait_until([&] { return svc->account(acct->id)->state != AccountState::Connected; }));
+    REQUIRE(svc->account(acct->id)->status_message.find("deleted") == std::string::npos);
+
+    // Readable again: Refresh reconnects without a new sign-in.
+    std::ofstream(secrets, std::ios::trunc) << good;
+    svc->refresh(true);
+    REQUIRE(test::wait_until([&] { return svc->account(acct->id)->state == AccountState::Connected; }));
+    svc->shutdown();
+}

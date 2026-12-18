@@ -18,6 +18,13 @@ inline std::string read_fixture(std::string_view name) {
     return ss.str();
 }
 
+inline std::string read_text(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
 struct CloudTempDir {
     std::filesystem::path path;
     explicit CloudTempDir(std::string_view name) {

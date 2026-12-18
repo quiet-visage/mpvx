@@ -556,6 +556,9 @@ private:
             }
         } else if (e.code == ErrorCode::Network || e.code == ErrorCode::Timeout) {
             set_state(acct, AccountState::Offline, "You're offline.");
+        } else if (e.code == ErrorCode::Unsupported) {
+            // The keyring couldn't be read (make_tokens): Refresh tries again without a sign-in.
+            set_state(acct, AccountState::NeedsSignIn, e.message);
         }
     }
 
@@ -581,17 +584,36 @@ private:
         return slug;
     }
 
-    // Token provider whose refresher reads the client secret and refresh token from the store.
+    // Token provider that refreshes with the client secret from the store. The secret is read once
+    // and kept in memory, so a keyring that locks again mid-session can't break the account.
     std::shared_ptr<TokenProvider> make_tokens(const std::string& acct, const std::string& client_id,
                                                std::shared_ptr<std::string> refresh_token) {
         auto weak = weak_from_this();
+        // Only the refresher uses it, and TokenProvider runs one refresh at a time.
+        auto client_secret = std::make_shared<std::string>();
         auto tp = std::make_shared<TokenProvider>(
-            [weak, client_id, refresh_token]() -> Result<std::pair<std::string, int64_t>> {
+            [weak, client_id, refresh_token, client_secret]() -> Result<std::pair<std::string, int64_t>> {
                 auto self = weak.lock();
                 if (!self) return fail(ErrorCode::Cancelled, "Shutting down.");
-                auto secret = self->secrets()->get(kSecretClient, client_id);
-                if (!secret) return fail(ErrorCode::InvalidClient, "Your OAuth client was deleted or its secret changed.");
-                auto t = oauth::refresh(self->opt_.endpoints, client_id, *secret, *refresh_token);
+                const bool cached = !client_secret->empty();
+                if (!cached) {
+                    auto secret = self->secrets()->get(kSecretClient, client_id);
+                    if (!secret && secret.error().code == ErrorCode::NotFound) {
+                        return fail(ErrorCode::InvalidClient, "Your OAuth client was deleted or its secret changed.");
+                    }
+                    // Locked, dismissed or unreachable keyring: not a permanent failure.
+                    if (!secret) return fail(ErrorCode::Unsupported, secret.error().message);
+                    *client_secret = *secret;
+                }
+                auto t = oauth::refresh(self->opt_.endpoints, client_id, *client_secret, *refresh_token);
+                if (!t && t.error().code == ErrorCode::InvalidClient && cached) {
+                    // The client may have been imported again with a new secret.
+                    auto secret = self->secrets()->get(kSecretClient, client_id);
+                    if (secret && *secret != *client_secret) {
+                        *client_secret = *secret;
+                        t = oauth::refresh(self->opt_.endpoints, client_id, *client_secret, *refresh_token);
+                    }
+                }
                 if (!t) return std::unexpected(t.error());
                 return std::pair{t->access_token, t->expires_in};
             },
@@ -825,7 +847,10 @@ Result<Account> ServiceImpl::run_sign_in(const std::string& client_slug, const s
         }
     }
     auto secret = secrets()->get(kSecretClient, client_id);
-    if (!secret) return fail(ErrorCode::InvalidClient, "The client secret is missing. Import client_secret.json again.");
+    if (!secret && secret.error().code == ErrorCode::NotFound) {
+        return fail(ErrorCode::InvalidClient, "The client secret is missing. Import client_secret.json again.");
+    }
+    if (!secret) return std::unexpected(secret.error());
 
     auto listener = oauth::LoopbackListener::bind();
     if (!listener) return std::unexpected(listener.error());
