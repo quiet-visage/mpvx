@@ -1526,18 +1526,20 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
                  if (auto q = *queue_ui) q->toggle();
              }});
     // The playlist empty state names the user's Add-to-playlist key (§5.6).
-    auto refresh_playlist_hint = [ui_weak, config_store]() {
+    // Weak: both callbacks below are owned by the store itself.
+    auto refresh_playlist_hint = [ui_weak, store_weak = std::weak_ptr(config_store)]() {
         auto ui = ui_weak.lock();
-        if (!ui) return;
-        const auto& b = config_store->config().keybinds[mpvx::Action::AddToPlaylist];
+        auto store = store_weak.lock();
+        if (!ui || !store) return;
+        const auto& b = store->config().keybinds[mpvx::Action::AddToPlaylist];
         (*ui)->set_add_to_playlist_hint(slint::SharedString(b.empty() ? std::string("the Add to playlist key")
                                                                       : mpvx::format_chord(b.front())));
     };
     refresh_playlist_hint();
     // Every surface that shows a shortcut follows the keymap: the dispatcher, the Keybinds
     // rows, the App Menu list and the tooltip hints (§6.8).
-    config_store->on_keymap_changed = [keys, settings_weak, config_store, refresh_playlist_hint]() {
-        keys->set_keymap(config_store->config().keybinds);
+    config_store->on_keymap_changed = [keys, settings_weak, store_weak = std::weak_ptr(config_store), refresh_playlist_hint]() {
+        if (auto store = store_weak.lock()) keys->set_keymap(store->config().keybinds);
         if (auto s = settings_weak.lock()) s->on_keymap_changed();
         refresh_playlist_hint();
     };
@@ -2604,10 +2606,11 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
 
     // Platform lifecycle (spec §5.2). Process death runs no destructors, so whatever only lives
     // in memory goes to disk when the app leaves the foreground.
-    auto write_state_now = [ui_weak, player, library, state_path, initial_state, renderer_boot, config_persistence]() {
+    auto write_state_now = [ui_weak, player, library, state_path, initial_state, renderer_boot, config_persistence, playlist_store]() {
         auto ui = ui_weak.lock();
         if (!ui) return;
         config_persistence->flush();
+        playlist_store->flush();
         mpvx::State st = mpvx::app::capture_state(**ui, *player, initial_state);
         if (renderer_boot) st.renderer = renderer_boot->state();
         library->write_file(state_path, mpvx::serialize_state(st));
@@ -2707,6 +2710,8 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     flush_progress_and_frame(true);
     // A pending debounce and the remembered state go out before T3's own shutdown flush.
     config_persistence->flush();
+    // R14: explicit, because callbacks still hold the store here and its destructor may never run.
+    playlist_store->flush();
     mpvx::State final_state = mpvx::app::capture_state(*main_window, *player, initial_state);
     if (renderer_boot) {
         renderer_boot->finish_clean();
