@@ -1223,6 +1223,15 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     auto init_res = player->initialize(player_opts);
     if (!init_res.has_value()) {
         std::println(stderr, "[mpvx] Error: Could not initialize MPV core: {}", init_res.error().message);
+        if (renderer_boot) {
+            // Not a renderer crash: put the state back as loaded, or the next launch would take the
+            // leftover sentinel for one and fall back to a slower renderer.
+            renderer_boot->finish_clean();
+            (void)mpvx::write_file_atomic(state_path, mpvx::serialize_state(initial_state), /*durable=*/false);
+        }
+#if MPVX_HAS_CLOUD
+        cloud->shutdown();
+#endif
         return 1;
     }
     // Video output (spec §5.3.1): software frames on desktop, mpv's GL renderer on Android.
