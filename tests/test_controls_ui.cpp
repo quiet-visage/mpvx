@@ -212,3 +212,30 @@ TEST_CASE("MainWindow HUD auto-hide timer and lock predicate", "[ui][hud]") {
     REQUIRE(ui->get_pointer_idle_ms() == 0);
 }
 
+
+TEST_CASE("Open URL dialog takes the keyboard, starts empty and closes on Esc", "[ui][controls][regression]") {
+    ensure_slint_testing_backend();
+    auto ui = MainWindow::create();
+    ui->window().set_size(slint::LogicalSize({1280.f, 800.f}));
+    std::vector<std::string> opened;
+    ui->on_open_url_submitted([&](slint::SharedString url) { opened.emplace_back(url); });
+    auto press = [&](const slint::SharedString& key) {
+        ui->window().dispatch_key_press_event(key);
+        ui->window().dispatch_key_release_event(key);
+    };
+    auto show = [&] {
+        ui->set_active_popover(ActivePopover::OpenUrlModal);
+        slint::cbindgen_private::slint_mock_elapsed_time(500);
+    };
+    show();
+    press("x");
+    press(slint::SharedString(u8"\n"));
+    REQUIRE(opened == std::vector<std::string>{"x"});
+    REQUIRE(ui->get_active_popover() == ActivePopover::None);
+
+    slint::cbindgen_private::slint_mock_elapsed_time(1000);
+    show();
+    press(slint::platform::key_codes::Escape);
+    REQUIRE(ui->get_active_popover() == ActivePopover::None);
+    REQUIRE(opened.size() == 1);
+}
