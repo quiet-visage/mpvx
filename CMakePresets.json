@@ -24,6 +24,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "MPVX_ENABLE_WARNINGS": "ON",
+        "MPVX_WARNINGS_AS_ERRORS": "ON",
         "MPVX_BUILD_TESTS": "ON"
       }
     },
@@ -35,6 +36,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "MPVX_ENABLE_WARNINGS": "ON",
+        "MPVX_WARNINGS_AS_ERRORS": "ON",
         "MPVX_BUILD_TESTS": "ON"
       }
     },
@@ -47,6 +49,33 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
         "MPVX_ENABLE_WARNINGS": "ON",
+        "MPVX_WARNINGS_AS_ERRORS": "ON",
+        "MPVX_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "dev-tsan",
+      "displayName": "GCC ThreadSanitizer (TSan)",
+      "description": "Debug build with ThreadSanitizer for race detection",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer",
+        "MPVX_ENABLE_WARNINGS": "ON",
+        "MPVX_WARNINGS_AS_ERRORS": "ON",
+        "MPVX_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "dev-analyze",
+      "displayName": "GCC Static Analyzer (-fanalyzer)",
+      "description": "Debug build with GCC interprocedural static analyzer",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_FLAGS": "-fanalyzer",
+        "MPVX_ENABLE_WARNINGS": "ON",
+        "MPVX_WARNINGS_AS_ERRORS": "OFF",
         "MPVX_BUILD_TESTS": "ON"
       }
     },
@@ -61,7 +90,8 @@
         "MPVX_ENABLE_CLOUD": "OFF",
         "MPVX_BUILD_FUZZERS": "OFF",
         "MPVX_BUILD_TESTS": "ON",
-        "MPVX_ENABLE_WARNINGS": "ON"
+        "MPVX_ENABLE_WARNINGS": "ON",
+        "MPVX_WARNINGS_AS_ERRORS": "ON"
       }
     },
     {
@@ -93,7 +123,8 @@
         "MPVX_ENABLE_CLOUD": "OFF",
         "MPVX_BUILD_FUZZERS": "OFF",
         "MPVX_BUILD_TESTS": "ON",
-        "MPVX_ENABLE_WARNINGS": "ON"
+        "MPVX_ENABLE_WARNINGS": "ON",
+        "MPVX_WARNINGS_AS_ERRORS": "ON"
       }
     }
   ],
@@ -109,6 +140,14 @@
     {
       "name": "dev-sanitize",
       "configurePreset": "dev-sanitize"
+    },
+    {
+      "name": "dev-tsan",
+      "configurePreset": "dev-tsan"
+    },
+    {
+      "name": "dev-analyze",
+      "configurePreset": "dev-analyze"
     },
     {
       "name": "android-arm64-debug",
@@ -147,6 +186,13 @@
       "environment": {
         "LSAN_OPTIONS": "suppressions=${sourceDir}/tests/sanitizer/lsan.supp:print_suppressions=0",
         "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"
+      }
+    },
+    {
+      "name": "dev-tsan",
+      "configurePreset": "dev-tsan",
+      "output": {
+        "outputOnFailure": true
       }
     }
   ]

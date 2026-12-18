@@ -34,8 +34,18 @@ std::string page_label(SettingsPage p) {
     switch (p) {
         case SettingsPage::Overview: return "Settings";
         case SettingsPage::MiniPlayer: return "Mini Player";
-        default: return std::string(enum_name(p));
+        case SettingsPage::General:
+        case SettingsPage::Playback:
+        case SettingsPage::Video:
+        case SettingsPage::Audio:
+        case SettingsPage::Subtitles:
+        case SettingsPage::Library:
+        case SettingsPage::Cloud:
+        case SettingsPage::Keybinds:
+        case SettingsPage::About:
+            return std::string(enum_name(p));
     }
+    return std::string(enum_name(p));
 }
 
 bool is_field_page(SettingsPage p) {
@@ -178,7 +188,7 @@ void SettingsController::wire(MainWindow& ui) {
         if (id < 0 || static_cast<std::size_t>(id) >= config_fields().size()) return;
         const auto page = page_of(config_fields()[static_cast<std::size_t>(id)].category);
         if (!page) return;
-        if (auto ui = s.ui_.lock()) (*ui)->set_settings_search_query("");
+        if (auto locked_ui = s.ui_.lock()) (*locked_ui)->set_settings_search_query("");
         s.set_search({});
         s.navigate(*page);
         s.flash(static_cast<FieldId>(id));
@@ -220,9 +230,9 @@ void SettingsController::wire(MainWindow& ui) {
         const auto chord = normalize_key(std::string_view(in.text), in.ctrl, in.alt, in.shift, in.meta);
         if (!chord) return true;  // modifiers alone: keep waiting
         const std::string text = format_chord(*chord);
-        if (auto ui = s->ui_.lock()) {
-            (*ui)->set_settings_key_search_active(false);
-            (*ui)->set_settings_search_query(slint::SharedString(text));
+        if (auto locked_ui = s->ui_.lock()) {
+            (*locked_ui)->set_settings_key_search_active(false);
+            (*locked_ui)->set_settings_search_query(slint::SharedString(text));
         }
         s->search_ = text;
         s->group_.clear();

@@ -32,16 +32,21 @@ bool iequals(std::string_view a, std::string_view b) noexcept {
 std::string format_video_count(std::size_t n) { return n == 1 ? std::string("1 video") : std::format("{} videos", n); }
 
 std::string unique_playlist_name(std::string_view base, const std::vector<PlaylistSummary>& existing) {
-    std::string root = normalize_playlist_name(base).value_or("Playlist");
+    std::string result = normalize_playlist_name(base).value_or("Playlist");
     auto taken = [&](std::string_view name) {
         return std::ranges::any_of(existing, [&](const PlaylistSummary& p) { return iequals(p.name, name); });
     };
-    if (!taken(root)) return root;
-    for (int n = 2; n < 10000; ++n) {
-        std::string candidate = std::format("{} {}", root, n);
-        if (!taken(candidate)) return candidate;
+    if (taken(result)) {
+        const std::string root = result;
+        for (int n = 2; n < 10000; ++n) {
+            std::string candidate = std::format("{} {}", root, n);
+            if (!taken(candidate)) {
+                result = std::move(candidate);
+                break;
+            }
+        }
     }
-    return root;
+    return result;
 }
 
 void PlaylistPickerModel::reset(std::vector<PlaylistSummary> playlists, std::unordered_set<std::string> containing,
@@ -99,7 +104,9 @@ PickerActivation PlaylistPickerModel::create_or_add(std::string_view name) const
 }
 
 PickerActivation PlaylistPickerModel::activate() const {
-    if (selected_ >= 0 && static_cast<std::size_t>(selected_) < rows_.size()) return for_row(rows_[selected_]);
+    if (selected_ >= 0 && static_cast<std::size_t>(selected_) < rows_.size()) {
+        return for_row(rows_[static_cast<std::size_t>(selected_)]);
+    }
     if (all_.empty() && filter_.empty()) return create_or_add(suggested_);
     return {};
 }

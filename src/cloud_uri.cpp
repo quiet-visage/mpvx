@@ -43,13 +43,25 @@ std::string format_cloud_uri(const CloudUri& u) {
     std::string out(kGdriveScheme);
     out += u.account;
     switch (u.kind) {
-        case CloudUriKind::File: out += "/file/"; break;
-        case CloudUriKind::Root: return out + "/root";
-        case CloudUriKind::Folder: out += "/folder/"; break;
-        case CloudUriKind::Drive: out += "/drive/"; break;
-        case CloudUriKind::SharedWithMe: return out + "/shared-with-me";
+        case CloudUriKind::File:
+            out += "/file/";
+            out += u.id;
+            break;
+        case CloudUriKind::Root:
+            out += "/root";
+            break;
+        case CloudUriKind::Folder:
+            out += "/folder/";
+            out += u.id;
+            break;
+        case CloudUriKind::Drive:
+            out += "/drive/";
+            out += u.id;
+            break;
+        case CloudUriKind::SharedWithMe:
+            out += "/shared-with-me";
+            break;
     }
-    out += u.id;
     return out;
 }
 

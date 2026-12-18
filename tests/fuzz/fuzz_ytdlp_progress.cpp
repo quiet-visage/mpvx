@@ -12,7 +12,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         FUZZ_ASSERT(!p->status.empty());
         FUZZ_ASSERT(p->status.data() >= in.data() && p->status.data() + p->status.size() <= in.data() + in.size());
         FUZZ_ASSERT(std::isfinite(p->speed) && p->speed >= 0);
-        FUZZ_ASSERT(p->eta == -1 || p->eta >= 0);
+        FUZZ_ASSERT(std::isfinite(p->eta) && (std::abs(p->eta + 1.0) < 1e-9 || p->eta >= 0));
     }
     return 0;
 }

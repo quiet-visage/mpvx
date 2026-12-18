@@ -85,9 +85,9 @@ Result<ImportedClient> parse_client_secret_json(std::string_view json) {
         return fail(ErrorCode::Invalid, "This isn't a client_secret.json file from Google Cloud.");
     }
     auto r = validate_manual_client(f->installed->client_id, f->installed->client_secret);
-    if (!r) return r;
+    if (!r) return std::unexpected(std::move(r.error()));
     r->project_id = f->installed->project_id.value_or("");
-    return r;
+    return std::move(*r);
 }
 
 OAuthClient* Registry::client(std::string_view id) {
@@ -144,8 +144,8 @@ Registry parse_registry(std::string_view json) {
         acc.mpvx_folder_id = a.mpvx_folder_id.value_or("");
         acc.library_setup_done = a.library_setup_done.value_or(false);
         if (a.app_folders) {
-            for (auto& f : *a.app_folders) {
-                if (is_drive_id(f)) acc.app_folders.push_back(std::move(f));
+            for (auto& folder_id : *a.app_folders) {
+                if (is_drive_id(folder_id)) acc.app_folders.push_back(std::move(folder_id));
             }
         }
         acc.added_at = a.added_at;

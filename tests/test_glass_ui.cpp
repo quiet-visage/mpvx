@@ -145,7 +145,7 @@ TEST_CASE("Grid model never overflows or leaves slack (§10.7 G2)", "[ui][glass]
         REQUIRE(cols >= 1);
         REQUIRE(cols <= theme.get_grid_max_cols());  // capped for cinematic artwork
         const float cw = theme.invoke_card_width(avail, cols);
-        CHECK(cols * cw + (cols - 1) * gap == Catch::Approx(avail).margin(0.01));
+        CHECK(static_cast<float>(cols) * cw + static_cast<float>(cols - 1) * gap == Catch::Approx(avail).margin(0.01));
         if (cols > 1) CHECK(cw >= theme.get_card_min_w() - 0.01f);
     }
 }

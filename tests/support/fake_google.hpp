@@ -20,30 +20,30 @@
 namespace mpvx::test {
 
 struct FakeFile {
-    std::string id;
-    std::string name;
-    std::string mime;
-    std::vector<std::string> parents;
-    std::string content;  // served by alt=media (size = content.size() unless size_override)
-    std::optional<uint64_t> size_override;
-    std::string md5;
+    std::string id{};
+    std::string name{};
+    std::string mime{};
+    std::vector<std::string> parents{};
+    std::string content{};  // served by alt=media (size = content.size() unless size_override)
+    std::optional<uint64_t> size_override{};
+    std::string md5{};
     std::string modified{"2026-01-02T03:04:05.000Z"};
-    std::string thumbnail;  // thumbnailLink ("" = none)
-    std::string drive_id;
-    std::map<std::string, std::string> app_properties;
-    std::optional<int> width, height;
-    std::optional<int64_t> duration_ms;
-    std::string shortcut_target;
-    std::string shortcut_target_mime;
+    std::string thumbnail{};  // thumbnailLink ("" = none)
+    std::string drive_id{};
+    std::map<std::string, std::string> app_properties{};
+    std::optional<int> width{}, height{};
+    std::optional<int64_t> duration_ms{};
+    std::string shortcut_target{};
+    std::string shortcut_target_mime{};
     bool trashed{false};
 };
 
 struct Fault {
-    std::string path_prefix;  // e.g. "/drive/v3/files/abc" (matched against the request path)
-    int status{0};            // HTTP status to return; 0 = connection reset
-    std::string reason;       // errors[0].reason / OAuth error
-    int count{1};             // how many requests it affects
-    bool only_media{false};   // only alt=media requests
+    std::string path_prefix{};  // e.g. "/drive/v3/files/abc" (matched against the request path)
+    int status{0};              // HTTP status to return; 0 = connection reset
+    std::string reason{};       // errors[0].reason / OAuth error
+    int count{1};               // how many requests it affects
+    bool only_media{false};     // only alt=media requests
 };
 
 struct Upload {

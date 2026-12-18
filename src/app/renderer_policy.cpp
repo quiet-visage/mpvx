@@ -87,7 +87,7 @@ void arm_guard(char** argv, const std::filesystem::path& state_path, std::string
     struct sigaction sa{};
     sa.sa_handler = reexec_handler;
     sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_RESETHAND;
+    sa.sa_flags = static_cast<int>(SA_RESETHAND);
     for (int i = 0; i < 3; ++i) ::sigaction(kGuardedSignals[i], &sa, &g_previous[i]);
     g_guard_armed = 1;
 }
@@ -104,6 +104,8 @@ std::string_view api_name(slint::GraphicsAPI api) {
     case slint::GraphicsAPI::OpenGLES: return "OpenGL ES";
     case slint::GraphicsAPI::Vulkan: return "Vulkan";
     case slint::GraphicsAPI::Metal: return "Metal";
+    case slint::GraphicsAPI::Direct3D: return "Direct3D";
+    case slint::GraphicsAPI::Inaccessible: return "GPU";
     default: return "GPU";
     }
 }
@@ -173,10 +175,12 @@ std::string renderer_label(RendererChoice choice, RenderTier tier, slint::Graphi
     case RendererChoice::None: name = std::format("SLINT_BACKEND={}", env_backend); break;
     }
     switch (tier) {
-    case RenderTier::Gpu: return std::format("{} · {}", name, api_name(api));
-    case RenderTier::CpuSkia: return std::format("{} · CPU (no GPU surface)", name);
-    case RenderTier::Software: return choice == RendererChoice::Software ? std::string("Software (no glass effects)")
-                                                                         : std::format("{} · software", name);
+    case RenderTier::Gpu: name = std::format("{} · {}", name, api_name(api)); break;
+    case RenderTier::CpuSkia: name = std::format("{} · CPU (no GPU surface)", name); break;
+    case RenderTier::Software:
+        name = choice == RendererChoice::Software ? std::string("Software (no glass effects)")
+                                                  : std::format("{} · software", name);
+        break;
     case RenderTier::Unknown: break;
     }
     return name;

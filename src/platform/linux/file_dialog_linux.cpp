@@ -283,9 +283,10 @@ int on_portal_response(sd_bus_message* m, void* userdata, sd_bus_error* /*error*
 
 // nullopt: the portal could not be used at all, so the caller should try the helper tools.
 [[nodiscard]] std::optional<DialogResult> run_portal_dialog(const DialogRequest& request, const std::stop_token& stop) {
+    std::optional<DialogResult> result;
     sd_bus* bus = nullptr;
     if (sd_bus_open_user(&bus) < 0) {
-        return std::nullopt;
+        return result;
     }
     sd_bus_slot* slot = nullptr;
     sd_bus_slot* handle_slot = nullptr;
@@ -293,7 +294,6 @@ int on_portal_response(sd_bus_message* m, void* userdata, sd_bus_error* /*error*
     sd_bus_message* reply = nullptr;
     sd_bus_error error = SD_BUS_ERROR_NULL;
     PortalWait wait;
-    std::optional<DialogResult> result;
 
     const char* unique = nullptr;
     const std::string token = random_token();

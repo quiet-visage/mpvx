@@ -48,7 +48,11 @@ constexpr std::array<CharClass, 256> kClass = make_class_table();
         case CharClass::White: return kBonusBoundaryWhite;
         case CharClass::Delimiter: return kBonusBoundaryDelimiter;
         case CharClass::NonWord: return kBonusBoundary;
-        default: break;
+        case CharClass::Lower:
+        case CharClass::Upper:
+        case CharClass::Letter:
+        case CharClass::Number:
+            break;
         }
     }
     if ((prev == CharClass::Lower && cur == CharClass::Upper) ||
@@ -216,7 +220,9 @@ std::optional<int> fuzzy_score_token(std::string_view token, std::string_view te
 
     // Quality floor: a scattered alignment (gaps eating the per-character score) is noise.
     std::size_t chars = 0;
-    for (std::size_t i = 0; i < m; ++i) chars += is_continuation(p[i]) ? 0 : 1;
+    for (std::size_t i = 0; i < m; ++i) {
+        if (!is_continuation(p[i])) ++chars;
+    }
     if (chars >= 2 && best < static_cast<int>(chars) * kScoreMatch) return std::nullopt;
     return best;
 }

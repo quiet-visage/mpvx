@@ -68,8 +68,8 @@ consteval std::size_t field_count() {
 
 constexpr uint64_t kFnvBasis = 14695981039346656037ULL;
 constexpr uint64_t fnv1a(uint64_t h, std::string_view s) noexcept {
-    for (unsigned char c : s) {
-        h ^= c;
+    for (char ch : s) {
+        h ^= static_cast<unsigned char>(ch);
         h *= 1099511628211ULL;
     }
     return h;
@@ -324,7 +324,7 @@ struct FieldCodec {
         } else {
             ref(r) = static_cast<T>(out);
         }
-        if (out != in) {
+        if (!(std::abs(out - in) <= 1e-12)) {
             msg = adjust_message<T>(in, out, kMeta);
             return BindStatus::Adjusted;
         }
@@ -418,7 +418,15 @@ struct FieldCodec {
         }
     }
 
-    static bool is_default(const Root& r) { return ref(r) == ref(defaults<Root>()); }
+    static bool is_default(const Root& r) {
+        if constexpr (std::is_same_v<T, float>) {
+            return std::abs(ref(r) - ref(defaults<Root>())) <= 1e-6f;
+        } else if constexpr (std::is_floating_point_v<T>) {
+            return std::abs(ref(r) - ref(defaults<Root>())) <= 1e-12;
+        } else {
+            return ref(r) == ref(defaults<Root>());
+        }
+    }
 
     static FieldValue get(const Root& r) {
         const T& f = ref(r);
@@ -441,18 +449,23 @@ struct FieldCodec {
 
     static SetResult set(Root& r, const FieldValue& v) {
         SetResult res;
-        auto wrong = [&] {
+        auto set_wrong = [&] {
             res.status = SetStatus::Invalid;
             res.message = "wrong value type";
-            return res;
         };
         if constexpr (std::is_same_v<T, bool>) {
             const bool* b = std::get_if<bool>(&v);
-            if (!b) return wrong();
+            if (!b) {
+                set_wrong();
+                return res;
+            }
             ref(r) = *b;
         } else if constexpr (std::is_enum_v<T>) {
             const std::size_t* i = std::get_if<std::size_t>(&v);
-            if (!i) return wrong();
+            if (!i) {
+                set_wrong();
+                return res;
+            }
             auto e = enum_from_index<T>(*i);
             if (!e) {
                 res.status = SetStatus::Invalid;
@@ -462,7 +475,10 @@ struct FieldCodec {
             ref(r) = *e;
         } else if constexpr (std::is_arithmetic_v<T>) {
             const double* d = std::get_if<double>(&v);
-            if (!d || !std::isfinite(*d)) return wrong();
+            if (!d || !std::isfinite(*d)) {
+                set_wrong();
+                return res;
+            }
             std::string msg;
             if (store_number(r, *d, msg) == BindStatus::Adjusted) {
                 res.status = SetStatus::Adjusted;
@@ -470,7 +486,10 @@ struct FieldCodec {
             }
         } else if constexpr (std::is_same_v<T, std::vector<std::string>>) {
             const auto* l = std::get_if<std::vector<std::string>>(&v);
-            if (!l) return wrong();
+            if (!l) {
+                set_wrong();
+                return res;
+            }
             std::vector<std::string> out = *l;
             std::string msg;
             if (!normalize_list(out, msg)) {
@@ -485,7 +504,10 @@ struct FieldCodec {
             ref(r) = std::move(out);
         } else if constexpr (std::is_same_v<T, std::string>) {
             const auto* s = std::get_if<std::string>(&v);
-            if (!s) return wrong();
+            if (!s) {
+                set_wrong();
+                return res;
+            }
             std::string msg;
             if (!check_text(*s, msg)) {
                 res.status = SetStatus::Invalid;
@@ -495,7 +517,10 @@ struct FieldCodec {
             ref(r) = *s;
         } else if constexpr (std::is_same_v<T, std::filesystem::path>) {
             const auto* s = std::get_if<std::string>(&v);
-            if (!s) return wrong();
+            if (!s) {
+                set_wrong();
+                return res;
+            }
             ref(r) = std::filesystem::path(*s);
         } else {
             res.status = SetStatus::Invalid;
@@ -514,7 +539,7 @@ struct FieldCodec {
             return true;
         } else if constexpr (std::is_arithmetic_v<T>) {
             const auto d = static_cast<double>(f);
-            return d >= kMeta.min && d <= kMeta.max && snap_num(d) == d;
+            return d >= kMeta.min && d <= kMeta.max && std::abs(snap_num(d) - d) <= 1e-12;
         } else if constexpr (std::is_same_v<T, std::vector<std::string>>) {
             if constexpr (kRoots) {
                 std::vector<std::string> copy = f;
@@ -543,9 +568,11 @@ struct FieldCodec {
             const int d = std::is_integral_v<T> ? 0 : std::max(decimals_of(kMeta.step), decimals_of(kMeta.min));
             std::string s = format_fixed(static_cast<double>(f), d);
             const std::string_view unit = kMeta.unit;
-            if (unit.empty()) return s;
-            if (unit == "×" || unit == "%") return s + std::string(unit);
-            return s + " " + std::string(unit);
+            if (!unit.empty()) {
+                if (unit != "×" && unit != "%") s += ' ';
+                s += unit;
+            }
+            return s;
         } else if constexpr (std::is_same_v<T, std::vector<std::string>>) {
             std::string s;
             for (std::size_t i = 0; i < f.size(); ++i) {

@@ -82,7 +82,7 @@ Result<std::string> TokenProvider::access_token() {
     }
     promise.set_value(out);
     if (on_refresh_result && (notify || recovered)) on_refresh_result(notify);
-    return out;
+    return out ? Result<std::string>(std::move(*out)) : std::unexpected(std::move(out.error()));
 }
 
 } // namespace mpvx::cloud

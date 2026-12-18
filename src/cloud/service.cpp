@@ -481,7 +481,7 @@ private:
             if (auto* d = dynamic_cast<DbusSecretStore*>(secrets_.get())) {
                 d->on_unlock_prompt = [this](bool waiting) {
                     {
-                        std::lock_guard lock(mu_);
+                        std::lock_guard reg_lock(mu_);
                         for (auto& a : reg_.accounts) {
                             if (waiting && a.state != AccountState::Connected) a.status_message = "Unlock your keyring to continue";
                             if (!waiting && a.status_message == "Unlock your keyring to continue") a.status_message.clear();
@@ -629,12 +629,11 @@ private:
         c->shared_drive_name = [weak, acct](std::string_view id) {
             auto self = weak.lock();
             if (!self) return std::string();
-            std::lock_guard lock(self->mu_);
+            std::lock_guard mu_lock(self->mu_);
             auto it = self->drive_names_.find(acct + "/" + std::string(id));
             return it == self->drive_names_.end() ? std::string() : it->second;
         };
-        ctx_[acct] = c;
-        return c;
+        return ctx_[acct] = std::move(c);
     }
 
     bool metered() {
@@ -1291,8 +1290,9 @@ void ServiceImpl::create_folder(std::string acct, std::string parent, std::strin
         auto c = self->ctx_for(acct, false);
         if (!c || !c->api()) return finish(done, Result<FolderEntry>(fail(ErrorCode::NeedsSignIn, "Sign in first.")));
         std::string clean;
-        for (unsigned char ch : name) {
-            if (ch >= 0x20 && ch != 0x7f) clean.push_back(static_cast<char>(ch));
+        for (char raw : name) {
+            const auto ch = static_cast<unsigned char>(raw);
+            if (ch >= 0x20 && ch != 0x7f) clean.push_back(raw);
         }
         if (clean.empty()) return finish(done, Result<FolderEntry>(fail(ErrorCode::Invalid, "Enter a folder name.")));
         const std::string p = parent.starts_with("drive:") ? parent.substr(6) : parent;

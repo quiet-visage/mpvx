@@ -4,6 +4,7 @@
 
 #include <private/slint_testing_internal.h>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <memory>
 #include <string>
@@ -24,9 +25,9 @@ TEST_CASE("MainWindow UI properties and control callbacks", "[ui][controls]") {
     REQUIRE(ui->get_ab_loop_state() == AbLoopState::Off);
     REQUIRE(ui->get_active_popover() == ActivePopover::None);
     REQUIRE(ui->get_time_text() == "0:00 | 0:00");
-    REQUIRE(ui->get_volume() == 100.0f);
+    REQUIRE(ui->get_volume() == Catch::Approx(100.0));
     REQUIRE(ui->get_is_muted() == false);
-    REQUIRE(ui->get_playback_speed() == 1.0f);
+    REQUIRE(ui->get_playback_speed() == Catch::Approx(1.0));
     REQUIRE(ui->get_hwdec_mode() == "auto-safe");
     REQUIRE(ui->get_aspect_ratio() == "auto");
 
@@ -100,9 +101,9 @@ TEST_CASE("MainWindow UI properties and control callbacks", "[ui][controls]") {
     REQUIRE(play_clicked);
     REQUIRE(prev_clicked);
     REQUIRE(next_clicked);
-    REQUIRE(last_seek == 0.42f);
-    REQUIRE(last_rel_seek == -5.0f);
-    REQUIRE(last_vol == 65.0f);
+    REQUIRE(last_seek == Catch::Approx(0.42));
+    REQUIRE(last_rel_seek == Catch::Approx(-5.0));
+    REQUIRE(last_vol == Catch::Approx(65.0));
     REQUIRE(mute_toggled);
     REQUIRE(ab_cycled);
     REQUIRE(ab_cleared);
@@ -110,7 +111,7 @@ TEST_CASE("MainWindow UI properties and control callbacks", "[ui][controls]") {
     REQUIRE(selected_sub == -1);
     REQUIRE(selected_audio == 2);
     REQUIRE(selected_chapter == 3);
-    REQUIRE(last_speed == 1.5f);
+    REQUIRE(last_speed == Catch::Approx(1.5));
     REQUIRE(last_hwdec == "vaapi");
     REQUIRE(last_aspect == "16:9");
     REQUIRE(submitted_url == "https://example.com/stream.mp4");
@@ -171,8 +172,8 @@ TEST_CASE("MainWindow UI properties and control callbacks", "[ui][controls]") {
     ui->set_ab_loop_a_norm(0.2f);
     ui->set_ab_loop_b_norm(0.7f);
     REQUIRE(ui->get_ab_loop_state() == AbLoopState::Active);
-    REQUIRE(ui->get_ab_loop_a_norm() == 0.2f);
-    REQUIRE(ui->get_ab_loop_b_norm() == 0.7f);
+    REQUIRE(ui->get_ab_loop_a_norm() == Catch::Approx(0.2));
+    REQUIRE(ui->get_ab_loop_b_norm() == Catch::Approx(0.7));
 }
 
 TEST_CASE("MainWindow HUD auto-hide timer and lock predicate", "[ui][hud]") {

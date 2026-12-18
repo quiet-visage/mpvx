@@ -388,7 +388,7 @@ Result<void> DbusSecretStore::erase(std::string_view kind, std::string_view key)
         if (r < 0) return std::unexpected(bus_error("Delete", r, &err.e));
         const char* prompt = nullptr;
         sd_bus_message_read(reply.m, "o", &prompt);
-        if (auto p = run_prompt(bus.b, prompt ? prompt : "/", prompt_timeout_s, on_unlock_prompt); !p) return p;
+        if (auto p = run_prompt(bus.b, prompt ? prompt : "/", prompt_timeout_s, on_unlock_prompt); !p) return std::unexpected(p.error());
     }
     return {};
 }

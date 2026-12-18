@@ -165,7 +165,7 @@ std::string TransferQueue::add(wire::TransferRecord rec, std::string info_json) 
     std::string id;
     {
         std::lock_guard lock(mu_);
-        if (read_only_) return {};
+        if (read_only_) return id;
         rec.id = new_id();
         rec.state = "queued";
         rec.created_at = rec.updated_at = now_s();

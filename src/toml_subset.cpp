@@ -25,8 +25,8 @@ constexpr bool is_blank(int c) noexcept { return c == ' ' || c == '\t'; }
 constexpr bool is_forbidden_control(int c) noexcept { return (c >= 0 && c < 0x20 && c != '\t') || c == 0x7f; }
 
 constexpr uint64_t fnv1a(uint64_t h, std::string_view s) noexcept {
-    for (unsigned char c : s) {
-        h ^= c;
+    for (char ch : s) {
+        h ^= static_cast<unsigned char>(ch);
         h *= 1099511628211ULL;
     }
     return h;

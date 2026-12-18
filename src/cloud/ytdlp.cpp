@@ -64,7 +64,7 @@ std::optional<YtdlpProgress> parse_progress_line(std::string_view line) noexcept
 Result<wire::ytdlp::InfoDict> parse_info_json(std::string_view json) {
     auto r = json::read<wire::ytdlp::InfoDict>(json);
     if (!r) return fail(ErrorCode::Parse, "yt-dlp returned something mpvx could not read.");
-    return r;
+    return std::move(*r);
 }
 
 Result<TransferPlan> plan_transfer(const wire::ytdlp::InfoDict& info) {
@@ -113,9 +113,8 @@ Result<TransferPlan> plan_transfer(const wire::ytdlp::InfoDict& info) {
 // --- Command lines ---------------------------------------------------------------------------
 
 std::string effective_format(std::string_view configured, bool have_ffmpeg) {
-    std::string f = configured.empty() ? std::string("bv*+ba/b") : std::string(configured);
     if (!have_ffmpeg) return "b";  // only single-file formats can be saved without merging
-    return f;
+    return configured.empty() ? std::string("bv*+ba/b") : std::string(configured);
 }
 
 std::vector<std::string> resolve_argv(const YtdlpConfig& c, std::string_view url, std::string_view format,
@@ -180,8 +179,10 @@ std::vector<std::string> download_argv(const YtdlpConfig& c, std::string_view ur
 // --- Processes -------------------------------------------------------------------------------
 
 std::string find_executable(std::string_view name) {
+    std::string out;
     if (name.find('/') != std::string_view::npos) {
-        return ::access(std::string(name).c_str(), X_OK) == 0 ? std::string(name) : std::string();
+        if (::access(std::string(name).c_str(), X_OK) == 0) out.assign(name);
+        return out;
     }
     const char* path = std::getenv("PATH");
     std::string_view p = path ? path : "/usr/local/bin:/usr/bin:/bin";
@@ -190,11 +191,14 @@ std::string find_executable(std::string_view name) {
         const std::string_view dir = p.substr(0, colon);
         p = colon == std::string_view::npos ? std::string_view{} : p.substr(colon + 1);
         if (dir.empty()) continue;
-        std::string full = std::string(dir) + "/" + std::string(name);
+        out.assign(dir);
+        out += '/';
+        out += name;
         struct stat st{};
-        if (::stat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(full.c_str(), X_OK) == 0) return full;
+        if (::stat(out.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(out.c_str(), X_OK) == 0) return out;
     }
-    return {};
+    out.clear();
+    return out;
 }
 
 Result<ProcessResult> run_process(const std::vector<std::string>& argv, bool capture_stdout,
@@ -313,10 +317,11 @@ Result<ProcessResult> run_process(const std::vector<std::string>& argv, bool cap
 }
 
 std::string probe_ytdlp_version(const std::string& binary) {
-    if (find_executable(binary).empty()) return {};
+    std::string v;
+    if (find_executable(binary).empty()) return v;
     auto r = run_process({binary, "--version"}, true, {}, nullptr, 4096);
-    if (!r || r->exit_code != 0) return {};
-    std::string v = r->stdout_data;
+    if (!r || r->exit_code != 0) return v;
+    v = std::move(r->stdout_data);
     while (!v.empty() && (v.back() == '\n' || v.back() == '\r' || v.back() == ' ')) v.pop_back();
     return v;
 }
@@ -325,9 +330,10 @@ std::string probe_ytdlp_version(const std::string& binary) {
 
 std::string sanitize_drive_name(std::string_view title, std::string_view ext) {
     std::string clean;
-    for (unsigned char c : title) {
+    for (char ch : title) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c < 0x20 || c == 0x7f) continue;
-        clean.push_back(static_cast<char>(c));
+        clean.push_back(ch);
     }
     while (!clean.empty() && clean.back() == ' ') clean.pop_back();
     if (clean.empty()) clean = "video";

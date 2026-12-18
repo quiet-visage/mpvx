@@ -82,12 +82,12 @@ std::shared_ptr<CloudController> CloudController::install(const slint::Component
                                                                : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::seconds(1) - since);
             c.library_refresh_pending_ = true;
             slint::Timer::single_shot(delay, [w = c.weak_from_this()] {
-                auto self = w.lock();
-                if (!self) return;
-                self->library_refresh_pending_ = false;
-                self->last_library_refresh_ = std::chrono::steady_clock::now();
-                if (self->deps_.library_changed) self->deps_.library_changed();
-                self->schedule_refresh();
+                auto locked = w.lock();
+                if (!locked) return;
+                locked->library_refresh_pending_ = false;
+                locked->last_library_refresh_ = std::chrono::steady_clock::now();
+                if (locked->deps_.library_changed) locked->deps_.library_changed();
+                locked->schedule_refresh();
             });
         });
     });
@@ -327,9 +327,9 @@ void CloudController::wire(MainWindow& ui) {
     auto set_message = [weak](std::string msg, bool error) {
         if (auto s = weak.lock()) {
             s->post([msg = std::move(msg), error](CloudController& c) {
-                if (auto ui = c.ui_.lock()) {
-                    (*ui)->global<CloudUi>().set_message(slint::SharedString(msg));
-                    (*ui)->global<CloudUi>().set_message_error(error);
+                if (auto locked_ui = c.ui_.lock()) {
+                    (*locked_ui)->global<CloudUi>().set_message(slint::SharedString(msg));
+                    (*locked_ui)->global<CloudUi>().set_message_error(error);
                 }
             });
         }
@@ -360,13 +360,13 @@ void CloudController::wire(MainWindow& ui) {
         c.cloud_->add_client(std::string(id), std::string(secret), "Google Cloud project", [set_message](Result<std::string> res) {
             set_message(res ? std::string("OAuth client added.") : res.error().message, !res);
         });
-        if (auto ui = c.ui_.lock()) (*ui)->global<CloudUi>().set_manual_open(false);
+        if (auto locked_ui = c.ui_.lock()) (*locked_ui)->global<CloudUi>().set_manual_open(false);
     }));
     g.on_add_account(with([set_message](CloudController& c) {
         auto clients = c.cloud_->clients();
         if (clients.empty()) return;
         int idx = 0;
-        if (auto ui = c.ui_.lock()) idx = (*ui)->global<CloudUi>().get_signin_client();
+        if (auto locked_ui = c.ui_.lock()) idx = (*locked_ui)->global<CloudUi>().get_signin_client();
         idx = std::clamp(idx, 0, static_cast<int>(clients.size()) - 1);
         set_message("", false);
         c.cloud_->sign_in(clients[static_cast<std::size_t>(idx)].id, std::nullopt, ScopeSet::ReadAndAppFiles,
@@ -384,9 +384,9 @@ void CloudController::wire(MainWindow& ui) {
         const std::string id(id_s);
         const std::string verb(verb_s);
         const auto a = c.cloud_->account(id);
-        auto ui = c.ui_.lock();
-        if (!a || !ui) return;
-        auto& g = (*ui)->global<CloudUi>();
+        auto locked_ui = c.ui_.lock();
+        if (!a || !locked_ui) return;
+        auto& cloud_ui = (*locked_ui)->global<CloudUi>();
         if (verb == "reconnect" || verb == "full") {
             c.cloud_->sign_in(a->client, id, verb == "full" ? ScopeSet::Full : a->scopes, [set_message](Result<Account> res) {
                 if (res) {
@@ -398,13 +398,13 @@ void CloudController::wire(MainWindow& ui) {
         } else if (verb == "default") {
             c.cloud_->set_default_target(SaveTarget{id, a->mpvx_folder_id, "mpvx"});
         } else if (verb == "remove") {
-            g.set_confirm_remove_id(slint::SharedString(id));
-            g.set_confirm_remove_text(slint::SharedString(std::format(
+            cloud_ui.set_confirm_remove_id(slint::SharedString(id));
+            cloud_ui.set_confirm_remove_text(slint::SharedString(std::format(
                 "Remove {}? Its library folders and paused transfers are removed too. Nothing in your Drive is changed.", a->email)));
         } else if (verb == "remove-cancel") {
-            g.set_confirm_remove_text("");
+            cloud_ui.set_confirm_remove_text("");
         } else if (verb == "remove-confirmed") {
-            g.set_confirm_remove_text("");
+            cloud_ui.set_confirm_remove_text("");
             // Its library roots go from config.toml too (§4.5 step 3).
             if (auto fid = find_config_field("library", "roots")) {
                 auto roots = c.store_->config().library.roots;
@@ -429,7 +429,7 @@ void CloudController::wire(MainWindow& ui) {
                 if (!r) set_message(r.error().message, true);
             });
         } else if (verb == "replace") {
-            if (auto ui = c.ui_.lock()) (*ui)->global<CloudUi>().invoke_import_client();
+            if (auto locked_ui = c.ui_.lock()) (*locked_ui)->global<CloudUi>().invoke_import_client();
         }
     }));
     g.on_refresh_now(with([](CloudController& c) { c.cloud_->refresh(true); }));
@@ -450,13 +450,13 @@ void CloudController::wire(MainWindow& ui) {
         });
     }));
     g.on_reconnect(with([](CloudController& c, slint::SharedString acct) {
-        if (auto ui = c.ui_.lock()) (*ui)->global<CloudUi>().invoke_account_action(acct, "reconnect");
+        if (auto locked_ui = c.ui_.lock()) (*locked_ui)->global<CloudUi>().invoke_account_action(acct, "reconnect");
     }));
 
     // --- Browser ---
     g.on_browser_select_account(with([](CloudController& c, int i) {
         if (i == static_cast<int>(c.browser_.accounts.size())) {  // "Add account…"
-            if (auto ui = c.ui_.lock()) (*ui)->global<CloudUi>().invoke_add_account();
+            if (auto locked_ui = c.ui_.lock()) (*locked_ui)->global<CloudUi>().invoke_add_account();
             return;
         }
         if (i < 0 || i >= static_cast<int>(c.browser_.accounts.size())) return;
@@ -512,7 +512,7 @@ void CloudController::wire(MainWindow& ui) {
     g.on_browser_allow_full(with([](CloudController& c) {
         if (c.browser_.accounts.empty()) return;
         const std::string acct = c.browser_.accounts[static_cast<std::size_t>(c.browser_.account)];
-        if (auto ui = c.ui_.lock()) (*ui)->global<CloudUi>().invoke_account_action(slint::SharedString(acct), "full");
+        if (auto locked_ui = c.ui_.lock()) (*locked_ui)->global<CloudUi>().invoke_account_action(slint::SharedString(acct), "full");
     }));
 
     // --- Save ---
@@ -528,44 +528,44 @@ void CloudController::wire(MainWindow& ui) {
     g.on_save_toggle_entry(with([](CloudController& c, int i) {
         if (i < 0 || i >= static_cast<int>(c.save_.playlist_selected.size())) return;
         c.save_.playlist_selected[static_cast<std::size_t>(i)] = !c.save_.playlist_selected[static_cast<std::size_t>(i)];
-        if (auto ui = c.ui_.lock()) {
+        if (auto locked_ui = c.ui_.lock()) {
             std::vector<PlaylistEntryRow> rows;
             for (std::size_t k = 0; k < c.save_.playlist_titles.size(); ++k) {
                 rows.push_back({slint::SharedString(c.save_.playlist_titles[k]), c.save_.playlist_selected[k]});
             }
-            (*ui)->global<CloudUi>().set_save_playlist(std::make_shared<slint::VectorModel<PlaylistEntryRow>>(std::move(rows)));
+            (*locked_ui)->global<CloudUi>().set_save_playlist(std::make_shared<slint::VectorModel<PlaylistEntryRow>>(std::move(rows)));
         }
     }));
     g.on_save_duplicate_choice(with([](CloudController& c, slint::SharedString choice) {
-        auto ui = c.ui_.lock();
-        if (!ui) return;
-        auto& g = (*ui)->global<CloudUi>();
-        g.set_save_duplicate(false);
+        auto locked_ui = c.ui_.lock();
+        if (!locked_ui) return;
+        auto& cloud_ui = (*locked_ui)->global<CloudUi>();
+        cloud_ui.set_save_duplicate(false);
         if (choice == "open") {
             if (c.deps_.open_url && !c.save_.duplicate_link.empty()) c.deps_.open_url(c.save_.duplicate_link);
-            g.set_save_open(false);
+            cloud_ui.set_save_open(false);
         } else if (choice == "another") {
             c.save_queue(/*allow_duplicate=*/true);
         }
     }));
     g.on_save_cancel(with([](CloudController& c) {
         ++c.save_.serial;  // late replies are ignored
-        if (auto ui = c.ui_.lock()) (*ui)->global<CloudUi>().set_save_open(false);
+        if (auto locked_ui = c.ui_.lock()) (*locked_ui)->global<CloudUi>().set_save_open(false);
     }));
     g.on_save_current(with([](CloudController& c) { c.save_current(); }));
     g.on_open_save_dialog(with([](CloudController& c) {
-        auto ui = c.ui_.lock();
-        if (!ui) return;
-        auto& g = (*ui)->global<CloudUi>();
+        auto locked_ui = c.ui_.lock();
+        if (!locked_ui) return;
+        auto& cloud_ui = (*locked_ui)->global<CloudUi>();
         ++c.save_.serial;
         c.save_ = Save{};
-        g.set_save_url("");
-        g.set_save_duplicate(false);
-        g.set_save_status("");
-        g.set_save_busy(false);
-        g.set_save_playlist(std::make_shared<slint::VectorModel<PlaylistEntryRow>>());
+        cloud_ui.set_save_url("");
+        cloud_ui.set_save_duplicate(false);
+        cloud_ui.set_save_status("");
+        cloud_ui.set_save_busy(false);
+        cloud_ui.set_save_playlist(std::make_shared<slint::VectorModel<PlaylistEntryRow>>());
         c.push_save_target();
-        g.set_save_open(true);
+        cloud_ui.set_save_open(true);
     }));
 
     // --- Transfers ---
@@ -582,7 +582,7 @@ void CloudController::wire(MainWindow& ui) {
                 if (t.id != id || t.drive_file_id.empty()) continue;
                 const std::string uri = format_cloud_uri({CloudUriKind::File, t.account, t.drive_file_id});
                 if (verb == "play" && c.deps_.play) {
-                    if (auto ui = c.ui_.lock()) (*ui)->global<CloudUi>().set_transfers_open(false);
+                    if (auto locked_ui = c.ui_.lock()) (*locked_ui)->global<CloudUi>().set_transfers_open(false);
                     c.deps_.play(uri);
                 }
                 if (verb == "open" && c.deps_.open_url) {
@@ -862,18 +862,18 @@ void CloudController::save_submit() {
         if (!self) return;
         self->post([serial, url, r = std::move(r)](CloudController& c) {
             if (serial != c.save_.serial) return;
-            auto ui = c.ui_.lock();
-            if (!ui) return;
-            auto& g = (*ui)->global<CloudUi>();
+            auto locked_ui = c.ui_.lock();
+            if (!locked_ui) return;
+            auto& cloud_ui = (*locked_ui)->global<CloudUi>();
             if (r && *r) {
-                g.set_save_busy(false);
+                cloud_ui.set_save_busy(false);
                 c.save_.playlist_title = (*r)->title;
                 c.save_.playlist_titles = (*r)->entries;
                 c.save_.playlist_selected.assign(c.save_.playlist_titles.size(), true);
                 std::vector<PlaylistEntryRow> rows;
                 for (const auto& t : c.save_.playlist_titles) rows.push_back({slint::SharedString(t), true});
-                g.set_save_playlist(std::make_shared<slint::VectorModel<PlaylistEntryRow>>(std::move(rows)));
-                g.set_save_playlist_title(slint::SharedString(c.save_.playlist_title));
+                cloud_ui.set_save_playlist(std::make_shared<slint::VectorModel<PlaylistEntryRow>>(std::move(rows)));
+                cloud_ui.set_save_playlist_title(slint::SharedString(c.save_.playlist_title));
                 return;
             }
             // Single video or Drive link: dedupe first (§7.8).
@@ -941,20 +941,20 @@ void CloudController::save_queue(bool allow_duplicate) {
     cloud_->save(std::move(req), [w = weak_from_this()](Result<std::vector<std::string>> r) {
         if (auto self = w.lock()) {
             self->post([r = std::move(r)](CloudController& c) {
-                auto ui = c.ui_.lock();
-                if (!ui) return;
-                auto& g = (*ui)->global<CloudUi>();
-                g.set_save_busy(false);
+                auto locked_ui = c.ui_.lock();
+                if (!locked_ui) return;
+                auto& cloud_ui = (*locked_ui)->global<CloudUi>();
+                cloud_ui.set_save_busy(false);
                 if (!r) {
-                    g.set_save_status(slint::SharedString(r.error().message));
-                    g.set_save_status_error(true);
-                    g.set_save_open(true);
+                    cloud_ui.set_save_status(slint::SharedString(r.error().message));
+                    cloud_ui.set_save_status_error(true);
+                    cloud_ui.set_save_open(true);
                     return;
                 }
-                g.set_save_open(false);
+                cloud_ui.set_save_open(false);
                 c.save_ = Save{};
-                g.set_save_playlist(std::make_shared<slint::VectorModel<PlaylistEntryRow>>());
-                g.set_save_status("");
+                cloud_ui.set_save_playlist(std::make_shared<slint::VectorModel<PlaylistEntryRow>>());
+                cloud_ui.set_save_status("");
                 if (c.deps_.notify) {
                     c.deps_.notify(r->size() == 1 ? std::string("Saving to Drive…") : std::format("Saving {} videos to Drive…", r->size()));
                 }

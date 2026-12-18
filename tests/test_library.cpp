@@ -2,6 +2,7 @@
 #include "app/queue_builder.hpp"
 #include "mpvx/library.hpp"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <mpv/client.h>
 
@@ -337,7 +338,7 @@ TEST_CASE("Watch-history zero-allocation round-trip & threshold rule", "[library
     const auto& exp_done = parsed.at("/home/user/Videos/ExplicitWatched.mp4");
     REQUIRE(exp_done.watched == true);
     REQUIRE_FALSE(exp_done.is_in_progress());
-    REQUIRE(exp_done.progress() == 1.0f);
+    REQUIRE(exp_done.progress() == Catch::Approx(1.0));
 
     const auto& acc = parsed.at("/home/user/Videos/AccidentalClick.mp4");
     REQUIRE_FALSE(acc.watched);
@@ -358,7 +359,7 @@ TEST_CASE("L2 binary media index & .mpxt thumbnail cache atomic read/write", "[l
     const auto loaded_recs = mpvx::read_media_index_file(idx_path);
     REQUIRE(loaded_recs.size() == 2);
     REQUIRE(loaded_recs[0].cache_key == recs[0].cache_key);
-    REQUIRE(loaded_recs[0].duration_sec == recs[0].duration_sec);
+    REQUIRE(loaded_recs[0].duration_sec == Catch::Approx(recs[0].duration_sec));
     REQUIRE(loaded_recs[1].width == 1280);
 
     // Corrupt a byte in payload and verify CRC check rejects it
@@ -870,7 +871,7 @@ TEST_CASE("Zero-decoder EBML & ISOBMFF container probe extracts cover art, durat
     REQUIRE(p_mp4.has_embedded_cover);
     REQUIRE(p_mp4.cover_format == "png");
     REQUIRE(p_mp4.cover_data == png_1x1);
-    REQUIRE(p_mp4.duration_sec == 45.0);
+    REQUIRE(p_mp4.duration_sec == Catch::Approx(45.0));
 
     // 4. Classic QuickTime (.mov) starting with `wide` + `moov` (no `ftyp`) still probes cleanly
     const auto mov_no_ftyp = tmp.path / "classic.mov";
@@ -884,7 +885,7 @@ TEST_CASE("Zero-decoder EBML & ISOBMFF container probe extracts cover art, durat
     REQUIRE(p_mov.parsed);
     REQUIRE(p_mov.has_embedded_cover);
     REQUIRE(p_mov.cover_format == "png");
-    REQUIRE(p_mov.duration_sec == 45.0);
+    REQUIRE(p_mov.duration_sec == Catch::Approx(45.0));
 
     // 5. Minimal MKV without a Tracks element must NOT set parsed=true (so Tier 2 inspects track-list)
     const auto mkv_no_tracks = tmp.path / "no_tracks.mkv";
@@ -1270,7 +1271,7 @@ TEST_CASE("Watch history hydrates synchronously on initialize and early progress
     // Available immediately after initialize(), before scanner_loop finishes its first pass.
     const auto existing = svc.get_watch_entry("gdrive://acct1/file/file123");
     REQUIRE(existing.has_value());
-    REQUIRE(existing->position_sec == 420.5);
+    REQUIRE(existing->position_sec == Catch::Approx(420.5));
     REQUIRE(existing->is_in_progress());
 
     // Early progress recorded right after initialize() must survive scanner_loop startup.
@@ -1279,7 +1280,7 @@ TEST_CASE("Watch history hydrates synchronously on initialize and early progress
 
     const auto early = svc.get_watch_entry("gdrive://acct1/file/early456");
     REQUIRE(early.has_value());
-    REQUIRE(early->position_sec == 300.0);
+    REQUIRE(early->position_sec == Catch::Approx(300.0));
     REQUIRE(svc.get_watch_entry("gdrive://acct1/file/file123").has_value());
 
     svc.shutdown();
@@ -1316,7 +1317,7 @@ TEST_CASE("Rewatching a watched video clears watched flag once past 5% and re-en
     REQUIRE(e.has_value());
     REQUIRE_FALSE(e->watched);
     REQUIRE(e->is_in_progress());
-    REQUIRE(e->position_sec == 250.0);
+    REQUIRE(e->position_sec == Catch::Approx(250.0));
 
     // 4. Finishing again marks watched = true.
     svc.record_playback_progress(vid, 970.0, 1000.0, false);
@@ -1532,7 +1533,7 @@ TEST_CASE("Authoritative EOF completion, erase-on-reset, and clear_epoch guard",
     REQUIRE(after_eof.has_value());
     REQUIRE(after_eof->watched);
     REQUIRE_FALSE(after_eof->is_in_progress());
-    REQUIRE(after_eof->position_sec == 10.0);
+    REQUIRE(after_eof->position_sec == Catch::Approx(10.0));
 
     // 2. mark_watched(path, false) / remove_watch_entry erases instead of leaving a ghost 0.0 entry (B15)
     lib.svc.mark_watched(short_clip, false);
@@ -1584,8 +1585,8 @@ TEST_CASE("Symlinked local paths canonicalize to one key and migrate legacy dupl
     const auto e_link = svc.get_watch_entry(link_vid.string());
     REQUIRE(e_real.has_value());
     REQUIRE(e_link.has_value());
-    CHECK(e_real->position_sec == 450.0);
-    CHECK(e_link->position_sec == 450.0);
+    CHECK(e_real->position_sec == Catch::Approx(450.0));
+    CHECK(e_link->position_sec == Catch::Approx(450.0));
 
     // Continue Watching resolves the migrated key through the symlinked LocalSource
     auto snap = sink.wait([](const auto& s) {
@@ -1594,7 +1595,7 @@ TEST_CASE("Symlinked local paths canonicalize to one key and migrate legacy dupl
     REQUIRE(snap);
     REQUIRE(snap->continue_watching.size() == 1);
     CHECK(snap->continue_watching[0].resumable);
-    CHECK(snap->continue_watching[0].position_sec == 450.0);
+    CHECK(snap->continue_watching[0].position_sec == Catch::Approx(450.0));
 
     svc.shutdown();
 }

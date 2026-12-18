@@ -346,7 +346,7 @@ public:
             static_cast<size_t>(index) >= last_snapshot_->breadcrumb_paths.size()) {
             return std::nullopt;
         }
-        return std::string(last_snapshot_->arena.view(last_snapshot_->breadcrumb_paths[index]));
+        return std::string(last_snapshot_->arena.view(last_snapshot_->breadcrumb_paths[static_cast<size_t>(index)]));
     }
 
     // The library's display title for a video on screen, so a load shows it straight away
@@ -354,19 +354,19 @@ public:
     [[nodiscard]] std::optional<std::string> title_for_path(std::string_view path) const {
         if (!last_snapshot_ || path.empty()) return std::nullopt;
         const auto& snap = *last_snapshot_;
-        auto find_in = [&](const std::vector<mpvx::ScannedVideoItem>& items) -> std::optional<std::string> {
+        auto find_in = [&](const std::vector<mpvx::ScannedVideoItem>& items) -> std::string_view {
             for (const auto& item : items) {
                 if (snap.arena.view(item.path) == path) {
                     const auto t = snap.arena.view(item.title);
-                    if (!t.empty()) return std::string(t);
+                    if (!t.empty()) return t;
                 }
             }
-            return std::nullopt;
+            return {};
         };
-        if (auto t = find_in(snap.continue_watching)) return t;
-        if (auto t = find_in(snap.direct_videos)) return t;
+        if (const auto t = find_in(snap.continue_watching); !t.empty()) return std::string(t);
+        if (const auto t = find_in(snap.direct_videos); !t.empty()) return std::string(t);
         for (const auto& sh : snap.shelves) {
-            if (auto t = find_in(sh.items)) return t;
+            if (const auto t = find_in(sh.items); !t.empty()) return std::string(t);
         }
         return std::nullopt;
     }
@@ -444,22 +444,23 @@ public:
     [[nodiscard]] std::optional<VideoInfo> video_info(std::string_view path) const {
         if (!last_snapshot_ || path.empty()) return std::nullopt;
         const auto& snap = *last_snapshot_;
-        auto find_in = [&](const std::vector<mpvx::ScannedVideoItem>& items) -> std::optional<VideoInfo> {
+        auto find_in = [&](const std::vector<mpvx::ScannedVideoItem>& items) -> const mpvx::ScannedVideoItem* {
             for (const auto& item : items) {
-                if (snap.arena.view(item.path) != path) continue;
-                return VideoInfo{
-                    mpvx::video_display_title(snap.arena.view(item.title), snap.arena.view(item.episode_code)),
-                    item.duration_sec, item.file_size, item.unavailable,
-                    std::string(snap.arena.view(item.unavailable_reason))};
+                if (snap.arena.view(item.path) == path) return &item;
             }
-            return std::nullopt;
+            return nullptr;
         };
-        if (auto v = find_in(snap.direct_videos)) return v;
-        if (auto v = find_in(snap.continue_watching)) return v;
+        const mpvx::ScannedVideoItem* found = find_in(snap.direct_videos);
+        if (!found) found = find_in(snap.continue_watching);
         for (const auto& sh : snap.shelves) {
-            if (auto v = find_in(sh.items)) return v;
+            if (found) break;
+            found = find_in(sh.items);
         }
-        return std::nullopt;
+        if (!found) return std::nullopt;
+        return VideoInfo{
+            mpvx::video_display_title(snap.arena.view(found->title), snap.arena.view(found->episode_code)),
+            found->duration_sec, found->file_size, found->unavailable,
+            std::string(snap.arena.view(found->unavailable_reason))};
     }
 
     // The playlist on screen (LibraryNavKind::Playlist), or "".
@@ -1084,10 +1085,10 @@ private:
                                   [weak = weak_from_this(), gen]() {
                                       auto self = weak.lock();
                                       if (!self || gen != self->target_gen_) return;
-                                      auto ui = self->lock();
-                                      if (!ui) return;
-                                      (*ui)->set_mini_state(MiniState::Hidden);
-                                      (*ui)->set_mini_closing(false);
+                                      auto locked_ui = self->lock();
+                                      if (!locked_ui) return;
+                                      (*locked_ui)->set_mini_state(MiniState::Hidden);
+                                      (*locked_ui)->set_mini_closing(false);
                                       self->mode_ = RenderTargetMode::Full;
                                       self->apply_target();
                                       (void)self->player_->set_mini_profile(false);
@@ -2234,7 +2235,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         std::println("[mpvx] Loading media: {}", target);
         if (auto ui_opt = ui_weak.lock()) {
             auto ui = *ui_opt;
-            if (ui->get_video_zoom() != 0.0f) {
+            if (std::abs(ui->get_video_zoom()) > 0.0f) {
                 // A pinch zoom (spec §8.3) belongs to the video it was made on.
                 ui->set_video_zoom(0.0f);
                 (void)player->set_property_async("video-zoom", "0");

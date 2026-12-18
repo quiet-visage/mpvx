@@ -6,6 +6,7 @@
 #include <mpv/client.h>
 #include <mpv/stream_cb.h>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <atomic>
 #include <chrono>
@@ -208,18 +209,18 @@ TEST_CASE("mpv_node chapter-list parser", "[player][chapters]") {
     REQUIRE(chapters.size() == 2);
     REQUIRE(chapters[0].index == 0);
     REQUIRE(chapters[0].title == "Prologue");
-    REQUIRE(chapters[0].time == 0.0);
+    REQUIRE(chapters[0].time == Catch::Approx(0.0));
 
     REQUIRE(chapters[1].index == 1);
     REQUIRE(chapters[1].title == "Chapter 2");
-    REQUIRE(chapters[1].time == 142.5);
+    REQUIRE(chapters[1].time == Catch::Approx(142.5));
 }
 
 TEST_CASE("Player Lifecycle and Initial State", "[player]") {
     mpvx::Player player;
     REQUIRE(player.state() == mpvx::PlaybackState::Idle);
-    REQUIRE(player.time_pos() == 0.0);
-    REQUIRE(player.duration() == 0.0);
+    REQUIRE(player.time_pos() == Catch::Approx(0.0));
+    REQUIRE(player.duration() == Catch::Approx(0.0));
 
     auto init_res = player.initialize();
     REQUIRE(init_res.has_value());
@@ -585,8 +586,8 @@ TEST_CASE("A file still opening never reports the previous file's position", "[p
     REQUIRE(player.load_file("av://lavfi:testsrc=duration=2:size=160x120:rate=15").has_value());
     REQUIRE_FALSE(player.is_file_loaded());
     REQUIRE(player.is_opening());
-    REQUIRE(player.time_pos() == 0.0);
-    REQUIRE(player.duration() == 0.0);
+    REQUIRE(player.time_pos() == Catch::Approx(0.0));
+    REQUIRE(player.duration() == Catch::Approx(0.0));
     // Loaded on FILE_LOADED; opening ends later, on PLAYBACK_RESTART.
     for (int i = 0; i < 80 && (!player.is_file_loaded() || player.is_opening()); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(25));

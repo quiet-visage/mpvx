@@ -7,6 +7,7 @@
 #include "support/cloud_test_util.hpp"
 #include "support/fake_google.hpp"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <condition_variable>
@@ -76,7 +77,7 @@ TEST_CASE("Classifier and wire mapping", "[cloud][index]") {
     REQUIRE(n);
     REQUIRE(n->kind == NodeKind::Video);
     REQUIRE(n->size == 734003200);
-    REQUIRE(n->hint->duration_sec == 1440.0);
+    REQUIRE(n->hint->duration_sec == Catch::Approx(1440.0));
     REQUIRE(n->hint->width == 1920);
     REQUIRE(n->md5 == "d41d8cd98f00b204e9800998ecf8427e");
     REQUIRE(node_from_wire(list->files[1])->kind == NodeKind::Shortcut);
@@ -231,7 +232,7 @@ TEST_CASE("DriveSource enumerates from the index only", "[cloud][index][source]"
             src.fill_details(e);
             REQUIRE(e.size == 4242);
             REQUIRE(e.content_tag == "md5x");
-            REQUIRE(e.hint->duration_sec == 1440);
+            REQUIRE(e.hint->duration_sec == Catch::Approx(1440.0));
             REQUIRE(src.playback_uri(e) == "gdrive://0123/file/v1");
             REQUIRE(src.history_key(e) == "gdrive:v1");
         }
@@ -328,7 +329,7 @@ TEST_CASE("Library scan mixes local and Drive roots", "[cloud][index][source]") 
     lock.unlock();
     // Watch history for Drive items is keyed by file id, without the account.
     svc.record_playback_progress("gdrive://0123/file/v1", 30, 100, true);
-    REQUIRE(svc.get_watch_entry("gdrive://9999/file/v1")->position_sec == 30);
+    REQUIRE(svc.get_watch_entry("gdrive://9999/file/v1")->position_sec == Catch::Approx(30.0));
     svc.shutdown();
 }
 

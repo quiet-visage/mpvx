@@ -57,8 +57,10 @@ std::string DriveSource::root_folder_id() const {
         case CloudUriKind::Root: return ctx_->index->root_id();
         case CloudUriKind::Folder:
         case CloudUriKind::Drive: return root_.id;  // a shared drive's root folder id is its drive id
-        default: return {};
+        case CloudUriKind::SharedWithMe:
+        case CloudUriKind::File: return {};
     }
+    return {};
 }
 
 std::optional<std::string> DriveSource::folder_id(std::string_view folder) const {
@@ -87,12 +89,16 @@ std::string DriveSource::parent_folder(std::string_view folder) const {
 }
 
 std::vector<LibrarySource::Crumb> DriveSource::crumbs(std::string_view folder) const {
-    std::vector<Crumb> out{{display_name(), root_str_}};
-    if (folder == root_str_) return out;
+    std::vector<Crumb> out;
+    if (folder == root_str_) {
+        out.push_back({display_name(), root_str_});
+        return out;
+    }
     const auto id = folder_id(folder);
-    if (!id) return {};
+    if (!id) return out;
     const auto chain = ctx_->index->path_to(*id, root_folder_id());
-    if (!chain) return {};
+    if (!chain) return out;
+    out.push_back({display_name(), root_str_});
     for (auto it = chain->rbegin(); it != chain->rend(); ++it) {
         const auto n = ctx_->index->node(*it);
         out.push_back({n ? n->name : *it, format_cloud_uri({CloudUriKind::Folder, root_.account, *it})});

@@ -132,11 +132,13 @@ constexpr uint64_t kCrc64Poly = 0xC96C5795D7870F42ULL;
 }
 
 [[nodiscard]] std::string uppercase_extension(std::string_view filename) {
+    std::string ext;
     const auto dot = filename.rfind('.');
     if (dot == std::string_view::npos || dot + 1 >= filename.size()) {
-        return "VIDEO";
+        ext = "VIDEO";
+        return ext;
     }
-    std::string ext(filename.substr(dot + 1));
+    ext.assign(filename.substr(dot + 1));
     for (char& ch : ext) {
         if (ch >= 'a' && ch <= 'z') {
             ch = static_cast<char>(ch - ('a' - 'A'));
@@ -789,7 +791,7 @@ void parse_mp4_meta_box(
 
         if (child.type == fourcc('m', 'v', 'h', 'd')) {
             std::vector<uint8_t> mv;
-            if (read_file_slice(ifs, cstart, std::min<size_t>(128, static_cast<size_t>(cend - cstart)), mv) &&
+            if (read_file_slice(ifs, cstart, static_cast<size_t>(std::min<uint64_t>(128, cend - cstart)), mv) &&
                 mv.size() >= 20) {
                 const uint8_t version = mv[0];
                 if (version == 0 && mv.size() >= 20) {
@@ -820,7 +822,7 @@ void parse_mp4_meta_box(
                 const uint64_t tb_end = tpos + tb.box_size;
                 if (tb.type == fourcc('t', 'k', 'h', 'd')) {
                     std::vector<uint8_t> tk;
-                    if (read_file_slice(ifs, tb_start, std::min<size_t>(128, static_cast<size_t>(tb_end - tb_start)), tk) &&
+                    if (read_file_slice(ifs, tb_start, static_cast<size_t>(std::min<uint64_t>(128, tb_end - tb_start)), tk) &&
                         !tk.empty()) {
                         const uint8_t ver = tk[0];
                         if (ver == 0 && tk.size() >= 84) {
@@ -919,10 +921,11 @@ void parse_mp4_meta_box(
     uint32_t dst_w = kThumbnailWidth,
     uint32_t dst_h = kThumbnailHeight)
 {
+    std::optional<slint::SharedPixelBuffer<slint::Rgba8Pixel>> result;
     static constexpr std::array<std::string_view, 4> kExts = {".webp", ".jpg", ".jpeg", ".png"};
     const std::filesystem::path parent = video_path.parent_path();
     const std::string stem = video_path.stem().string();
-    if (stem.empty()) return std::nullopt;
+    if (stem.empty()) return result;
 
     for (std::string_view ext : kExts) {
         const std::filesystem::path candidate = parent / (stem + std::string(ext));
@@ -939,11 +942,12 @@ void parse_mp4_meta_box(
 
         std::string_view fmt = ext.substr(1);
         if (fmt == "jpeg") fmt = "jpg";
-        if (auto pix = decode_and_resize_cover_image(bytes, fmt, dst_w, dst_h)) {
-            return pix;
+        result = decode_and_resize_cover_image(bytes, fmt, dst_w, dst_h);
+        if (result) {
+            return result;
         }
     }
-    return std::nullopt;
+    return result;
 }
 
 // Persistent thread-local libmpv software thumbnail extractor (Tier-2 10% frame fallback)
@@ -1698,16 +1702,18 @@ slint::SharedPixelBuffer<slint::Rgba8Pixel> resize_cover_rgba8(
     uint32_t dst_w,
     uint32_t dst_h)
 {
+    slint::SharedPixelBuffer<slint::Rgba8Pixel> dst;
     const uint32_t sw = src.width();
     const uint32_t sh = src.height();
     if (sw == 0 || sh == 0 || dst_w == 0 || dst_h == 0) {
-        return {};
+        return dst;
     }
     if (sw == dst_w && sh == dst_h) {
-        return src;
+        dst = src;
+        return dst;
     }
 
-    slint::SharedPixelBuffer<slint::Rgba8Pixel> dst(dst_w, dst_h);
+    dst = slint::SharedPixelBuffer<slint::Rgba8Pixel>(dst_w, dst_h);
     const auto* spx = src.begin();
     auto* dpx = dst.begin();
 
@@ -1831,28 +1837,31 @@ std::optional<slint::SharedPixelBuffer<slint::Rgba8Pixel>> decode_and_resize_cov
 }
 
 std::vector<MediaIndexRecord> read_media_index_file(const std::filesystem::path& path) {
+    std::vector<MediaIndexRecord> records;
     std::ifstream ifs(path, std::ios::binary);
-    if (!ifs) return {};
+    if (!ifs) return records;
 
     MediaIndexHeader hdr{};
     ifs.read(reinterpret_cast<char*>(&hdr), sizeof(hdr));
     if (!ifs || hdr.magic != 0x5856504DU || hdr.version != 1 || hdr.entry_count > 1'000'000ULL) {
-        return {};
+        return records;
     }
     if (hdr.entry_count == 0) {
-        return {};
+        return records;
     }
 
-    std::vector<MediaIndexRecord> records(hdr.entry_count);
+    records.resize(hdr.entry_count);
     const std::streamsize bytes = static_cast<std::streamsize>(hdr.entry_count * sizeof(MediaIndexRecord));
     ifs.read(reinterpret_cast<char*>(records.data()), bytes);
     if (!ifs || ifs.gcount() != bytes) {
-        return {};
+        records.clear();
+        return records;
     }
 
     const uint64_t actual_crc = compute_crc64(records.data(), static_cast<size_t>(bytes));
     if (actual_crc != hdr.payload_crc64) {
-        return {};
+        records.clear();
+        return records;
     }
     return records;
 }
@@ -2349,24 +2358,28 @@ std::string LibraryService::history_key_for(std::string_view path) {
 }
 
 std::string LibraryService::cached_history_key_for(std::string_view path) const {
-    if (path.empty()) return {};
+    std::string canon;
+    if (path.empty()) return canon;
     if (is_gdrive_uri(path) || path.starts_with("gdrive:") || path.find("://") != std::string_view::npos) {
-        return mpvx::history_key_for(path);
+        canon = mpvx::history_key_for(path);
+        return canon;
     }
     {
         std::lock_guard lock(canonical_cache_mutex_);
         if (auto it = canonical_cache_.find(path); it != canonical_cache_.end()) {
             canonical_cache_order_.splice(canonical_cache_order_.begin(), canonical_cache_order_, it->second.second);
-            return it->second.first;
+            canon = it->second.first;
+            return canon;
         }
     }
-    std::string canon = canonicalize_local_path(path);
-    if (canon.empty()) return {};
+    canon = canonicalize_local_path(path);
+    if (canon.empty()) return canon;
     {
         std::lock_guard lock(canonical_cache_mutex_);
         if (auto it = canonical_cache_.find(path); it != canonical_cache_.end()) {
             canonical_cache_order_.splice(canonical_cache_order_.begin(), canonical_cache_order_, it->second.second);
-            return it->second.first;
+            canon = it->second.first;
+            return canon;
         }
         if (canonical_cache_.size() >= kCanonicalCacheCapacity && !canonical_cache_order_.empty()) {
             const std::string& victim = canonical_cache_order_.back();
@@ -3198,7 +3211,8 @@ void sort_video_items(std::vector<ScannedVideoItem>& items, const StringArena& a
         if (sort_mode == LibrarySortMode::Recent) {
             if (a.mtime_ns != b.mtime_ns) return a.mtime_ns > b.mtime_ns;
         } else if (sort_mode == LibrarySortMode::Progress) {
-            if (a.progress != b.progress) return a.progress > b.progress;
+            if (a.progress > b.progress) return true;
+            if (b.progress > a.progress) return false;
         }
         const auto ta = arena.view(a.title);
         const auto tb = arena.view(b.title);
@@ -3270,34 +3284,33 @@ void LibraryService::run_scan(uint64_t epoch) {
     // is true (History view) and nullopt when false (Continue Watching).
     auto resolve_history_item = [&](const std::string& key, const WatchHistoryEntry& w,
                                     bool allow_missing_local, StringArena& arena) -> std::optional<ScannedVideoItem> {
+        std::optional<ScannedVideoItem> result;
         for (const auto& src : sources) {
-            std::optional<ScannedVideoItem> item;
             if (src->visit_history_key(key, [&](SourceEntry& e) {
-                    item = make_video_item(*src, e, arena);
+                    result = make_video_item(*src, e, arena);
                     return true;
                 })) {
-                return item;
+                return result;
             }
         }
         if (!key.empty() && key.front() == '/') {
             const std::filesystem::path p(key);
             LocalSource ext_src(p.parent_path());
-            std::optional<ScannedVideoItem> item;
             if (ext_src.visit_file(key, [&](SourceEntry& e) {
-                    item = make_video_item(ext_src, e, arena);
+                    result = make_video_item(ext_src, e, arena);
                     return true;
                 })) {
-                return item;
+                return result;
             }
-            if (!allow_missing_local) return std::nullopt;
+            if (!allow_missing_local) return result;
             const std::string fname = p.filename().string();
             const std::string title = normalize_video_title(fname.empty() ? key : fname);
             if (!fq.match({std::string_view(title), std::string_view(fname)},
                           p.parent_path().filename().string())) {
-                return std::nullopt;
+                return result;
             }
             const uint64_t ckey = compute_media_cache_key(key, 0, 0);
-            ScannedVideoItem gone;
+            ScannedVideoItem& gone = result.emplace();
             gone.cache_key = ckey;
             gone.id_hex = arena.intern(format_cache_key_hex(ckey));
             gone.path = arena.intern(key);
@@ -3313,10 +3326,10 @@ void LibraryService::run_scan(uint64_t epoch) {
             gone.subtitle = arena.intern("File not found");
             gone.unavailable = true;
             gone.unavailable_reason = arena.intern("File not found");
-            return gone;
+            return result;
         }
         if (is_external_url(key)) {
-            if (!fq.match({std::string_view(key)})) return std::nullopt;
+            if (!fq.match({std::string_view(key)})) return result;
             const uint64_t ckey = compute_media_cache_key(key, 0, 0);
             const bool in_prog = w.is_in_progress(hist_cfg.policy);
             std::string sub;
@@ -3327,7 +3340,7 @@ void LibraryService::run_scan(uint64_t epoch) {
             } else {
                 sub = "URL";
             }
-            ScannedVideoItem url;
+            ScannedVideoItem& url = result.emplace();
             url.cache_key = ckey;
             url.id_hex = arena.intern(format_cache_key_hex(ckey));
             url.path = arena.intern(key);
@@ -3341,9 +3354,9 @@ void LibraryService::run_scan(uint64_t epoch) {
             url.resumable = hist_cfg.resume_enabled && in_prog;
             url.watched = w.watched;
             url.last_watched_at = w.last_watched_at;
-            return url;
+            return result;
         }
-        return std::nullopt;
+        return result;
     };
 
     // In-progress videos, most recently watched first, read straight from the watch history.
@@ -3423,11 +3436,12 @@ void LibraryService::run_scan(uint64_t epoch) {
     // gone (local file missing, Drive file trashed) is a greyed "unavailable" card with the
     // stored title, so the playlist keeps its shape.
     auto playlist_entry_item = [&](const PlaylistEntry& pe, StringArena& arena) -> std::optional<ScannedVideoItem> {
+        std::optional<ScannedVideoItem> item;
         if (searching) {
             const std::filesystem::path pp(pe.path);
             const std::string fname = is_gdrive_uri(pe.path) ? std::string() : pp.filename().string();
             const std::string parent = is_gdrive_uri(pe.path) ? std::string() : pp.parent_path().filename().string();
-            if (!fq.match({std::string_view(pe.title), std::string_view(fname)}, parent)) return std::nullopt;
+            if (!fq.match({std::string_view(pe.title), std::string_view(fname)}, parent)) return item;
         }
         const bool drive = is_gdrive_uri(pe.path);
         const bool local = !pe.path.empty() && pe.path.front() == '/';
@@ -3442,7 +3456,6 @@ void LibraryService::run_scan(uint64_t epoch) {
         } else if (local) {
             src = source_for(sources, std::filesystem::path(pe.path).parent_path().string());
         }
-        std::optional<ScannedVideoItem> item;
         std::string_view reason;
         if (src) {
             const bool found = src->visit_file(pe.path, [&](SourceEntry& e) {
@@ -4024,11 +4037,11 @@ void LibraryService::request_hero_still(uint64_t cache_key, std::string id_hex, 
 }
 
 std::optional<std::pair<uint64_t, std::string>> LibraryService::resolve_cache_key_for(std::string_view path) const {
-    if (path.empty()) return std::nullopt;
+    std::optional<std::pair<uint64_t, std::string>> result;
+    if (path.empty()) return result;
     if (is_gdrive_uri(path)) {
         const auto src = remote_source_for(path);
-        if (!src) return std::nullopt;
-        std::optional<std::pair<uint64_t, std::string>> result;
+        if (!src) return result;
         (void)src->visit_file(path, [&](SourceEntry& entry) {
             src->fill_details(entry);
             std::string key_input = src->history_key(entry);
@@ -4037,25 +4050,26 @@ std::optional<std::pair<uint64_t, std::string>> LibraryService::resolve_cache_ke
                 key_input += entry.content_tag;
             }
             const uint64_t ckey = compute_media_cache_key(key_input, entry.mtime_ns, entry.size);
-            result = std::make_pair(ckey, format_cache_key_hex(ckey));
+            result.emplace(ckey, format_cache_key_hex(ckey));
             return false;
         });
         return result;
     }
     if (path.front() == '/') {
         const std::string canon = cached_history_key_for(path);
-        if (canon.empty()) return std::nullopt;
+        if (canon.empty()) return result;
         std::error_code ec;
         const std::filesystem::path p(canon);
-        if (!std::filesystem::is_regular_file(p, ec) || ec) return std::nullopt;
+        if (!std::filesystem::is_regular_file(p, ec) || ec) return result;
         const auto ftime = std::filesystem::last_write_time(p, ec);
         const int64_t mtime_ns = ec ? 0 : std::chrono::duration_cast<std::chrono::nanoseconds>(ftime.time_since_epoch()).count();
         const uint64_t fsize = std::filesystem::file_size(p, ec);
-        if (ec) return std::nullopt;
+        if (ec) return result;
         const uint64_t ckey = compute_media_cache_key(canon, mtime_ns, fsize);
-        return std::make_pair(ckey, format_cache_key_hex(ckey));
+        result.emplace(ckey, format_cache_key_hex(ckey));
+        return result;
     }
-    return std::nullopt;
+    return result;
 }
 
 double LibraryService::in_progress_position_for(std::string_view path) const {

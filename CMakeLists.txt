@@ -21,6 +21,7 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 # Options
 option(MPVX_BUILD_TESTS "Build mpvx unit tests" ON)
 option(MPVX_ENABLE_WARNINGS "Enable strict compiler warnings" ON)
+option(MPVX_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(MPVX_ENABLE_CLOUD "Google Drive support (libcurl + glaze)" ON)
 # The MPVX_DEBUG_* / debug.mpvx.debug_* switches (platform::debug_flag): on for Debug builds and
 # the debuggable Android preset (RelWithDebInfo, so NDEBUG can't decide it).
@@ -83,6 +84,7 @@ add_library(mpvx_warnings INTERFACE)
 if(MPVX_ENABLE_WARNINGS)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(mpvx_warnings INTERFACE
+            # Baseline
             -Wall
             -Wextra
             -Wpedantic
@@ -92,9 +94,63 @@ if(MPVX_ENABLE_WARNINGS)
             -Woverloaded-virtual
             -Wnull-dereference
             -Wformat=2
+            # Tier 1: high-signal code-smell catchers (GCC + Clang)
+            -Wshadow
+            -Wswitch-enum
+            -Wundef
+            -Wdouble-promotion
+            -Wfloat-equal
+            -Wcast-qual
+            # Tier 2: narrowing, sign conversions, C-style casts
+            -Wconversion
+            -Wsign-conversion
+            -Wold-style-cast
         )
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            target_compile_options(mpvx_warnings INTERFACE
+                -Wimplicit-fallthrough=3
+                -Wsuggest-override
+                -Wduplicated-cond
+                -Wduplicated-branches
+                -Wlogical-op
+                -Wnrvo
+            )
+        elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_options(mpvx_warnings INTERFACE
+                -Wimplicit-fallthrough
+                -Winconsistent-missing-override
+                -Wthread-safety
+            )
+        endif()
+        if(MPVX_WARNINGS_AS_ERRORS)
+            target_compile_options(mpvx_warnings INTERFACE -Werror)
+        endif()
     endif()
 endif()
+
+# Tier 3: runtime & stack hardening (always active regardless of MPVX_ENABLE_WARNINGS)
+add_library(mpvx_hardening INTERFACE)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(mpvx_hardening INTERFACE
+        $<$<CONFIG:Debug>:-ftrivial-auto-var-init=pattern>
+        $<$<NOT:$<CONFIG:Debug>>:-ftrivial-auto-var-init=zero>
+    )
+endif()
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_definitions(mpvx_hardening INTERFACE
+        $<$<CONFIG:Debug>:_GLIBCXX_ASSERTIONS>
+    )
+endif()
+
+# Slint's generated C++ translation units should not be gated by our strict project warnings.
+function(mpvx_suppress_generated_warnings target)
+    get_target_property(_srcs ${target} SOURCES)
+    foreach(_src IN LISTS _srcs)
+        if(_src MATCHES "slint_generated_.*\\.cpp$")
+            set_source_files_properties("${_src}" PROPERTIES COMPILE_OPTIONS "-w")
+        endif()
+    endforeach()
+endfunction()
 
 # ==============================================================================
 # mpvx_core Library (Playback and Media Management)
@@ -177,6 +233,7 @@ target_link_libraries(mpvx_core
         mpv::mpv
         Slint::Slint
         mpvx_warnings
+        mpvx_hardening
         ${MPVX_EXTRA_DEPS}
 )
 
@@ -300,6 +357,7 @@ slint_target_sources(mpvx
     LIBRARY_PATHS platform=${MPVX_UI_PLATFORM_DIR}
     COMPILATION_UNITS ${MPVX_SLINT_COMPILATION_UNITS}
 )
+mpvx_suppress_generated_warnings(mpvx)
 
 # Linker RPATH & rpath-link configuration for Linux
 if(MPVX_PLATFORM STREQUAL "linux")

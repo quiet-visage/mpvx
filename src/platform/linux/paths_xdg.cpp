@@ -34,9 +34,9 @@ namespace {
 }
 
 [[nodiscard]] std::string read_small_file(const std::filesystem::path& p) {
-    std::ifstream ifs(p, std::ios::binary);
-    if (!ifs) return {};
     std::string out;
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs) return out;
     ifs.seekg(0, std::ios::end);
     const auto sz = ifs.tellg();
     if (sz > 0 && sz < 1024 * 1024) {
@@ -54,6 +54,7 @@ std::filesystem::path resolve_xdg_videos_dir(
     std::string_view user_dirs_content,
     std::string_view home_dir)
 {
+    std::filesystem::path result;
     if (home_dir.empty()) {
         if (const char* env_home = std::getenv("HOME")) {
             home_dir = env_home;
@@ -66,10 +67,10 @@ std::filesystem::path resolve_xdg_videos_dir(
     }
 
     if (!env_xdg_videos.empty() && env_xdg_videos.front() == '/') {
-        std::filesystem::path p(env_xdg_videos);
+        result = env_xdg_videos;
         std::error_code ec;
-        if (std::filesystem::is_directory(p, ec)) {
-            return p;
+        if (std::filesystem::is_directory(result, ec)) {
+            return result;
         }
     }
 
@@ -115,24 +116,26 @@ std::filesystem::path resolve_xdg_videos_dir(
                 expanded = std::string(raw);
             }
             if (!expanded.empty()) {
-                std::filesystem::path candidate(expanded);
+                result = expanded;
                 std::error_code ec;
-                if (std::filesystem::is_directory(candidate, ec)) {
-                    return candidate;
+                if (std::filesystem::is_directory(result, ec)) {
+                    return result;
                 }
             }
         }
     }
 
     if (!home_dir.empty()) {
-        std::filesystem::path fallback = std::filesystem::path(home_dir) / "Videos";
+        result = std::filesystem::path(home_dir) / "Videos";
         std::error_code ec;
-        if (std::filesystem::is_directory(fallback, ec)) {
-            return fallback;
+        if (std::filesystem::is_directory(result, ec)) {
+            return result;
         }
-        return std::filesystem::path(home_dir);
+        result = home_dir;
+        return result;
     }
-    return std::filesystem::current_path();
+    result = std::filesystem::current_path();
+    return result;
 }
 
 std::filesystem::path resolve_xdg_state_dir(std::string_view home_dir) {

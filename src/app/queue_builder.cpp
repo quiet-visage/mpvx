@@ -76,21 +76,24 @@ QueueRequest build_picker_queue(const LibraryViewSnapshot& snap, std::string_vie
     if (snap.nav_kind == LibraryNavKind::Playlist) {
         const std::string_view entry_id =
             section.starts_with(kEntrySectionPrefix) ? section.substr(kEntrySectionPrefix.size()) : std::string_view();
-        QueueRequest r;
+        std::vector<QueueItem> items;
         std::optional<std::size_t> start;
         for (const auto& v : snap.direct_videos) {
             if (v.unavailable) continue;
             const bool hit = entry_id.empty() ? snap.arena.view(v.path) == path : snap.arena.view(v.entry_id) == entry_id;
-            if (!start && hit) start = r.items.size();
-            r.items.push_back(item_of(snap, v));
+            if (!start && hit) start = items.size();
+            items.push_back(item_of(snap, v));
         }
         if (!start) return lone_queue(std::string(path), {});
-        r.start = *start;
         std::string name = snap.breadcrumbs.empty() ? std::string() : std::string(snap.arena.view(snap.breadcrumbs.back()));
-        r.source = search_or(QueueSource{QueueSourceKind::Playlist, std::string(snap.arena.view(snap.current_folder_path)),
-                                         std::move(name)},
-                             search);
-        return r;
+        return QueueRequest{
+            search_or(QueueSource{QueueSourceKind::Playlist, std::string(snap.arena.view(snap.current_folder_path)),
+                                  std::move(name)},
+                      search),
+            std::move(items),
+            *start,
+            std::nullopt,
+        };
     }
     const ScannedVideoItem* clicked = find_anywhere(snap, path);
     if (clicked == nullptr) return lone_queue(std::string(path), {});
@@ -129,21 +132,24 @@ QueueRequest build_picker_queue(const LibraryViewSnapshot& snap, std::string_vie
     }
 
     // The folder grid: the full list is on screen, in the order shown.
-    QueueRequest r;
     const auto& list = snap.direct_videos;
-    r.items.reserve(list.size());
+    std::vector<QueueItem> items;
+    items.reserve(list.size());
     std::optional<std::size_t> start;
     for (const auto& v : list) {
-        if (!start && snap.arena.view(v.path) == path) start = r.items.size();
-        r.items.push_back(item_of(snap, v));
+        if (!start && snap.arena.view(v.path) == path) start = items.size();
+        items.push_back(item_of(snap, v));
     }
     if (!start) return lone_queue(std::move(clicked_item.path), std::move(clicked_item.title));
-    r.start = *start;
     std::string folder_name = snap.breadcrumbs.empty() ? std::string() : std::string(snap.arena.view(snap.breadcrumbs.back()));
-    r.source = search_or(
-        QueueSource{QueueSourceKind::Folder, std::string(snap.arena.view(snap.current_folder_path)), std::move(folder_name)},
-        search);
-    return r;
+    return QueueRequest{
+        search_or(QueueSource{QueueSourceKind::Folder, std::string(snap.arena.view(snap.current_folder_path)),
+                              std::move(folder_name)},
+                  search),
+        std::move(items),
+        *start,
+        std::nullopt,
+    };
 }
 
 } // namespace mpvx::app

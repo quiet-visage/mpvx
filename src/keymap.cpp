@@ -47,7 +47,7 @@ struct KeyText {
 
 KeyText key_text(char32_t key) {
     if (detail::is_function_key(key)) {
-        const std::string f = std::format("F{}", static_cast<unsigned>(key - keys::F1 + 1));
+        const std::string f = std::format("F{}", key - keys::F1 + 1u);
         return {f, f, f, false};
     }
     for (const auto& k : detail::kNamedKeys) {

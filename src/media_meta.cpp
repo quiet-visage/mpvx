@@ -485,10 +485,11 @@ uint32_t compute_ambient_rgba(const uint8_t* rgba, uint32_t width, uint32_t heig
             const float chroma = std::sqrt(c.a * c.a + c.b * c.b);
             // Saturated mid-tones win; black bars and blown highlights barely count (§6.1).
             const float w = chroma * std::max(0.0f, 1.0f - std::abs(c.L - 0.6f));
-            wl += w * c.L;
-            wa += w * c.a;
-            wb += w * c.b;
-            wsum += w;
+            const double wd = static_cast<double>(w);
+            wl += wd * static_cast<double>(c.L);
+            wa += wd * static_cast<double>(c.a);
+            wb += wd * static_cast<double>(c.b);
+            wsum += wd;
         }
     }
     if (wsum / static_cast<double>(kGx * kGy) < 0.004) return kAmbientNeutral << 24;  // grayscale frame

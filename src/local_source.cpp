@@ -91,28 +91,33 @@ bool LocalSource::contains(std::string_view folder) const {
 }
 
 std::string LocalSource::history_key(const SourceEntry& e) const {
+    std::string out;
     if (e.is_symlink) {
-        std::string c = canonicalize_local_path(e.id);
-        return c.empty() ? std::string(e.id) : c;
+        out = canonicalize_local_path(e.id);
+        if (out.empty()) out = e.id;
+        return out;
     }
     if (root_str_ == canonical_root_) {
-        return std::string(e.id);
+        out = e.id;
+        return out;
     }
     if (e.id == root_str_) {
-        return canonical_root_;
+        out = canonical_root_;
+        return out;
     }
     if (root_str_ == "/" && e.id.starts_with('/')) {
-        return std::string(e.id);
+        out = e.id;
+        return out;
     }
     if (e.id.size() > root_str_.size() && e.id.starts_with(root_str_) && e.id[root_str_.size()] == '/') {
-        std::string out;
         out.reserve(canonical_root_.size() + (e.id.size() - root_str_.size()));
         out.append(canonical_root_);
         out.append(e.id.substr(root_str_.size()));
         return out;
     }
-    std::string c = canonicalize_local_path(e.id);
-    return c.empty() ? std::string(e.id) : c;
+    out = canonicalize_local_path(e.id);
+    if (out.empty()) out = e.id;
+    return out;
 }
 
 std::string LocalSource::parent_folder(std::string_view folder) const {

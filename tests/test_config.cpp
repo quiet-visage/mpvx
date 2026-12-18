@@ -10,9 +10,11 @@
 #include <private/slint_testing_internal.h>
 
 #include <catch2/benchmark/catch_benchmark.hpp>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -103,7 +105,7 @@ mpvx::FieldValue sample_for(const mpvx::FieldMeta& f, const mpvx::Config& defaul
             return std::get<std::size_t>(def) == last ? std::size_t{0} : last;
         }
         case mpvx::SettingKind::Slider:
-            return std::get<double>(def) == f.max ? f.min : f.max;
+            return std::abs(std::get<double>(def) - f.max) < 1e-9 ? f.min : f.max;
         case mpvx::SettingKind::LanguageList:
             return std::vector<std::string>{"jpn", "eng"};
         case mpvx::SettingKind::Folder:
@@ -188,8 +190,8 @@ TEST_CASE("Field table is generated from the annotations", "[config][reflect]") 
     REQUIRE(std::string_view(f.unit) == "s");
     REQUIRE(f.kind == mpvx::SettingKind::Slider);
     REQUIRE(f.is_integer);
-    REQUIRE(f.min == 1);
-    REQUIRE(f.max == 60);
+    REQUIRE(f.min == Catch::Approx(1.0));
+    REQUIRE(f.max == Catch::Approx(60.0));
     REQUIRE(f.category == mpvx::Category::Playback);
 
     const auto& hw = mpvx::config_fields()[field("video", "hwdec")];
@@ -348,7 +350,7 @@ TEST_CASE("Range clamp and enum names", "[config]") {
         "[video]\nhwdec = \"auto-safe\"\naspect = \"21:9\"\n"
         "[interface]\nhud_hide_delay_ms = 2600\n");
     REQUIRE(r.config.playback.seek_step_s == 60);
-    REQUIRE(r.config.playback.speed == 1.25);
+    REQUIRE(r.config.playback.speed == Catch::Approx(1.25));
     REQUIRE(r.config.playback.volume_step == 5);  // a float for an int field keeps the default
     REQUIRE(r.config.video.hwdec == mpvx::HwdecMode::AutoSafe);
     REQUIRE(r.config.video.aspect == mpvx::AspectMode::Auto);
@@ -559,10 +561,10 @@ TEST_CASE("Player options follow the config", "[config]") {
     REQUIRE(o.alang == "jpn,eng");
     REQUIRE_FALSE(o.sub_visible);
     REQUIRE(o.sub_auto == "exact");
-    REQUIRE(o.volume_max == 100.0);
-    REQUIRE(o.volume == 100.0);
+    REQUIRE(o.volume_max == Catch::Approx(100.0));
+    REQUIRE(o.volume == Catch::Approx(100.0));
     c.playback.remember_volume = false;
-    REQUIRE(mpvx::app::player_options(c, s).volume == 100.0);
+    REQUIRE(mpvx::app::player_options(c, s).volume == Catch::Approx(100.0));
 }
 
 TEST_CASE("Config benchmarks", "[!benchmark][config]") {
@@ -736,10 +738,10 @@ TEST_CASE("Watch history and resume config fields round-trip, clamp ranges, and 
     CHECK_FALSE(whc.capture_playback_frames);
     CHECK(whc.max_history_entries == 2500);
     CHECK(whc.history_flush_interval_ms == 25000);
-    CHECK(whc.policy.start_ratio == 0.10);
-    CHECK(whc.policy.start_max_sec == 90.0);
-    CHECK(whc.policy.end_ratio == 0.08);
-    CHECK(whc.policy.end_max_sec == 180.0);
+    CHECK(whc.policy.start_ratio == Catch::Approx(0.10));
+    CHECK(whc.policy.start_max_sec == Catch::Approx(90.0));
+    CHECK(whc.policy.end_ratio == Catch::Approx(0.08));
+    CHECK(whc.policy.end_max_sec == Catch::Approx(180.0));
 
     mpvx::LibraryService lib;
     lib.set_watch_history_config(whc);

@@ -26,7 +26,8 @@ namespace mpvx::fuzz {
 inline bool pos_in_bounds(std::string_view in, const ConfigProblem& p) {
     if (in.starts_with("\xEF\xBB\xBF")) in.remove_prefix(3);
     std::vector<uint32_t> line_len{0};
-    for (unsigned char c : in) {
+    for (char ch : in) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c == '\n') {
             line_len.push_back(0);
         } else if ((c & 0xC0) != 0x80) {

@@ -313,7 +313,7 @@ std::optional<IndexNode> DriveIndex::resolve_locked(const IndexNode& n, int dept
     auto t = resolve_locked(it->second, depth + 1);
     if (!t) return std::nullopt;
     t->name = n.name;  // shown under the shortcut's own name and location
-    return t;
+    return std::move(*t);
 }
 
 void DriveIndex::children(std::string_view folder_id, const std::function<bool(const IndexNode&)>& visit) const {

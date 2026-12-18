@@ -469,9 +469,13 @@ ConfigStore::ConfigStore(LoadResult loaded, std::filesystem::path path)
 }
 
 SetResult ConfigStore::set(FieldId id, const FieldValue& value) {
-    if (id >= config_fields().size()) return {SetStatus::Invalid, "unknown setting"};
+    SetResult res;
+    if (id >= config_fields().size()) {
+        res = {SetStatus::Invalid, "unknown setting"};
+        return res;
+    }
     Config next = config_;
-    SetResult res = set_field(next, id, value);
+    res = set_field(next, id, value);
     if (res.status == SetStatus::Invalid) return res;
     const bool changed = !(next == config_);
     config_ = std::move(next);

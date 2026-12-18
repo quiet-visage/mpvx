@@ -4,6 +4,7 @@
 
 #include <mpv/client.h>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <atomic>
 #include <chrono>
@@ -163,7 +164,7 @@ TEST_CASE("parse_video_out_params_node extracts display size", "[player][video-s
         mpv_node none{};
         none.format = MPV_FORMAT_NONE;
         REQUIRE_FALSE(mpvx::parse_video_out_params_node(none).valid());
-        REQUIRE(mpvx::VideoDisplaySize{}.aspect() == 0.0);
+        REQUIRE(mpvx::VideoDisplaySize{}.aspect() == Catch::Approx(0.0));
     }
 }
 

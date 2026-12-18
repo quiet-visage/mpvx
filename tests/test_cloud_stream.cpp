@@ -156,14 +156,12 @@ TEST_CASE("Cancel unblocks a blocked reader quickly", "[cloud][stream]") {
     std::promise<int64_t> got;
     std::thread reader([&] {
         std::string buf(2'000'000, '\0');
-        int64_t total = 0;
         while (true) {
             const int64_t n = s.read(buf.data(), buf.size());
             if (n <= 0) {
                 got.set_value(n);
                 return;
             }
-            total += n;
         }
     });
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -264,8 +262,8 @@ TEST_CASE("libmpv plays and seeks a gdrive:// file, surviving a 401", "[cloud][s
         return ok;
     }, std::chrono::seconds(5)));
 
-    for (const double pct : {10.0, 50.0, 90.0}) {
-        if (pct == 50.0) g.fail({.path_prefix = "/drive/v3/files/clip1", .status = 401, .reason = "authError", .count = 1, .only_media = true});
+    for (const int pct : {10, 50, 90}) {
+        if (pct == 50) g.fail({.path_prefix = "/drive/v3/files/clip1", .status = 401, .reason = "authError", .count = 1, .only_media = true});
         const std::string target = std::format("{}", pct);
         const char* seek[] = {"seek", target.c_str(), "absolute-percent", nullptr};
         REQUIRE(mpv_command(h, seek) >= 0);
@@ -273,7 +271,7 @@ TEST_CASE("libmpv plays and seeks a gdrive:// file, surviving a 401", "[cloud][s
         double pos = 0;
         mpv_get_property(h, "time-pos", MPV_FORMAT_DOUBLE, &pos);
         INFO(pct);
-        REQUIRE(std::abs(pos - duration * pct / 100.0) < 2.0);
+        REQUIRE(std::abs(pos - duration * static_cast<double>(pct) / 100.0) < 2.0);
     }
     REQUIRE_FALSE(svc->last_stream_error(uri));
 

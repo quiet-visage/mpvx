@@ -2,6 +2,7 @@
 #include "cloud/ytdlp.hpp"
 #include "support/cloud_test_util.hpp"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdlib>
@@ -42,11 +43,11 @@ TEST_CASE("Progress lines parse totally", "[cloud][ytdlp]") {
     REQUIRE(p->status == "downloading");
     REQUIRE(p->downloaded == 1024);
     REQUIRE(p->total == 4096);
-    REQUIRE(p->speed == 512.5);
-    REQUIRE(p->eta == 6);
+    REQUIRE(p->speed == Catch::Approx(512.5));
+    REQUIRE(p->eta == Catch::Approx(6.0));
     auto est = parse_progress_line("mpvx\tdownloading\t10\tNA\t2000.0\tNA\tNA");
     REQUIRE(est->total == 2000);  // falls back to total_bytes_estimate
-    REQUIRE(est->eta == -1);
+    REQUIRE(est->eta == Catch::Approx(-1.0));
     for (const char* bad : {"", "mpvx", "mpvx\tdownloading", "x\tdownloading\t1\t2\t3\t4\t5", "mpvx\t\t1\t2\t3\t4\t5",
                             "mpvx\tdownloading\t1\t2\t3\t4\t5\textra", "[download]  10.0% of 1MiB", "mpvx\td\t-5\t2\t3\t4\t5"}) {
         INFO(bad);

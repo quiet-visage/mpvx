@@ -89,11 +89,11 @@ std::string api_error(int status, std::string_view reason) {
 
 std::string json_field(std::string_view body, std::string_view key) {
     // Tiny extractor for "key":"value" in request bodies.
+    std::string out;
     const std::string pat = std::format("\"{}\":\"", key);
     const auto p = body.find(pat);
-    if (p == std::string_view::npos) return {};
+    if (p == std::string_view::npos) return out;
     const auto start = p + pat.size();
-    std::string out;
     for (std::size_t i = start; i < body.size() && body[i] != '"'; ++i) {
         if (body[i] == '\\' && i + 1 < body.size()) ++i;
         out += body[i];

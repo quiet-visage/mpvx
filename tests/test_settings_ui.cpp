@@ -18,6 +18,7 @@
 #endif
 #include <slint-testing.h>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
@@ -343,7 +344,7 @@ TEST_CASE("Setting rows are generated from the field table", "[ui][settings]") {
 
     h.ui->invoke_setting_number_changed(seek, 10.0f);
     REQUIRE(h.store->config().playback.seek_step_s == 10);
-    REQUIRE(h.ui->get_seek_step() == 10.0f);  // applied immediately, no Save button
+    REQUIRE(h.ui->get_seek_step() == Catch::Approx(10.0));  // applied immediately, no Save button
     r = h.row(seek);
     REQUIRE(r->modified);
     REQUIRE(std::string(r->value_text) == "10 s");
@@ -388,9 +389,9 @@ TEST_CASE("Quick Settings popover is session-only", "[ui][settings]") {
     h.ui->set_view_mode(AppViewMode::Player);
     h.ui->set_active_popover(ActivePopover::Settings);
     REQUIRE(h.click("1.5x"));
-    REQUIRE(h.ui->get_playback_speed() == 1.5f);
+    REQUIRE(h.ui->get_playback_speed() == Catch::Approx(1.5));
     REQUIRE(h.speeds == std::vector<float>{1.5f});  // applied to mpv
-    REQUIRE(h.store->config().playback.speed == 1.0);
+    REQUIRE(h.store->config().playback.speed == Catch::Approx(1.0));
     REQUIRE_FALSE(h.store->dirty());
     h.persistence->flush();
     REQUIRE(h.persistence->writes_issued() == 0);
@@ -399,14 +400,14 @@ TEST_CASE("Quick Settings popover is session-only", "[ui][settings]") {
 
     // A new default does not overwrite a session value the user changed.
     h.ui->invoke_setting_number_changed(field("playback", "speed"), 1.25f);
-    REQUIRE(h.store->config().playback.speed == 1.25);
-    REQUIRE(h.ui->get_playback_speed() == 1.5f);
+    REQUIRE(h.store->config().playback.speed == Catch::Approx(1.25));
+    REQUIRE(h.ui->get_playback_speed() == Catch::Approx(1.5));
 
     SECTION("an untouched session follows the new default") {
         Harness fresh;
         fresh.settings->open(mpvx::SettingsPage::Playback);
         fresh.ui->invoke_setting_number_changed(field("playback", "speed"), 1.25f);
-        REQUIRE(fresh.ui->get_playback_speed() == 1.25f);
+        REQUIRE(fresh.ui->get_playback_speed() == Catch::Approx(1.25));
         REQUIRE(fresh.speeds == std::vector<float>{1.25f});
     }
 }
@@ -450,7 +451,7 @@ TEST_CASE("Reset all settings can be undone", "[ui][settings]") {
     REQUIRE(std::string(h.ui->get_toast_action()) == "Undo");
     h.ui->invoke_toast_action_clicked();
     REQUIRE(h.store->config().playback.seek_step_s == 20);
-    REQUIRE(h.ui->get_seek_step() == 20.0f);
+    REQUIRE(h.ui->get_seek_step() == Catch::Approx(20.0));
 
     SECTION("another change discards the undo snapshot") {
         h.ui->invoke_settings_command("reset-all-settings");
@@ -536,31 +537,31 @@ TEST_CASE("Capture flow", "[ui][settings][keybinds]") {
     REQUIRE(h.store->dirty());
 
     SECTION("Esc mid-capture restores SET and does not close Settings") {
-        REQUIRE(h.click_button("Set shortcut for Previous"));
+        REQUIRE(h.click_button("Set shortcut for Clear A/B loop"));
         h.press(slint::platform::key_codes::Escape);
         REQUIRE(h.capture().state == CaptureState::Idle);
-        REQUIRE(h.bound(mpvx::Action::Previous).empty());
-        REQUIRE(h.buttons("Set shortcut for Previous") == 1);
+        REQUIRE(h.bound(mpvx::Action::ClearAbLoop).empty());
+        REQUIRE(h.buttons("Set shortcut for Clear A/B loop") == 1);
         REQUIRE(h.ui->get_settings_open());
     }
     SECTION("Tab is rejected with a hint; capture keeps listening") {
-        REQUIRE(h.click_button("Set shortcut for Previous"));
+        REQUIRE(h.click_button("Set shortcut for Clear A/B loop"));
         h.press(slint::platform::key_codes::Tab);
         REQUIRE(h.capture().state == CaptureState::Rejected);
         REQUIRE(std::string(h.capture().message) == "Tab is reserved for keyboard navigation");
-        h.press("o");  // P is Add to playlist by default (playlists spec §6)
+        h.press("o");
         REQUIRE(h.capture().state == CaptureState::Idle);
-        REQUIRE(h.bound(mpvx::Action::Previous) == std::vector<std::string>{"O"});
+        REQUIRE(h.bound(mpvx::Action::ClearAbLoop) == std::vector<std::string>{"O"});
     }
     SECTION("Ctrl+, mid-capture is captured, not executed") {
-        REQUIRE(h.click_button("Set shortcut for Previous"));
+        REQUIRE(h.click_button("Set shortcut for Clear A/B loop"));
         h.press_ctrl(",");
         REQUIRE(h.ui->get_settings_category() == SettingsCategory::Keybinds);
         REQUIRE(h.capture().state == CaptureState::Conflict);  // Open settings owns it (Global)
         REQUIRE(std::string(h.capture().message).find("Open settings") != std::string::npos);
     }
     SECTION("modifiers alone only update the preview") {
-        REQUIRE(h.click_button("Set shortcut for Previous"));
+        REQUIRE(h.click_button("Set shortcut for Clear A/B loop"));
         h.ui->window().dispatch_key_press_event(slint::SharedString(sv(slint::platform::key_codes::Control)));
         REQUIRE(h.capture().state == CaptureState::Listening);
         REQUIRE(Harness::cap_labels(h.capture().preview) == std::vector<std::string>{"Ctrl"});
@@ -657,15 +658,15 @@ TEST_CASE("Keybind rows: remove, reset, reset all and undo", "[ui][settings][key
     Harness h;
     h.tall();
     h.settings->open(mpvx::SettingsPage::Keybinds);
-    REQUIRE(h.click_button("Remove shortcut K"));
+    REQUIRE(h.click_button("Remove shortcut P"));
     REQUIRE(h.bound(mpvx::Action::PlayPause) == std::vector<std::string>{"Space"});
     const auto pp = h.keybind_row(mpvx::Action::PlayPause);
     REQUIRE(pp->modified);
-    REQUIRE(std::string(pp->default_text) == "Space or K");
-    REQUIRE(h.buttons("Reset Play / Pause to default (Space or K)") == 1);
+    REQUIRE(std::string(pp->default_text) == "Space or P");
+    REQUIRE(h.buttons("Reset Play / Pause to default (Space or P)") == 1);
 
     h.ui->invoke_keybind_reset(action_id(mpvx::Action::PlayPause));
-    REQUIRE(h.bound(mpvx::Action::PlayPause) == std::vector<std::string>{"Space", "K"});
+    REQUIRE(h.bound(mpvx::Action::PlayPause) == std::vector<std::string>{"Space", "P"});
     REQUIRE_FALSE(h.keybind_row(mpvx::Action::PlayPause)->modified);
 
     // Removing the last chord turns the row into SET.
@@ -707,8 +708,8 @@ TEST_CASE("Keybind filtering by label, key name and pressed key", "[ui][settings
     REQUIRE(h.crumbs() == std::vector<std::string>{"Settings", "Keybinds", "Search \"ctrl+b\""});
     h.search("space");
     // Key names match as substrings: "space" also finds Backspace.
-    REQUIRE(h.keybind_labels() == std::vector<std::string>{"PLAYBACK", "Play / Pause", "LIBRARY", "Navigate up",
-                                                           "MINI PLAYER", "Play / Pause (mini)"});
+    REQUIRE(h.keybind_labels() == std::vector<std::string>{"PLAYBACK", "Play / Pause", "Reset speed", "LIBRARY",
+                                                           "Navigate up", "MINI PLAYER", "Play / Pause (mini)"});
     h.search("f11");
     REQUIRE(h.keybind_labels() == std::vector<std::string>{"WINDOW", "Toggle fullscreen"});
     h.search("mute");
@@ -791,13 +792,14 @@ TEST_CASE("App Menu shortcut list is generated from the keymap", "[ui][settings]
     auto menu = h.ui->get_app_menu_shortcuts();
     REQUIRE(menu->row_count() == 9);
     REQUIRE(std::string(menu->row_data(0)->label) == "Play / Pause");
-    REQUIRE(Harness::chord_texts(*menu->row_data(0)) == std::vector<std::string>{"Space", "K"});
+    REQUIRE(Harness::chord_texts(*menu->row_data(0)) == std::vector<std::string>{"Space", "P"});
 
     // An unbound featured action shows SET; clicking it opens Keybinds and starts capture.
     h.ui->invoke_keybind_removed(action_id(mpvx::Action::ToggleMute), 0);
     h.ui->set_view_mode(AppViewMode::Player);
     h.ui->set_active_popover(ActivePopover::AppMenu);
     REQUIRE(h.click_button("Set shortcut for Toggle mute"));
+    h.advance(50);  // deferred changed active-popover must not steal focus or cancel capture
     REQUIRE(h.ui->get_active_popover() == ActivePopover::None);
     REQUIRE(h.ui->get_settings_open());
     REQUIRE(h.ui->get_settings_category() == SettingsCategory::Keybinds);
@@ -806,6 +808,15 @@ TEST_CASE("App Menu shortcut list is generated from the keymap", "[ui][settings]
     REQUIRE(h.ui->get_keybind_scroll_row() == h.settings->keybinds().row_index(mpvx::Action::ToggleMute));
     h.press("m");
     REQUIRE(h.bound(mpvx::Action::ToggleMute) == std::vector<std::string>{"M"});
+
+    SECTION("Re-opening Settings during its close transition restores Settings key focus") {
+        h.settings->close();
+        h.advance(32);  // still mounted mid-close
+        h.settings->open(mpvx::SettingsPage::General);
+        h.advance(50);
+        h.press(slint::platform::key_codes::Escape);
+        REQUIRE_FALSE(h.ui->get_settings_open());
+    }
 
     SECTION("All keybinds… opens the Keybinds page") {
         h.settings->close();
@@ -1085,7 +1096,7 @@ TEST_CASE("Settings Playback Resume and Library Watch history controls propagate
 
     h.ui->invoke_setting_number_changed(start_cap_id, 90.0f);
     REQUIRE(h.store->config().playback.resume_start_cap_s == 90);
-    REQUIRE(pushed.back().policy.start_max_sec == 90.0);
+    REQUIRE(pushed.back().policy.start_max_sec == Catch::Approx(90.0));
 
     // Library -> Watch history controls + Prune missing history action & toast
     h.settings->open(mpvx::SettingsPage::Library);

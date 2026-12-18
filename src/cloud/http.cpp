@@ -212,10 +212,11 @@ std::string url_escape(std::string_view s) {
     std::string out;
     out.reserve(s.size() * 3);
     constexpr char hex[] = "0123456789ABCDEF";
-    for (unsigned char c : s) {
+    for (char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
         if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
             c == '.' || c == '~') {
-            out.push_back(static_cast<char>(c));
+            out.push_back(ch);
         } else {
             out.push_back('%');
             out.push_back(hex[c >> 4]);

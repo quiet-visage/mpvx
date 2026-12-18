@@ -66,7 +66,7 @@ void PlaylistController::wire(MainWindow& ui) {
             s.close_popover();
             return;
         }
-        if (auto ui = s.ui_.lock()) (*ui)->set_playlist_confirm(false);  // back to the list (§5.4)
+        if (auto locked_ui = s.ui_.lock()) (*locked_ui)->set_playlist_confirm(false);  // back to the list (§5.4)
     }));
     ui.on_playlist_create_requested(on([](PlaylistController& s, slint::SharedString name) {
         auto id = s.store_->create(std::string_view(name));

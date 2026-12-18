@@ -70,7 +70,7 @@ Result<HttpResponse> DriveApi::call(HttpRequest req, bool auth, bool retry_trans
                 }
                 continue;
             }
-            return r;
+            return std::unexpected(std::move(r.error()));
         }
         if (r->status == 401 && auth) {
             if (!retried_401) {
@@ -101,7 +101,7 @@ Result<HttpResponse> DriveApi::call(HttpRequest req, bool auth, bool retry_trans
             }
             continue;
         }
-        return r;
+        return std::move(*r);
     }
 }
 

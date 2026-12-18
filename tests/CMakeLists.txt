@@ -75,6 +75,7 @@ slint_target_sources(mpvx_tests
     LIBRARY_PATHS platform=${MPVX_UI_PLATFORM_DIR}
     COMPILATION_UNITS ${MPVX_SLINT_COMPILATION_UNITS}
 )
+mpvx_suppress_generated_warnings(mpvx_tests)
 unset(SLINT_COMPILER_ENV_VARS)
 
 if(MPVX_PLATFORM STREQUAL "linux")

@@ -136,8 +136,8 @@ struct ScannedFolderNode {
     bool is_root{false};
     SourceIcon icon{SourceIcon::Folder};
     SourceAvailability availability{SourceAvailability::Ready};
-    StringSlice badge;    // account avatar file for Drive roots
-    StringSlice tooltip;  // account email for Drive roots
+    StringSlice badge{};    // account avatar file for Drive roots
+    StringSlice tooltip{};  // account email for Drive roots
 };
 
 struct ScannedShelf {
@@ -200,7 +200,7 @@ struct ThumbnailUpdate {
     uint32_t ambient_rgba{0};
     // 32×18 spatial ambient bleed (glass spec §6), computed on the worker only.
     bool has_bleed{false};
-    slint::SharedPixelBuffer<slint::Rgba8Pixel> bleed;
+    slint::SharedPixelBuffer<slint::Rgba8Pixel> bleed{};
     // True when a playback-captured thumbnail was reverted (evicts cached_images_ on GUI thread).
     bool invalidated{false};
 };
@@ -241,7 +241,8 @@ static_assert(sizeof(MpxtHeader) == 16);
     uint64_t file_size) noexcept
 {
     uint64_t h = 14695981039346656037ULL; // FNV-1a 64-bit offset basis
-    for (unsigned char c : canonical_path) {
+    for (char ch : canonical_path) {
+        const auto c = static_cast<unsigned char>(ch);
         h ^= static_cast<uint64_t>(c);
         h *= 1099511628211ULL;
     }

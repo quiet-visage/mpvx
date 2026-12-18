@@ -45,8 +45,8 @@ TEST_CASE("Hybrid threshold matrix and policy invariants", "[watch_history][poli
     using namespace mpvx;
 
     // Default policy across 0s..10h durations
-    CHECK(watch_start_threshold_sec(0.0) == 0.0);
-    CHECK(watch_end_remaining_sec(0.0) == 0.0);
+    CHECK(watch_start_threshold_sec(0.0) == Catch::Approx(0.0));
+    CHECK(watch_end_remaining_sec(0.0) == Catch::Approx(0.0));
     CHECK_FALSE(is_watch_position_past_start(0.0, 0.0));
     CHECK_FALSE(is_watch_position_completed(0.0, 0.0));
 

@@ -53,9 +53,12 @@ ChordView mods_view(Mods mods) {
 ChordView empty_view() { return {std::make_shared<slint::VectorModel<KeyCapView>>(), "", ""}; }
 
 std::string join_chords(std::span<const KeyChord> chords) {
-    if (chords.empty()) return "none";
     std::string out;
-    for (std::size_t i = 0; i < chords.size(); ++i) out += (i ? " or " : "") + format_chord(chords[i]);
+    if (chords.empty()) {
+        out = "none";
+    } else {
+        for (std::size_t i = 0; i < chords.size(); ++i) out += (i ? " or " : "") + format_chord(chords[i]);
+    }
     return out;
 }
 

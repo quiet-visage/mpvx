@@ -23,13 +23,22 @@ namespace mpvx {
 namespace {
 
 std::filesystem::path resolve_link_target(const std::filesystem::path& link) {
+    std::filesystem::path out;
     std::error_code ec;
-    if (!std::filesystem::is_symlink(link, ec)) return link;
-    if (auto resolved = std::filesystem::canonical(link, ec); !ec) return resolved;
+    if (!std::filesystem::is_symlink(link, ec)) {
+        out = link;
+        return out;
+    }
+    out = std::filesystem::canonical(link, ec);
+    if (!ec) return out;
     // Dangling link: follow it one level so the file is created where the link points.
-    auto dest = std::filesystem::read_symlink(link, ec);
-    if (ec) return link;
-    return dest.is_absolute() ? dest : link.parent_path() / dest;
+    out = std::filesystem::read_symlink(link, ec);
+    if (ec) {
+        out = link;
+    } else if (!out.is_absolute()) {
+        out = link.parent_path() / out;
+    }
+    return out;
 }
 
 bool write_all(int fd, std::string_view data) {
@@ -105,7 +114,11 @@ ScopedFileLock::ScopedFileLock(const std::filesystem::path& lock_path, std::chro
             return;
         }
         if (errno == EINTR) continue;
+#if EWOULDBLOCK != EAGAIN
         if (errno != EWOULDBLOCK && errno != EAGAIN) {
+#else
+        if (errno != EAGAIN) {
+#endif
             ::close(fd);
             return;
         }
@@ -141,7 +154,8 @@ void ScopedFileLock::unlock() noexcept {
 }
 
 std::string canonicalize_local_path(std::string_view path) noexcept {
-    if (path.empty() || path.find('\0') != std::string_view::npos) return {};
+    std::string out;
+    if (path.empty() || path.find('\0') != std::string_view::npos) return out;
     try {
         const std::filesystem::path p(path);
         std::error_code ec;
@@ -153,12 +167,12 @@ std::string canonicalize_local_path(std::string_view path) noexcept {
                 resolved = p.lexically_normal();
             }
         }
-        std::string out = resolved.string();
+        out = resolved.string();
         while (out.size() > 1 && out.back() == '/') out.pop_back();
-        return out;
     } catch (...) {
-        return {};
+        out.clear();
     }
+    return out;
 }
 
 std::string escape_tsv_field(std::string_view sv) {
