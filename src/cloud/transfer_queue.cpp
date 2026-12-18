@@ -83,9 +83,9 @@ TransferQueue::TransferQueue(Deps deps) : d_(std::move(deps)) {}
 
 TransferQueue::~TransferQueue() { stop(); }
 
-std::filesystem::path TransferQueue::staging_for(const std::string& id) const {
+std::filesystem::path TransferQueue::staging_for(const wire::TransferRecord& r) const {
     // The directory name is the opaque ID, never the title (§7.5.2, §10.8).
-    return d_.staging_dir / id;
+    return (r.staging_dir.empty() ? d_.staging_dir : std::filesystem::path(r.staging_dir)) / r.id;
 }
 
 void TransferQueue::load_locked() {
@@ -254,10 +254,12 @@ void TransferQueue::retry(const std::string& id) {
 
 void TransferQueue::cancel(const std::string& id) {
     bool running = false;
+    std::filesystem::path staging;
     {
         std::lock_guard lock(mu_);
         auto it = std::ranges::find(records_, id, &wire::TransferRecord::id);
         if (it == records_.end()) return;
+        staging = staging_for(*it);
         it->state = "cancelled";
         it->updated_at = now_s();
         if (auto rt = runtime_.find(id); rt != runtime_.end() && rt->second.cancel) {
@@ -269,24 +271,26 @@ void TransferQueue::cancel(const std::string& id) {
     }
     if (!running) {
         std::error_code ec;
-        std::filesystem::remove_all(staging_for(id), ec);
+        std::filesystem::remove_all(staging, ec);
     }
     if (d_.on_changed) d_.on_changed();
 }
 
 void TransferQueue::remove(const std::string& id) {
+    std::filesystem::path staging;
     {
         std::lock_guard lock(mu_);
         auto it = std::ranges::find(records_, id, &wire::TransferRecord::id);
         if (it == records_.end()) return;
         const TransferState s = transfer_state_from(it->state);
         if (s != TransferState::Done && s != TransferState::Cancelled && s != TransferState::Failed) return;
+        staging = staging_for(*it);
         records_.erase(it);
         runtime_.erase(id);
         save_locked(true);
     }
     std::error_code ec;
-    std::filesystem::remove_all(staging_for(id), ec);
+    std::filesystem::remove_all(staging, ec);
     if (d_.on_changed) d_.on_changed();
 }
 
@@ -428,11 +432,11 @@ void TransferQueue::run(const std::string& id, std::shared_ptr<std::atomic<bool>
         it->updated_at = now_s();
         if (it->state == "cancelled") {
             std::error_code ec;
-            std::filesystem::remove_all(staging_for(id), ec);
+            std::filesystem::remove_all(staging_for(*it), ec);
         }
         if (it->state == "done") {
             std::error_code ec;
-            std::filesystem::remove_all(staging_for(id), ec);  // only after Done (§7.5.2)
+            std::filesystem::remove_all(staging_for(*it), ec);  // only after Done (§7.5.2)
         }
         if (it->state == "done" || it->state == "failed") finished = view_locked(*it);
         if (auto rt = runtime_.find(id); rt != runtime_.end()) {
@@ -834,8 +838,15 @@ Result<void> TransferQueue::upload_file(wire::TransferRecord& rec, DriveApi& api
 Result<void> TransferQueue::run_staged(wire::TransferRecord& rec, const TransferPlan& plan, DriveApi& api,
                                        const std::atomic<bool>& cancel) {
     const CloudPrefs prefs = d_.prefs ? d_.prefs() : CloudPrefs{};
-    const std::filesystem::path dir = staging_for(rec.id);
     std::error_code ec;
+    // A started download stays where it is when the staging folder setting changes; without one
+    // (first run, or a retry after "not enough space") the current setting applies.
+    if (const auto old = staging_for(rec); !std::filesystem::exists(old, ec) || std::filesystem::is_empty(old, ec)) {
+        std::filesystem::remove(old, ec);
+        rec.staging_dir = (prefs.staging_dir.is_absolute() ? prefs.staging_dir : d_.staging_dir).string();
+        update(rec.id, [&](wire::TransferRecord& r) { r.staging_dir = rec.staging_dir; });
+    }
+    const std::filesystem::path dir = staging_for(rec);
     std::filesystem::create_directories(dir, ec);
     if (ec) return fail(ErrorCode::DiskFull, std::format("Cannot create {}", dir.string()));
 
@@ -852,7 +863,7 @@ Result<void> TransferQueue::run_staged(wire::TransferRecord& rec, const Transfer
         if (plan.size) {
             const uint64_t need = static_cast<uint64_t>(static_cast<double>(*plan.size) * 1.1) + (256u << 20);
             if (free_bytes(dir) < need) {
-                return fail(ErrorCode::DiskFull, std::format("Not enough space in {} to prepare this video.", d_.staging_dir.string()));
+                return fail(ErrorCode::DiskFull, std::format("Not enough space in {} to prepare this video.", dir.parent_path().string()));
             }
         }
         if (auto a = d_.account(rec.account); a && a->quota_limit > 0 && plan.size &&

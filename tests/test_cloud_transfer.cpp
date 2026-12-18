@@ -391,3 +391,33 @@ TEST_CASE("Transfer queue: an unreadable prepared video fails instead of uploadi
     REQUIRE(h.view("aa")->state == TransferState::Failed);
     REQUIRE(std::filesystem::exists(media));  // kept, so Retry can upload it
 }
+
+TEST_CASE("Transfer queue: the staging folder setting is used for new transfers", "[cloud][transfer][regression]") {
+    test::CloudTempDir tmp("tq_staging_dir");
+    test::FakeGoogle g;
+    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
+    const auto chosen = tmp.path / "big-disk";
+    SECTION("downloads there and cleans up") {
+        ::setenv("FAKE_YTDLP_SLEEP", "1", 1);
+        QueueHarness h(g, tmp.path, true, 256 * 1024, true, chosen);
+        wire::TransferRecord rec;
+        rec.account = "acct";
+        rec.folder_id = "T";
+        rec.page_url = "https://www.youtube.com/watch?v=x";
+        const std::string id = h.q->add(rec);
+        REQUIRE(test::wait_until([&] { return std::filesystem::exists(chosen / id); }));
+        REQUIRE_FALSE(std::filesystem::exists(tmp.path / "staging" / id));
+        h.prefs.staging_dir.clear();  // changing the setting doesn't move a running transfer
+        REQUIRE(test::wait_until([&] { return h.view(id)->state == TransferState::Done; }));
+        REQUIRE_FALSE(std::filesystem::exists(chosen / id));
+        ::unsetenv("FAKE_YTDLP_SLEEP");
+    }
+    SECTION("a video prepared in the old folder is uploaded from there") {
+        write_staged_record(tmp.path, "queued");
+        write_prepared_video(tmp.path / "staging", "prepared-video");
+        QueueHarness h(g, tmp.path, true, 256 * 1024, true, chosen);
+        REQUIRE(test::wait_until([&] { return h.view("aa")->state == TransferState::Done; }));
+        REQUIRE(g.file(h.view("aa")->drive_file_id)->content == "prepared-video");
+        REQUIRE_FALSE(std::filesystem::exists(tmp.path / "staging" / "aa"));
+    }
+}

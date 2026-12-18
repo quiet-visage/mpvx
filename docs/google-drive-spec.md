@@ -692,6 +692,7 @@ source GET (curl, yt-dlp http_headers, Range when resuming)
    - The thumbnail is embedded as cover art (players and the library's cover probe, §6.6, read it) and kept as `media.jpg` for the upload's Drive thumbnail (§7.8). JPEG because MP4 can't hold a WebP cover.
    - Progress lines are parsed by a total, allocation-free tab splitter (fuzzed, §12.4). Non-matching lines go to the transfer's diagnostic tail (last 40 lines).
 4. **Upload** the file named in `result.txt` with a known size (§7.7). Subtitles are already embedded in it (§7.8).
+   Each transfer records the staging folder it started in, so changing `staging_dir` applies to new downloads only.
 5. **Clean up.** Delete `staging_dir/<id>/` only after state reaches `Done`, or after the user cancels.
 
 **Resume.** `yt-dlp -c` continues partial downloads in the same directory. The upload resumes from Drive's confirmed offset.

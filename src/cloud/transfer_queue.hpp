@@ -51,6 +51,8 @@ struct TransferRecord {
     int64_t not_before{0};
     int64_t created_at{0};
     int64_t updated_at{0};
+    // Staging root this transfer uses ("" = the default one, as written by older versions).
+    std::string staging_dir;
 };
 } // namespace wire
 
@@ -58,7 +60,7 @@ class TransferQueue {
 public:
     struct Deps {
         std::filesystem::path state_dir;
-        std::filesystem::path staging_dir;
+        std::filesystem::path staging_dir;  // default; CloudPrefs::staging_dir overrides it
         std::function<std::shared_ptr<DriveApi>(const std::string& account)> api_for;
         std::function<std::optional<Account>(const std::string& account)> account;
         std::function<CloudPrefs()> prefs;
@@ -127,7 +129,7 @@ private:
     void save_locked(bool force);
     void load_locked();
     [[nodiscard]] TransferView view_locked(const wire::TransferRecord& r) const;
-    [[nodiscard]] std::filesystem::path staging_for(const std::string& id) const;
+    [[nodiscard]] std::filesystem::path staging_for(const wire::TransferRecord& r) const;
 
     Deps d_;
     mutable std::mutex mu_;
