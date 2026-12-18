@@ -10,7 +10,7 @@ vars:
   PRESET: '{{.PRESET | default "dev-debug"}}'
   BUILD_DIR: 'build/{{.PRESET}}'
   # Bare -j means unlimited jobs with Make and OOMs the machine; keep it bounded.
-  JOBS: '{{.JOBS | default "2"}}'
+  JOBS: '{{.JOBS | default "3"}}'
 
 tasks:
   default:
