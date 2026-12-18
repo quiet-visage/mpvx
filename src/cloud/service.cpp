@@ -1407,6 +1407,7 @@ void ServiceImpl::preview_playlist(std::string url, Callback<std::optional<Playl
 void ServiceImpl::save(SaveRequest req, Callback<std::vector<std::string>> done) {
     io_.post([self = shared_from_this(), req = std::move(req), done = std::move(done)] {
         using R = Result<std::vector<std::string>>;
+        self->transfers_->open();  // a save can come before startup() has started the queue
         if (self->transfers_->read_only()) {
             return finish(done, R(fail(ErrorCode::Invalid, "Transfers are managed by another mpvx window.")));
         }

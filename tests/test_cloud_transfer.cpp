@@ -44,7 +44,9 @@ struct QueueHarness {
     std::vector<TransferView> finished;
     std::vector<std::pair<std::string, std::string>> uploaded;  // (account, file id)
     std::mutex mu;
-    explicit QueueHarness(test::FakeGoogle& fg, std::filesystem::path d, bool workers = true, std::size_t chunk = 256 * 1024)
+    CloudPrefs prefs;  // set before adding transfers
+    explicit QueueHarness(test::FakeGoogle& fg, std::filesystem::path d, bool workers = true, std::size_t chunk = 256 * 1024,
+                          bool start = true, std::filesystem::path chosen_staging = {})
         : g(fg), dir(std::move(d)), api(api_for(fg)) {
         TransferQueue::Deps deps;
         deps.state_dir = dir / "state";
@@ -58,11 +60,9 @@ struct QueueHarness {
             a.can_write = true;
             return std::optional<Account>(a);
         };
-        deps.prefs = [] {
-            CloudPrefs p;
-            p.max_active_transfers = 1;
-            return p;
-        };
+        prefs.max_active_transfers = 1;
+        prefs.staging_dir = std::move(chosen_staging);
+        deps.prefs = [this] { return prefs; };
         deps.ensure_mpvx_folder = [](const std::string&) { return cloud::Result<std::string>(std::string("MPVXF")); };
         deps.ytdlp = [] { return YtdlpConfig{fake_ytdlp(), ""}; };
         deps.have_ffmpeg = [] { return true; };
@@ -78,7 +78,7 @@ struct QueueHarness {
         deps.chunk_size = chunk;
         deps.start_workers = workers;
         q = std::make_unique<TransferQueue>(std::move(deps));
-        q->start();
+        if (start) q->start();
     }
     std::optional<TransferView> view(const std::string& id) {
         for (const auto& v : q->views()) {
@@ -87,6 +87,19 @@ struct QueueHarness {
         return std::nullopt;
     }
 };
+
+std::string slurp(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+// transfers.json holding one staged transfer "aa" in the given state.
+void write_staged_record(const std::filesystem::path& dir, std::string_view state) {
+    std::filesystem::create_directories(dir / "state");
+    std::ofstream(dir / "state" / "transfers.json") << std::format(
+        R"({{"version":1,"transfers":[{{"id":"aa","account":"acct","folder_id":"T","page_url":"https://www.youtube.com/watch?v=x","kind":"staged","state":"{}"}}]}})",
+        state);
+}
 
 } // namespace
 
@@ -293,4 +306,60 @@ TEST_CASE("Transfer queue: failures, crash recovery, read-only second instance, 
     QueueHarness second(g, tmp.path, /*workers=*/false);
     REQUIRE(second.q->read_only());  // flock held by the first instance
     REQUIRE(second.q->add(wire::TransferRecord{}).empty());
+}
+
+TEST_CASE("Transfer queue: stopping before start leaves the saved transfers alone", "[cloud][transfer][regression]") {
+    test::CloudTempDir tmp("tq_unstarted");
+    test::FakeGoogle g;
+    write_staged_record(tmp.path, "queued");
+    const std::string before = slurp(tmp.path / "state" / "transfers.json");
+    {
+        // Quit while the service is still checking accounts: start() never ran.
+        QueueHarness h(g, tmp.path, /*workers=*/false, 256 * 1024, /*start=*/false);
+        h.q->stop();
+    }
+    REQUIRE(slurp(tmp.path / "state" / "transfers.json") == before);
+}
+
+TEST_CASE("Transfer queue: a save made before start keeps the transfers already on disk", "[cloud][transfer][regression]") {
+    test::CloudTempDir tmp("tq_early_add");
+    test::FakeGoogle g;
+    write_staged_record(tmp.path, "queued");
+    QueueHarness h(g, tmp.path, /*workers=*/false, 256 * 1024, /*start=*/false);
+    wire::TransferRecord rec;
+    rec.account = "acct";
+    rec.page_url = "https://example.com/w";
+    const std::string id = h.q->add(rec);
+    REQUIRE_FALSE(id.empty());
+    h.q->start();
+    REQUIRE(h.view("aa"));
+    REQUIRE(h.view(id));
+    const std::string saved = slurp(tmp.path / "state" / "transfers.json");
+    REQUIRE(saved.find("\"aa\"") != std::string::npos);
+    REQUIRE(saved.find(id) != std::string::npos);
+}
+
+TEST_CASE("Transfer queue: a transfer interrupted by a normal quit resumes at the next start", "[cloud][transfer][regression]") {
+    test::CloudTempDir tmp("tq_quit");
+    test::FakeGoogle g;
+    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
+    ::setenv("FAKE_YTDLP_SLEEP", "30", 1);
+    std::string running;
+    std::string paused;
+    {
+        QueueHarness h(g, tmp.path);
+        wire::TransferRecord rec;
+        rec.account = "acct";
+        rec.folder_id = "T";
+        rec.page_url = "https://www.youtube.com/watch?v=x";
+        running = h.q->add(rec);
+        paused = h.q->add(rec);
+        h.q->pause(paused);
+        REQUIRE(test::wait_until([&] { return h.view(running)->state == TransferState::Downloading; }));
+        h.q->stop();
+    }
+    ::unsetenv("FAKE_YTDLP_SLEEP");
+    QueueHarness next(g, tmp.path, /*workers=*/false);
+    REQUIRE(next.view(running)->state == TransferState::Queued);
+    REQUIRE(next.view(paused)->state == TransferState::Paused);  // the user's own pause stays
 }

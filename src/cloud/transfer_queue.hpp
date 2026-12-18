@@ -11,6 +11,7 @@
 #include "cloud/drive_api.hpp"
 #include "cloud/ytdlp.hpp"
 
+#include <atomic>
 #include <condition_variable>
 #include <filesystem>
 #include <functional>
@@ -76,8 +77,11 @@ public:
     explicit TransferQueue(Deps deps);
     ~TransferQueue();
 
+    // Takes the file lock and loads transfers.json. start() and add() do it when needed; call it
+    // before read_only(), which is only known once the file is open.
+    void open();
     void start();
-    void stop();
+    void stop();  // final: the queue can't be started again
 
     // Queues a record; `info_json` (optional) is an already-resolved info dict for the first run.
     std::string add(wire::TransferRecord rec, std::string info_json = {});
@@ -119,6 +123,7 @@ private:
                                const std::filesystem::path& thumb_file = {});
 
     void update(const std::string& id, const std::function<void(wire::TransferRecord&)>& fn, bool persist = true);
+    void open_locked();
     void save_locked(bool force);
     void load_locked();
     [[nodiscard]] TransferView view_locked(const wire::TransferRecord& r) const;
@@ -131,10 +136,12 @@ private:
     std::map<std::string, Runtime> runtime_;
     std::map<std::string, std::string> playlist_folders_;  // "<parent>/<name>" → created folder id
     std::chrono::steady_clock::time_point last_save_{};
-    bool read_only_{false};
+    std::atomic<bool> read_only_{false};
     int lock_fd_{-1};
     std::vector<std::jthread> workers_;
+    bool opened_{false};  // transfers.json is loaded: only then may it be rewritten
     bool started_{false};
+    bool stopped_{false};
 };
 
 [[nodiscard]] TransferState transfer_state_from(std::string_view s);

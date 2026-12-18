@@ -103,7 +103,8 @@ void TransferQueue::load_locked() {
 }
 
 void TransferQueue::save_locked(bool force) {
-    if (read_only_) return;
+    // Never before the file was loaded: that would replace the saved transfers with an empty list.
+    if (!opened_ || read_only_) return;
     const auto now = std::chrono::steady_clock::now();
     if (!force && now - last_save_ < std::chrono::seconds(2)) return;  // progress: at most every 2 s
     last_save_ = now;
@@ -118,20 +119,34 @@ void TransferQueue::save_locked(bool force) {
     (void)write_file_atomic(d_.state_dir / "transfers.json", json::write(f));
 }
 
-void TransferQueue::start() {
+void TransferQueue::open() {
     std::lock_guard lock(mu_);
-    if (started_) return;
-    started_ = true;
+    open_locked();
+}
+
+void TransferQueue::open_locked() {
+    if (opened_ || stopped_) return;
+    opened_ = true;
     std::error_code ec;
     std::filesystem::create_directories(d_.state_dir, ec);
     lock_fd_ = ::open((d_.state_dir / "transfers.json.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     read_only_ = lock_fd_ < 0 || ::flock(lock_fd_, LOCK_EX | LOCK_NB) != 0;
     load_locked();
+}
+
+void TransferQueue::start() {
+    std::lock_guard lock(mu_);
+    if (started_ || stopped_) return;
+    started_ = true;
+    open_locked();
     if (read_only_) return;  // "Transfers are managed by another mpvx window."
     const bool resume = d_.prefs ? d_.prefs().resume_transfers_on_start : true;
     for (auto& r : records_) {
         const TransferState s = transfer_state_from(r.state);
-        if (s == TransferState::Resolving || s == TransferState::Downloading || s == TransferState::Uploading) {
+        // Cut off by a crash (still in a running state) or by a normal quit (run() stored it as
+        // paused + "interrupted"). A pause by the user has error_code "user" and stays.
+        if (s == TransferState::Resolving || s == TransferState::Downloading || s == TransferState::Uploading ||
+            (s == TransferState::Paused && r.error_code == "interrupted")) {
             r.state = resume ? "queued" : "paused";
             r.error_code = resume ? "" : "interrupted";
         }
@@ -145,6 +160,7 @@ void TransferQueue::start() {
 void TransferQueue::stop() {
     {
         std::lock_guard lock(mu_);
+        stopped_ = true;
         for (auto& [id, rt] : runtime_) {
             if (rt.cancel) rt.cancel->store(true);  // reset to null once a run has finished
         }
@@ -159,13 +175,15 @@ void TransferQueue::stop() {
         ::close(lock_fd_);
         lock_fd_ = -1;
     }
+    opened_ = false;  // another instance may own the file from here on
 }
 
 std::string TransferQueue::add(wire::TransferRecord rec, std::string info_json) {
     std::string id;
     {
         std::lock_guard lock(mu_);
-        if (read_only_) return id;
+        open_locked();
+        if (!opened_ || read_only_) return id;
         rec.id = new_id();
         rec.state = "queued";
         rec.created_at = rec.updated_at = now_s();
