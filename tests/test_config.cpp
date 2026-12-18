@@ -652,6 +652,20 @@ TEST_CASE("Library roots are normalized", "[config][roots]") {
     REQUIRE_FALSE(mpvx::library_root_container(existing, "gdrive://456/root").has_value());
 }
 
+TEST_CASE("Android folder URIs are valid library roots and kept verbatim", "[config][roots][regression]") {
+    const std::string movies = "content://com.android.externalstorage.documents/tree/primary%3AMovies";
+    const std::string nested = "content://com.android.externalstorage.documents/tree/primary%3AMovies%2FAnime";
+    std::vector<std::string> roots{" " + movies + " ", "/srv/videos", movies, nested, "content://", "http://example.com/x"};
+    std::string msg;
+    REQUIRE(mpvx::normalize_library_roots(roots, msg));
+    REQUIRE(roots == std::vector<std::string>{movies, "/srv/videos", nested});
+    REQUIRE(msg.find("is listed twice") != std::string::npos);
+    REQUIRE(mpvx::library_root_container(roots, movies) == movies);
+    const auto r = mpvx::parse_config(std::format("[library]\nroots = [\"{}\"]\n", movies));
+    REQUIRE(r.config.library.roots == std::vector<std::string>{movies});
+    REQUIRE_FALSE(mpvx::has_errors_or_warnings(r.problems));
+}
+
 TEST_CASE("Bad library roots in the file drop only themselves", "[config][roots]") {
     const auto r = mpvx::parse_config("[library]\nroots = [\"/ok\", \"nope\", \"/ok/sub\"]\n");
     REQUIRE(r.config.library.roots == std::vector<std::string>{"/ok"});

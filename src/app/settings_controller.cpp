@@ -441,7 +441,8 @@ RootItem SettingsController::root_item(const std::string& uri) const {
     item.name = slint::SharedString(p.filename().empty() ? uri : p.filename().string());
     item.detail = slint::SharedString(folder_display(p, /*mark_default=*/false));
     std::error_code ec;
-    item.missing = !uri.empty() && !std::filesystem::is_directory(p, ec);
+    // content:// roots (Android) can't be checked here; the library reports them if they're gone.
+    item.missing = !uri.empty() && !uri.contains("://") && !std::filesystem::is_directory(p, ec);
     return item;
 }
 

@@ -62,9 +62,18 @@ std::string normalize_local_root(std::string_view s) {
     return out;
 }
 
+// Folder picked on Android (docs/android-port-spec.md §6.2): content://<authority>/tree/<id>.
+bool is_content_uri(std::string_view s) noexcept {
+    constexpr std::string_view scheme = "content://";
+    return s.size() > scheme.size() && s.starts_with(scheme);
+}
+
+// Roots that are opaque URIs, not paths: compared and stored verbatim.
+bool is_uri_root(std::string_view s) noexcept { return is_gdrive_uri(s) || is_content_uri(s); }
+
 // True if `inner` is `outer` or lies under it.
 bool root_within(std::string_view inner, std::string_view outer) noexcept {
-    if (is_gdrive_uri(inner) || is_gdrive_uri(outer)) return inner == outer;
+    if (is_uri_root(inner) || is_uri_root(outer)) return inner == outer;
     if (inner == outer) return true;
     if (outer == "/") return inner.starts_with('/');
     return inner.size() > outer.size() && inner.starts_with(outer) && inner[outer.size()] == '/';
@@ -292,11 +301,11 @@ bool is_valid_library_root(std::string_view uri) noexcept {
         const auto u = parse_cloud_uri(uri);
         return u && u->is_library_root();
     }
-    return uri.front() == '/';
+    return uri.front() == '/' || is_content_uri(uri);
 }
 
 std::optional<std::string> library_root_container(std::span<const std::string> roots, std::string_view candidate) {
-    const std::string norm = is_gdrive_uri(candidate) ? std::string(candidate) : normalize_local_root(candidate);
+    const std::string norm = is_uri_root(candidate) ? std::string(candidate) : normalize_local_root(candidate);
     for (const std::string& r : roots) {
         if (root_within(norm, r)) return r;
     }
@@ -318,7 +327,7 @@ bool normalize_library_roots(std::vector<std::string>& roots, std::string& msg) 
             continue;
         }
         // Spelling-only changes (whitespace, trailing slash, "a/../b") are silent.
-        clean.push_back(is_gdrive_uri(t) ? std::string(t) : normalize_local_root(t));
+        clean.push_back(is_uri_root(t) ? std::string(t) : normalize_local_root(t));
     }
     // Drop duplicates and roots nested inside another root (whichever order they appear in).
     std::vector<std::string> out;
