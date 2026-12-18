@@ -311,3 +311,34 @@ TEST_CASE("Connecting an account adds its mpvx folder to the library once", "[ui
     REQUIRE(h.store->config().library.roots == std::vector<std::string>{"/home/test/Videos"});
     REQUIRE(h.pump_until([&] { return h.g_ui().get_library_folders()->row_data(0)->name == ""; }));
 }
+
+TEST_CASE("Drive folder browser: shared drives belong to the selected account", "[ui][cloud][browser][regression]") {
+    UiHarness h;
+    const std::string first = h.sign_in();
+    h.g.set_user("9876543210", "other@example.com");
+    h.g_ui().invoke_add_account();
+    REQUIRE(h.pump_until([&] {
+        auto a = h.g_ui().get_accounts();
+        return a->row_count() == 2 && a->row_data(1)->state_kind == 0;
+    }));
+    auto& g = h.g_ui();
+    h.ctrl->pick_drive_folder([](std::string) {});
+    REQUIRE(h.pump_until([&] { return !g.get_browser_loading() && g.get_browser_places()->row_count() == 2; }));
+    h.pump_until([] { return false; }, std::chrono::seconds(1));  // the shared-drive reply is in
+    h.g.add_drive("D1", "Team");
+    g.invoke_browser_select_account(1 - g.get_browser_account_index());
+    REQUIRE(h.pump_until([&] { return g.get_browser_places()->row_count() == 3; }, std::chrono::seconds(3)));
+    REQUIRE(g.get_browser_places()->row_data(2)->name == "Team (Shared drive)");
+}
+
+TEST_CASE("Drive folder browser: reopening ignores replies meant for the closed one", "[ui][cloud][browser][regression]") {
+    UiHarness h;
+    h.sign_in();
+    h.g.add_drive("D1", "Team");
+    auto& g = h.g_ui();
+    h.ctrl->pick_drive_folder([](std::string) {});
+    h.ctrl->pick_drive_folder([](std::string) {});  // reopened before any reply arrived
+    REQUIRE(h.pump_until([&] { return g.get_browser_places()->row_count() >= 3; }));
+    h.pump_until([] { return false; }, std::chrono::seconds(1));
+    REQUIRE(g.get_browser_places()->row_count() == 3);
+}

@@ -461,6 +461,7 @@ void CloudController::wire(MainWindow& ui) {
         }
         if (i < 0 || i >= static_cast<int>(c.browser_.accounts.size())) return;
         c.browser_.account = i;
+        c.browser_.places.clear();  // shared drives differ per account
         c.browser_.place = 0;
         c.browser_.stack.clear();
         c.browser_load();
@@ -549,7 +550,7 @@ void CloudController::wire(MainWindow& ui) {
         }
     }));
     g.on_save_cancel(with([](CloudController& c) {
-        ++c.save_.serial;  // late replies are ignored
+        ++c.save_serial_;  // late replies are ignored
         if (auto locked_ui = c.ui_.lock()) (*locked_ui)->global<CloudUi>().set_save_open(false);
     }));
     g.on_save_current(with([](CloudController& c) { c.save_current(); }));
@@ -557,7 +558,7 @@ void CloudController::wire(MainWindow& ui) {
         auto locked_ui = c.ui_.lock();
         if (!locked_ui) return;
         auto& cloud_ui = (*locked_ui)->global<CloudUi>();
-        ++c.save_.serial;
+        ++c.save_serial_;
         c.save_ = Save{};
         cloud_ui.set_save_url("");
         cloud_ui.set_save_duplicate(false);
@@ -664,6 +665,8 @@ void CloudController::open_browser(BrowserMode mode,
     auto ui = ui_.lock();
     if (!ui) return;
     browser_ = Browser{};
+    ++browser_serial_;
+    ++places_serial_;
     browser_.mode = mode;
     browser_.done = std::move(done);
     for (const auto& a : cloud_->accounts()) {
@@ -735,11 +738,11 @@ void CloudController::browser_load() {
     if (browser_.places.empty()) {
         browser_.places = {{"root", "My Drive"}};
         if (browser_.mode == BrowserMode::AddRoot) browser_.places.push_back({"shared-with-me", "Shared with me"});
-        cloud_->list_shared_drives(acct, [w = weak_from_this(), acct](Result<std::vector<SharedDrive>> r) {
+        cloud_->list_shared_drives(acct, [w = weak_from_this(), serial = ++places_serial_](Result<std::vector<SharedDrive>> r) {
             auto self = w.lock();
             if (!self || !r) return;
-            self->post([acct, drives = std::move(*r)](CloudController& c) {
-                if (c.browser_.accounts.empty() || c.browser_.accounts[static_cast<std::size_t>(c.browser_.account)] != acct) return;
+            self->post([serial, drives = std::move(*r)](CloudController& c) {
+                if (serial != c.places_serial_) return;  // reopened or another account meanwhile
                 for (const auto& d : drives) c.browser_.places.push_back({"drive:" + d.id, d.name + " (Shared drive)"});
                 c.browser_push_models();
             });
@@ -750,12 +753,12 @@ void CloudController::browser_load() {
     browser_.loading = true;
     browser_.error.clear();
     browser_.folders.clear();
-    const uint64_t serial = ++browser_.serial;
+    const uint64_t serial = ++browser_serial_;
     browser_push_models();
     cloud_->list_folders(acct, parent, [w = weak_from_this(), serial](Result<std::vector<FolderEntry>> r) {
         if (auto self = w.lock()) {
             self->post([serial, r = std::move(r)](CloudController& c) mutable {
-                if (serial != c.browser_.serial) return;  // a newer navigation won
+                if (serial != c.browser_serial_) return;  // a newer navigation won
                 c.browser_.loading = false;
                 if (r) {
                     c.browser_.folders = std::move(*r);
@@ -856,12 +859,12 @@ void CloudController::save_submit() {
     }
     g.set_save_busy(true);
     g.set_save_status("");
-    const uint64_t serial = ++save_.serial;
+    const uint64_t serial = ++save_serial_;
     cloud_->preview_playlist(url, [w = weak_from_this(), serial, url](Result<std::optional<PlaylistPreview>> r) {
         auto self = w.lock();
         if (!self) return;
         self->post([serial, url, r = std::move(r)](CloudController& c) {
-            if (serial != c.save_.serial) return;
+            if (serial != c.save_serial_) return;
             auto locked_ui = c.ui_.lock();
             if (!locked_ui) return;
             auto& cloud_ui = (*locked_ui)->global<CloudUi>();
@@ -886,7 +889,7 @@ void CloudController::save_submit() {
                 auto self2 = w2.lock();
                 if (!self2) return;
                 self2->post([serial, d = std::move(d)](CloudController& cc) {
-                    if (serial != cc.save_.serial) return;
+                    if (serial != cc.save_serial_) return;
                     auto ui2 = cc.ui_.lock();
                     if (!ui2) return;
                     auto& g2 = (*ui2)->global<CloudUi>();
@@ -938,11 +941,16 @@ void CloudController::save_queue(bool allow_duplicate) {
         return;
     }
     g.set_save_busy(true);
-    cloud_->save(std::move(req), [w = weak_from_this()](Result<std::vector<std::string>> r) {
+    cloud_->save(std::move(req), [w = weak_from_this(), serial = save_serial_](Result<std::vector<std::string>> r) {
         if (auto self = w.lock()) {
-            self->post([r = std::move(r)](CloudController& c) {
+            self->post([serial, r = std::move(r)](CloudController& c) {
                 auto locked_ui = c.ui_.lock();
                 if (!locked_ui) return;
+                if (serial != c.save_serial_) {  // the dialog now belongs to another save
+                    if (c.deps_.notify) c.deps_.notify(r ? std::string("Saving to Drive…") : r.error().message);
+                    c.refresh_models();
+                    return;
+                }
                 auto& cloud_ui = (*locked_ui)->global<CloudUi>();
                 cloud_ui.set_save_busy(false);
                 if (!r) {
@@ -970,6 +978,7 @@ void CloudController::save_current() {
     auto& g = (*ui)->global<CloudUi>();
     const std::string url = deps_.current_media_url ? deps_.current_media_url() : std::string();
     if (url.empty()) return;
+    ++save_serial_;
     save_ = Save{};
     // Exactly what is playing: mpv's own yt-dlp result and format choice (§7.2, §7.3).
     save_.ytdl_json = deps_.current_ytdl_json ? deps_.current_ytdl_json() : std::string();

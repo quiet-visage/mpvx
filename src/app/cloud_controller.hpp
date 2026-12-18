@@ -122,7 +122,6 @@ private:
         std::vector<cloud::FolderEntry> folders;
         bool loading{false};
         std::string error;
-        uint64_t serial{0};
         std::function<void(std::string, std::string, std::string, std::string)> done;
     } browser_;
 
@@ -134,8 +133,13 @@ private:
         std::vector<bool> playlist_selected;
         std::string playlist_title;
         std::string duplicate_link;
-        uint64_t serial{0};
     } save_;
+
+    // Replies carry the serial of their request and are dropped when it is no longer current.
+    // Kept outside Browser and Save: resetting those must never bring an old serial back.
+    uint64_t browser_serial_{0};
+    uint64_t places_serial_{0};
+    uint64_t save_serial_{0};
 #endif
 };
 
