@@ -106,7 +106,23 @@ std::shared_ptr<CloudController> CloudController::install(const slint::Component
     });
     if (auto locked = self->ui_.lock()) self->wire(**locked);
     self->refresh_models();
+    self->sync_timer_.start(slint::TimerMode::Repeated, std::chrono::minutes(1), [weak] {
+        if (auto s = weak.lock()) s->sync_tick();
+    });
     return self;
+}
+
+// Background refresh (§6.4): every 5 minutes while the library is on screen. Accounts that went
+// offline are checked every minute, whatever is on screen, because transfers wait for them too.
+void CloudController::sync_tick() {
+    constexpr int kLibrarySyncMinutes = 5;
+    if (!store_->config().cloud.enabled) return;
+    cloud_->recheck_offline();
+    if (++sync_ticks_ < kLibrarySyncMinutes) return;
+    auto ui = ui_.lock();
+    if (!ui || (*ui)->window().is_minimized() || (*ui)->get_view_mode() != AppViewMode::Picker) return;
+    sync_ticks_ = 0;
+    cloud_->refresh(false);
 }
 
 void CloudController::schedule_refresh() {

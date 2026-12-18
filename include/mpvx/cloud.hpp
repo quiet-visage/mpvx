@@ -258,7 +258,11 @@ public:
     virtual void ensure_mpvx_folder(std::string account, Callback<std::string> done) = 0;
     virtual void mark_library_setup(std::string account) = 0;
     // About + delta sync for every account (Refresh Drive now, focus, timers).
+    // `force` = the user asked; otherwise at most once a minute and not for accounts that need a
+    // sign-in.
     virtual void refresh(bool force) = 0;
+    // Checks the accounts that went Offline again and syncs those that are back.
+    virtual void recheck_offline() = 0;
 
     // --- Streaming (§5) ---
     // Registers the gdrive:// protocol on an mpv handle, right after mpv_initialize. The player's

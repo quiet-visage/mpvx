@@ -552,6 +552,7 @@ public:
   - on startup
   - when the window regains focus (at most once a minute)
   - every 5 minutes while the library view is visible
+  - every minute for accounts that are Offline, until they reconnect
   - on manual **Refresh**
   - after a Save to Drive transfer completes. The change feed can lag an upload by minutes, so the saved file is first fetched with `files.get(<candidate fields>)` and upserted directly, then the delta sync runs.
 - **One token per account or per shared drive?** I believe a user-level token with `includeItemsFromAllDrives` also reports shared-drive changes; `P0-V4` checks this. If it doesn't, each `drive/<id>` root keeps its own token and passes `driveId`.

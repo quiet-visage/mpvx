@@ -393,11 +393,23 @@ public:
             last_refresh_ = now;
         }
         for (const auto& a : accounts()) {
-            io_.post([self = shared_from_this(), id = a.id] {
-                self->check_account(id);
-                self->sync_account(id);
-            });
+            // Only the user can fix a sign-in; checking it on a timer could show keyring prompts.
+            if (!force && a.state == AccountState::NeedsSignIn) continue;
+            post_check_and_sync(a.id);
         }
+    }
+
+    void recheck_offline() override {
+        for (const auto& a : accounts()) {
+            if (a.state == AccountState::Offline) post_check_and_sync(a.id);
+        }
+    }
+
+    void post_check_and_sync(const std::string& acct) {
+        io_.post([self = shared_from_this(), acct] {
+            self->check_account(acct);
+            self->sync_account(acct);
+        });
     }
 
     // --- Streaming (§5) ---

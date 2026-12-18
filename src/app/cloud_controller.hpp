@@ -140,6 +140,10 @@ private:
     uint64_t browser_serial_{0};
     uint64_t places_serial_{0};
     uint64_t save_serial_{0};
+
+    void sync_tick();
+    slint::Timer sync_timer_;
+    int sync_ticks_{0};
 #endif
 };
 
