@@ -44,6 +44,9 @@ export component PlaylistActions inherits HorizontalLayout {
                 }
                 return reject;
             }
+            key-pressed(event) => {
+                return accept;
+            }
             rename-input := TextInput {
                 x: 8px;
                 width: parent.width - 16px;

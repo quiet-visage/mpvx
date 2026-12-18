@@ -337,6 +337,9 @@ export component PickerSidebar inherits GlassSurface {
                     }
                     return reject;
                 }
+                key-pressed(event) => {
+                    return accept;
+                }
                 new-playlist-input := TextInput {
                     x: 8px;
                     width: parent.width - 16px;

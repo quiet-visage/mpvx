@@ -185,6 +185,7 @@ export component SettingsView inherits Rectangle {
         if (root.open) {
             layer-release.running = false;
             root.layer-held = true;
+            keys.focus();
         } else {
             layer-release.running = true;
         }
@@ -384,7 +385,10 @@ export component SettingsView inherits Rectangle {
                         scroll-serial: root.scroll-serial;
                         scroll-row: root.keybind-scroll-row;
                         scroll-row-serial: root.keybind-scroll-row-serial;
-                        capture-started(a, s) => { root.capture-started(a, s); }
+                        capture-started(a, s) => {
+                            keys.focus();
+                            root.capture-started(a, s);
+                        }
                         capture-cancelled => { root.capture-cancelled(); }
                         conflict-resolved(r) => { root.conflict-resolved(r); }
                         removed(a, s) => { root.keybind-removed(a, s); }

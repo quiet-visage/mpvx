@@ -189,7 +189,12 @@ export component MainWindow inherits Window {
     in-out property <AppViewMode> view-mode: AppViewMode.Picker;
     // Reported to the platform (Android offers picture-in-picture only from the player).
     callback view-mode-changed(AppViewMode);
-    changed view-mode => { root.view-mode-changed(root.view-mode); }
+    changed view-mode => {
+        root.view-mode-changed(root.view-mode);
+        if (!root.modal-owns-focus) {
+            key-scope.focus();
+        }
+    }
     in-out property <bool> sidebar-open: true;
     in-out property <PickerNavKind> active-nav-kind: PickerNavKind.Home;
     in-out property <PickerSortMode> picker-sort-mode: PickerSortMode.Name;
@@ -514,7 +519,9 @@ export component MainWindow inherits Window {
     property <bool> settings-mounted: false;
     changed settings-open => {
         if (!root.settings-open) {
-            key-scope.focus();
+            if (!root.modal-owns-focus) {
+                key-scope.focus();
+            }
             settings-unmount.running = true;
         } else {
             root.settings-mounted = true;
@@ -599,10 +606,23 @@ export component MainWindow inherits Window {
         }
     }
 
+    // Text-entry popovers, Settings, and Cloud modals own focus while open.
+    property <bool> modal-owns-focus: root.settings-open
+        || CloudUi.save-open
+        || CloudUi.browser-open
+        || root.active-popover == ActivePopover.OpenUrlModal
+        || root.active-popover == ActivePopover.AddToPlaylist
+        || root.active-popover == ActivePopover.Queue;
+
     changed active-popover => {
-        // Text-entry popovers keep their own field focused.
-        if (root.active-popover != ActivePopover.OpenUrlModal && root.active-popover != ActivePopover.AddToPlaylist
-                && root.active-popover != ActivePopover.Queue) {
+        if (!root.modal-owns-focus) {
+            key-scope.focus();
+        }
+    }
+
+    property <bool> cloud-modal-open: CloudUi.save-open || CloudUi.browser-open;
+    changed cloud-modal-open => {
+        if (!root.modal-owns-focus) {
             key-scope.focus();
         }
     }
@@ -687,6 +707,42 @@ export component MainWindow inherits Window {
             }
         }
     }
+
+    // Keyboard shortcuts wrap the window shell so clicks outside text fields restore shortcut
+    // focus and unhandled keys from non-modal children bubble up instead of being dropped.
+    // Every binding lives in the C++ keymap (docs/configuration-ui-spec.md §8.7).
+    key-scope := FocusScope {
+
+        key-pressed(event) => {
+            if (root.modal-owns-focus || top-bar.search-focused) {
+                return reject;
+            }
+            root.reset-hud-timer();
+            // End-of-video HUD (§4.3, R9): Enter / Space activate its primary button (Play next,
+            // or Replay) and never reach PlayPause. Esc goes through Back (KeyController).
+            if (root.end-hud-visible && root.active-popover == ActivePopover.None
+                    && (event.text == Key.Return || event.text == " ")
+                    && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
+                if (!event.repeat) {
+                    if (root.end-hud-has-next) {
+                        root.end-hud-play-next();
+                    } else {
+                        root.end-hud-replay();
+                    }
+                }
+                return accept;
+            }
+            return root.key-input(
+                {
+                    text: event.text,
+                    ctrl: event.modifiers.control,
+                    alt: event.modifiers.alt,
+                    shift: event.modifiers.shift,
+                    meta: event.modifiers.meta,
+                    repeat: event.repeat,
+                },
+                root.key-context(false)) ? accept : reject;
+        }
 
     // Rounded Frameless Window Shell (12px radius when windowed, 0px when maximized/fullscreen)
     // Touch mode (Android, edge-to-edge since API 35): inside the safe area, so nothing sits under
@@ -1429,47 +1485,12 @@ export component MainWindow inherits Window {
             border-color: Theme.window-border;
         }
     }
+    }
 
     // Appearance switch (glass spec §14 E15): motion tokens are 0 for one frame, then restored.
     Timer {
         interval: 32ms;
         running: Theme.switching;
         triggered => { Theme.switching = false; }
-    }
-
-    // Keyboard shortcuts (when the URL modal's text input is not active). Every binding lives
-    // in the C++ keymap; this scope only forwards the event (docs/configuration-ui-spec.md §8.7).
-    key-scope := FocusScope {
-        width: 0px;
-        height: 0px;
-        enabled: root.active-popover != ActivePopover.OpenUrlModal && !CloudUi.save-open && !CloudUi.browser-open;
-
-        key-pressed(event) => {
-            root.reset-hud-timer();
-            // End-of-video HUD (§4.3, R9): Enter / Space activate its primary button (Play next,
-            // or Replay) and never reach PlayPause. Esc goes through Back (KeyController).
-            if (root.end-hud-visible && root.active-popover == ActivePopover.None
-                    && (event.text == Key.Return || event.text == " ")
-                    && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
-                if (!event.repeat) {
-                    if (root.end-hud-has-next) {
-                        root.end-hud-play-next();
-                    } else {
-                        root.end-hud-replay();
-                    }
-                }
-                return accept;
-            }
-            return root.key-input(
-                {
-                    text: event.text,
-                    ctrl: event.modifiers.control,
-                    alt: event.modifiers.alt,
-                    shift: event.modifiers.shift,
-                    meta: event.modifiers.meta,
-                    repeat: event.repeat,
-                },
-                root.key-context(false)) ? accept : reject;
-        }
     }
 }
