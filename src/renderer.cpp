@@ -65,7 +65,14 @@ void VideoRenderer::shutdown() {
         mpv_render_context_set_update_callback(render_ctx_, nullptr, nullptr);
     }
 
-    if (running_.exchange(false)) {
+    bool was_running = false;
+    {
+        // Same rule as notify_update(): without the mutex the render thread could miss the wakeup
+        // between its predicate check and the wait, and join() would never return.
+        std::lock_guard lock(cv_mutex_);
+        was_running = running_.exchange(false);
+    }
+    if (was_running) {
         cv_.notify_all();
         if (render_thread_.joinable()) {
             render_thread_.join();
