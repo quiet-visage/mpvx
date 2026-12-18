@@ -369,18 +369,18 @@ TEST_CASE("The sidebar lists playlists by last change, with counts", "[ui][playl
     REQUIRE_FALSE(h.shown.empty());  // the new playlist opens
 }
 
-TEST_CASE("R8: The mini player's P resolves to the Mini actions", "[ui][playlists][regression][R8]") {
+TEST_CASE("R8: The mini player's Ctrl+P resolves to the Mini actions", "[ui][playlists][regression][R8]") {
     // One context per action: the mini player has its own twins (playlists spec §6).
     auto km = mpvx::Keymap::defaults();
     mpvx::KeyDispatcher d;
     d.rebuild(km);
-    const auto chord = mpvx::parse_chord("P");
+    const auto chord = mpvx::parse_chord("Ctrl+P");
     REQUIRE(chord.has_value());
     const auto mini = mpvx::active_contexts(false, true, false);
     const auto player = mpvx::active_contexts(true, false, false);
     REQUIRE(d.resolve(*chord, mini, false) == mpvx::Action::MiniAddToPlaylist);
     REQUIRE(d.resolve(*chord, player, false) == mpvx::Action::AddToPlaylist);
-    const auto shift_p = mpvx::parse_chord("Shift+P");
+    const auto shift_p = mpvx::parse_chord("Ctrl+Shift+P");
     REQUIRE(d.resolve(*shift_p, mini, false) == mpvx::Action::MiniQuickAddToPlaylist);
     REQUIRE(d.resolve(*shift_p, player, false) == mpvx::Action::QuickAddToPlaylist);
 }

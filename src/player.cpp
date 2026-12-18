@@ -4,6 +4,7 @@
 #include <mpv/client.h>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <format>
@@ -163,6 +164,7 @@ Player& Player::operator=(Player&& other) noexcept {
         duration_.store(other.duration_.load());
         time_pos_.store(other.time_pos_.load());
         volume_.store(other.volume_.load());
+        volume_max_.store(other.volume_max_.load());
         muted_.store(other.muted_.load());
         buffering_.store(other.buffering_.load());
         opening_.store(other.opening_.load());
@@ -245,9 +247,11 @@ Result<void> Player::initialize(const PlayerOptions& options) {
     mpv_set_option_string(mpv_, "sub-auto", options.sub_auto.c_str());
     mpv_set_option_string(mpv_, "sub-visibility", options.sub_visible ? "yes" : "no");
     sub_visibility_.store(options.sub_visible, std::memory_order_release);
+    const double max_vol = std::isfinite(options.volume_max) ? std::max(0.0, options.volume_max) : 150.0;
+    volume_max_.store(max_vol, std::memory_order_release);
     const std::string speed = std::format("{}", options.speed);
     const std::string volume = std::format("{}", options.volume);
-    const std::string volume_max = std::format("{}", options.volume_max);
+    const std::string volume_max = std::format("{}", max_vol);
     mpv_set_option_string(mpv_, "speed", speed.c_str());
     mpv_set_option_string(mpv_, "volume-max", volume_max.c_str());
     mpv_set_option_string(mpv_, "volume", volume.c_str());
@@ -527,9 +531,11 @@ Result<void> Player::playlist_next() {
 
 Result<void> Player::set_volume(double volume) {
     if (!mpv_) return std::unexpected(PlayerError{-1, "Player not initialized"});
-    double clamped = std::clamp(volume, 0.0, 150.0);
+    const double max_vol = std::max(0.0, volume_max_.load(std::memory_order_acquire));
+    double clamped = std::clamp(volume, 0.0, max_vol);
     int status = mpv_set_property_async(mpv_, 0, "volume", MPV_FORMAT_DOUBLE, &clamped);
     if (status < 0) return std::unexpected(PlayerError{status, mpv_error_string(status)});
+    volume_.store(clamped, std::memory_order_release);
     return {};
 }
 
@@ -538,6 +544,7 @@ Result<void> Player::set_mute(bool muted) {
     int mute_val = muted ? 1 : 0;
     int status = mpv_set_property_async(mpv_, 0, "mute", MPV_FORMAT_FLAG, &mute_val);
     if (status < 0) return std::unexpected(PlayerError{status, mpv_error_string(status)});
+    muted_.store(muted, std::memory_order_release);
     return {};
 }
 
@@ -669,7 +676,7 @@ Result<void> Player::set_loop_mode(LoopMode mode) {
     if (!mpv_) return std::unexpected(PlayerError{-1, "Player not initialized"});
     // Stored first: the loop-playlist observer must not mistake our own "no" for a change.
     loop_mode_.store(mode);
-    if (auto r = apply_loop_properties(mode); !r) return r;
+    if (auto r = apply_loop_properties(mode); !r) return std::unexpected(std::move(r.error()));
 
     std::function<void(LoopMode)> cb;
     {
@@ -855,6 +862,15 @@ Result<void> Player::set_property_async(std::string_view name, std::string_view 
     const char* cstr = val.c_str();
     int status = mpv_set_property_async(mpv_, 0, name_str.c_str(), MPV_FORMAT_STRING, &cstr);
     if (status < 0) return std::unexpected(PlayerError{status, mpv_error_string(status)});
+    if (name == "volume-max" && !value.empty()) {
+        double parsed = 0.0;
+        const char* const begin = value.data();
+        const char* const end = begin + value.size();
+        const auto [ptr, ec] = std::from_chars(begin, end, parsed);
+        if (ec == std::errc{} && ptr == end && std::isfinite(parsed) && parsed >= 0.0) {
+            volume_max_.store(parsed, std::memory_order_release);
+        }
+    }
     return {};
 }
 
@@ -1070,7 +1086,7 @@ std::string Player::ytdl_format() const {
 
 void Player::handle_mpv_event(void* event_ptr) {
     auto* event = static_cast<mpv_event*>(event_ptr);
-    switch (event->event_id) {
+    switch (std::to_underlying(event->event_id)) {
         case MPV_EVENT_PROPERTY_CHANGE: {
             auto* prop = static_cast<mpv_event_property*>(event->data);
             if (!prop || !prop->name) break;

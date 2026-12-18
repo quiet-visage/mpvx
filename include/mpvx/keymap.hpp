@@ -186,19 +186,26 @@ constexpr bool is_bindable_character(char32_t c) noexcept {
 [[nodiscard]] constexpr std::expected<KeyChord, ChordError> parse_chord(std::string_view s) noexcept {
     using namespace detail;
     if (s.empty()) return std::unexpected(ChordError::Empty);
+    auto find_plus = [](std::string_view sv, std::size_t from) noexcept -> std::size_t {
+        for (std::size_t i = from; i < sv.size(); ++i) {
+            if (sv[i] == '+') return i;
+        }
+        return std::string_view::npos;
+    };
     Mods mods = Mods::None;
+    std::size_t off = 0;
     for (;;) {
-        const auto plus = s.find('+');
-        if (plus == std::string_view::npos || plus == 0 || plus + 1 > s.size()) break;
+        const auto plus = find_plus(s, off);
+        if (plus == std::string_view::npos || plus == off || plus + 1 > s.size()) break;
         if (plus + 1 == s.size()) {
-            // "Ctrl+" -> missing key; "+" handled below (plus == 0).
-            const std::string_view head = s.substr(0, plus);
+            // "Ctrl+" -> missing key; "+" handled below (plus == off).
+            const std::string_view head = s.substr(off, plus - off);
             if (iequals(head, "ctrl") || iequals(head, "alt") || iequals(head, "shift") || iequals(head, "super")) {
                 return std::unexpected(ChordError::MissingKey);
             }
             break;
         }
-        const std::string_view head = s.substr(0, plus);
+        const std::string_view head = s.substr(off, plus - off);
         Mods m = Mods::None;
         if (iequals(head, "ctrl") || iequals(head, "control")) m = Mods::Ctrl;
         else if (iequals(head, "alt")) m = Mods::Alt;
@@ -207,8 +214,9 @@ constexpr bool is_bindable_character(char32_t c) noexcept {
         else return std::unexpected(ChordError::UnknownModifier);
         if (has(mods, m)) return std::unexpected(ChordError::DuplicateModifier);
         mods = mods | m;
-        s.remove_prefix(plus + 1);
+        off = plus + 1;
     }
+    s = s.substr(off);
     if (s.empty()) return std::unexpected(ChordError::MissingKey);
 
     char32_t key = 0;
@@ -303,33 +311,34 @@ consteval Bind bind(std::string_view s) {
 }
 
 // One enumerator per Keybinds row (§3.5.3). The file key is the snake_case identifier.
+// Player defaults follow mpv's default input.conf.
 enum class Action : uint16_t {
     // Playback
-    PlayPause    [[=cfg::label("Play / Pause"), =Group::Playback, =Ctx::Player, =bind("Space"), =bind("K")]],
+    PlayPause    [[=cfg::label("Play / Pause"), =Group::Playback, =Ctx::Player, =bind("Space"), =bind("P")]],
     Stop         [[=cfg::label("Stop"), =Group::Playback, =Ctx::Player]],
-    Previous     [[=cfg::label("Previous"), =Group::Playback, =Ctx::Player]],
-    Next         [[=cfg::label("Next"), =Group::Playback, =Ctx::Player]],
-    SpeedUp      [[=cfg::label("Speed up"), =Group::Playback, =Ctx::Player, =Repeat::Allow]],
-    SpeedDown    [[=cfg::label("Speed down"), =Group::Playback, =Ctx::Player, =Repeat::Allow]],
-    ResetSpeed   [[=cfg::label("Reset speed"), =Group::Playback, =Ctx::Player]],
+    Previous     [[=cfg::label("Previous"), =Group::Playback, =Ctx::Player, =bind("<")]],
+    Next         [[=cfg::label("Next"), =Group::Playback, =Ctx::Player, =bind(">"), =bind("Enter")]],
+    SpeedUp      [[=cfg::label("Speed up"), =Group::Playback, =Ctx::Player, =Repeat::Allow, =bind("]")]],
+    SpeedDown    [[=cfg::label("Speed down"), =Group::Playback, =Ctx::Player, =Repeat::Allow, =bind("[")]],
+    ResetSpeed   [[=cfg::label("Reset speed"), =Group::Playback, =Ctx::Player, =bind("Backspace")]],
     // A setting, not a player command, so it works from the library too (playlists spec §6).
     ToggleAutoplay [[=cfg::label("Toggle autoplay"), =Group::Playback, =Ctx::Global]],
-    ShowQueue      [[=cfg::label("Show Up Next"), =Group::Playback, =Ctx::Player, =bind("Q")]],  // §3.9
+    ShowQueue      [[=cfg::label("Show Up Next"), =Group::Playback, =Ctx::Player, =bind("F8")]],  // §3.9
     // Seeking
     SeekBackward [[=cfg::label("Seek backward"), =Group::Seeking, =Ctx::Player, =Repeat::Allow, =bind("Left")]],
     SeekForward  [[=cfg::label("Seek forward"), =Group::Seeking, =Ctx::Player, =Repeat::Allow, =bind("Right")]],
     // Volume
-    VolumeUp     [[=cfg::label("Volume up"), =Group::Volume, =Ctx::Player, =Repeat::Allow, =bind("Up")]],
-    VolumeDown   [[=cfg::label("Volume down"), =Group::Volume, =Ctx::Player, =Repeat::Allow, =bind("Down")]],
+    VolumeUp     [[=cfg::label("Volume up"), =Group::Volume, =Ctx::Player, =Repeat::Allow, =bind("0"), =bind("*")]],
+    VolumeDown   [[=cfg::label("Volume down"), =Group::Volume, =Ctx::Player, =Repeat::Allow, =bind("9"), =bind("/")]],
     ToggleMute   [[=cfg::label("Toggle mute"), =Group::Volume, =Ctx::Player, =bind("M")]],
     // Tracks
-    CycleSubtitles       [[=cfg::label("Cycle subtitles"), =Group::Tracks, =Ctx::Player, =bind("C")]],
-    CycleAudioTrack      [[=cfg::label("Cycle audio track"), =Group::Tracks, =Ctx::Player]],
+    CycleSubtitles       [[=cfg::label("Cycle subtitles"), =Group::Tracks, =Ctx::Player, =bind("J")]],
+    CycleAudioTrack      [[=cfg::label("Cycle audio track"), =Group::Tracks, =Ctx::Player, =bind("#")]],
     LoadExternalSubtitle [[=cfg::label("Load external subtitle"), =Group::Tracks, =Ctx::Player]],
     // Loop
     CycleAbLoop   [[=cfg::label("Cycle A/B loop"), =Group::Loop, =Ctx::Player, =bind("L")]],
     ClearAbLoop   [[=cfg::label("Clear A/B loop"), =Group::Loop, =Ctx::Player]],
-    CycleLoopMode [[=cfg::label("Cycle loop mode"), =Group::Loop, =Ctx::Player]],
+    CycleLoopMode [[=cfg::label("Cycle loop mode"), =Group::Loop, =Ctx::Player, =bind("Shift+L")]],
     // Window
     ToggleFullscreen [[=cfg::label("Toggle fullscreen"), =Group::Window, =Ctx::Player, =bind("F"), =bind("F11")]],
     ToggleMaximize   [[=cfg::label("Toggle maximize"), =Group::Window, =Ctx::Global]],
@@ -353,19 +362,19 @@ enum class Action : uint16_t {
     FocusedMenu     [[=cfg::label("Focused video menu"), =Group::Library, =Ctx::Picker, =bind("Shift+F10")]],
     FocusUpNext     [[=cfg::label("Focus Up Next"), =Group::Library, =Ctx::Picker, =bind("Home")]],
     // Mini Player
-    MiniPlayPause    [[=cfg::label("Play / Pause (mini)"), =Group::MiniPlayer, =Ctx::Mini, =bind("Space")]],
+    MiniPlayPause    [[=cfg::label("Play / Pause (mini)"), =Group::MiniPlayer, =Ctx::Mini, =bind("Space"), =bind("P")]],
     PauseAndMinimize [[=cfg::label("Pause and minimize"), =Group::MiniPlayer, =Ctx::Mini, =bind("Ctrl+W")]],
-    MiniShowQueue    [[=cfg::label("Show Up Next (mini)"), =Group::MiniPlayer, =Ctx::Mini, =bind("Q")]],
+    MiniShowQueue    [[=cfg::label("Show Up Next (mini)"), =Group::MiniPlayer, =Ctx::Mini, =bind("F8")]],
     // Playlists (docs/playlists-queue-spec.md §5.5, §6). One context per action, so the mini
     // player has its own twins, like MiniPlayPause. All contiguous: one Keybinds group.
-    AddToPlaylist          [[=cfg::label("Add to playlist"), =Group::Playlists, =Ctx::Player, =bind("P")]],
-    QuickAddToPlaylist     [[=cfg::label("Quick add to playlist"), =Group::Playlists, =Ctx::Player, =bind("Shift+P")]],
-    MiniAddToPlaylist      [[=cfg::label("Add to playlist (mini)"), =Group::Playlists, =Ctx::Mini, =bind("P")]],
-    MiniQuickAddToPlaylist [[=cfg::label("Quick add to playlist (mini)"), =Group::Playlists, =Ctx::Mini, =bind("Shift+P")]],
+    AddToPlaylist          [[=cfg::label("Add to playlist"), =Group::Playlists, =Ctx::Player, =bind("Ctrl+P")]],
+    QuickAddToPlaylist     [[=cfg::label("Quick add to playlist"), =Group::Playlists, =Ctx::Player, =bind("Ctrl+Shift+P")]],
+    MiniAddToPlaylist      [[=cfg::label("Add to playlist (mini)"), =Group::Playlists, =Ctx::Mini, =bind("Ctrl+P")]],
+    MiniQuickAddToPlaylist [[=cfg::label("Quick add to playlist (mini)"), =Group::Playlists, =Ctx::Mini, =bind("Ctrl+Shift+P")]],
     // General
     OpenSettings [[=cfg::label("Open settings"), =Group::General, =Ctx::Global, =bind("Ctrl+,")]],
-    MediaInfo    [[=cfg::label("Media info"), =Group::General, =Ctx::Global]],
-    Quit         [[=cfg::label("Quit"), =Group::General, =Ctx::Global]],
+    MediaInfo    [[=cfg::label("Media info"), =Group::General, =Ctx::Player, =bind("I")]],
+    Quit         [[=cfg::label("Quit"), =Group::General, =Ctx::Player, =bind("Q"), =bind("Shift+Q")]],
 };
 
 inline constexpr std::size_t kActionCount = enum_count<Action>();

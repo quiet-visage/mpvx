@@ -7,6 +7,7 @@
 #include <private/slint_testing_internal.h>
 
 #include <catch2/benchmark/catch_benchmark.hpp>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
@@ -80,29 +81,43 @@ std::string_view sv(std::u8string_view k) { return {reinterpret_cast<const char*
 
 } // namespace
 
-TEST_CASE("Defaults match legacy key-scope", "[keymap]") {
+TEST_CASE("Defaults match mpv keybinds", "[keymap]") {
     mpvx::KeyDispatcher d;
     d.rebuild(mpvx::Keymap::defaults());
     auto in = [&](std::string_view c, mpvx::ContextMask m) { return d.resolve(chord(c), m, false); };
 
-    // Player view (former key-scope player branch)
+    // Player view (mpv default input.conf)
     CHECK(in("Space", kPlayer) == Action::PlayPause);
-    CHECK(in("K", kPlayer) == Action::PlayPause);
+    CHECK(in("P", kPlayer) == Action::PlayPause);
+    CHECK(in("<", kPlayer) == Action::Previous);
+    CHECK(in(">", kPlayer) == Action::Next);
+    CHECK(in("Enter", kPlayer) == Action::Next);
+    CHECK(in("]", kPlayer) == Action::SpeedUp);
+    CHECK(in("[", kPlayer) == Action::SpeedDown);
+    CHECK(in("Backspace", kPlayer) == Action::ResetSpeed);
+    CHECK(in("F8", kPlayer) == Action::ShowQueue);
     CHECK(in("Left", kPlayer) == Action::SeekBackward);
     CHECK(in("Right", kPlayer) == Action::SeekForward);
-    CHECK(in("Up", kPlayer) == Action::VolumeUp);
-    CHECK(in("Down", kPlayer) == Action::VolumeDown);
+    CHECK(in("0", kPlayer) == Action::VolumeUp);
+    CHECK(in("*", kPlayer) == Action::VolumeUp);
+    CHECK(in("9", kPlayer) == Action::VolumeDown);
+    CHECK(in("/", kPlayer) == Action::VolumeDown);
     CHECK(in("M", kPlayer) == Action::ToggleMute);
+    CHECK(in("J", kPlayer) == Action::CycleSubtitles);
+    CHECK(in("#", kPlayer) == Action::CycleAudioTrack);
     CHECK(in("F", kPlayer) == Action::ToggleFullscreen);
     CHECK(in("F11", kPlayer) == Action::ToggleFullscreen);
     CHECK(in("L", kPlayer) == Action::CycleAbLoop);
-    CHECK(in("C", kPlayer) == Action::CycleSubtitles);
+    CHECK(in("Shift+L", kPlayer) == Action::CycleLoopMode);
     CHECK(in("Esc", kPlayer) == Action::Back);
+    CHECK(in("I", kPlayer) == Action::MediaInfo);
+    CHECK(in("Q", kPlayer) == Action::Quit);
+    CHECK(in("Shift+Q", kPlayer) == Action::Quit);
+    CHECK(in("Ctrl+P", kPlayer) == Action::AddToPlaylist);
+    CHECK(in("Ctrl+Shift+P", kPlayer) == Action::QuickAddToPlaylist);
     CHECK_FALSE(in("Ctrl+B", kPlayer));
-    CHECK_FALSE(in("/", kPlayer));
-    CHECK_FALSE(in("Backspace", kPlayer));
 
-    // Picker view (former key-scope picker branch)
+    // Picker view
     CHECK(in("Ctrl+B", kPicker) == Action::ToggleSidebar);
     CHECK(in("/", kPicker) == Action::FocusSearch);
     CHECK(in("Ctrl+F", kPicker) == Action::FocusSearch);
@@ -110,21 +125,29 @@ TEST_CASE("Defaults match legacy key-scope", "[keymap]") {
     CHECK(in("Esc", kPicker) == Action::Back);
     CHECK_FALSE(in("Space", kPicker));  // no mini player: Space does nothing in the picker
     CHECK_FALSE(in("Ctrl+W", kPicker));
-    CHECK_FALSE(in("K", kPicker));
+    CHECK_FALSE(in("P", kPicker));
     CHECK_FALSE(in("F", kPicker));
+    CHECK_FALSE(in("I", kPicker));
+    CHECK_FALSE(in("Q", kPicker));
+    CHECK_FALSE(in("Shift+Q", kPicker));
 
     // Mini player in the picker
     CHECK(in("Space", kPickerMini) == Action::MiniPlayPause);
+    CHECK(in("P", kPickerMini) == Action::MiniPlayPause);
+    CHECK(in("F8", kPickerMini) == Action::MiniShowQueue);
     CHECK(in("Ctrl+W", kPickerMini) == Action::PauseAndMinimize);
     CHECK(in("Ctrl+B", kPickerMini) == Action::ToggleSidebar);
 
-    // New default (not in the legacy chain)
+    // Global shortcuts
     CHECK(in("Ctrl+,", kPlayer) == Action::OpenSettings);
     CHECK(in("Ctrl+,", kPicker) == Action::OpenSettings);
     // While Settings is open, only Global actions resolve.
     CHECK(in("Ctrl+,", kSettings) == Action::OpenSettings);
     CHECK_FALSE(in("Space", kSettings));
     CHECK_FALSE(in("Ctrl+B", kSettings));
+    CHECK_FALSE(in("I", kSettings));
+    CHECK_FALSE(in("Q", kSettings));
+    CHECK_FALSE(in("Shift+Q", kSettings));
     // Library keyboard focus (glass spec §11.1): arrows move focus in the Picker, seek in the Player.
     CHECK(in("Left", kPicker) == Action::FocusLeft);
     CHECK(in("Down", kPicker) == Action::FocusDown);
@@ -135,9 +158,9 @@ TEST_CASE("Defaults match legacy key-scope", "[keymap]") {
 
 TEST_CASE("Action table is generated from the annotations", "[keymap][reflect]") {
     STATIC_REQUIRE(mpvx::kActionCount == 48);  // +7 library focus actions (glass spec §11.1)
-    const auto& m = mpvx::action_meta(Action::CycleAudioTrack);
-    REQUIRE(std::string_view(m.key) == "cycle_audio_track");
-    REQUIRE(std::string_view(m.label) == "Cycle audio track");
+    const auto& m = mpvx::action_meta(Action::LoadExternalSubtitle);
+    REQUIRE(std::string_view(m.key) == "load_external_subtitle");
+    REQUIRE(std::string_view(m.label) == "Load external subtitle");
     REQUIRE(m.group == mpvx::Group::Tracks);
     REQUIRE(std::string_view(m.group_label) == "Tracks");
     REQUIRE(m.defaults.empty());
@@ -250,7 +273,9 @@ TEST_CASE("Repeat policy", "[keymap]") {
     mpvx::KeyDispatcher d;
     d.rebuild(mpvx::Keymap::defaults());
     REQUIRE(d.resolve(chord("Left"), kPlayer, true) == Action::SeekBackward);
-    REQUIRE(d.resolve(chord("Up"), kPlayer, true) == Action::VolumeUp);
+    REQUIRE(d.resolve(chord("0"), kPlayer, true) == Action::VolumeUp);
+    REQUIRE(d.resolve(chord("9"), kPlayer, true) == Action::VolumeDown);
+    REQUIRE(d.resolve(chord("]"), kPlayer, true) == Action::SpeedUp);
     REQUIRE_FALSE(d.resolve(chord("F"), kPlayer, true).has_value());
     REQUIRE(d.resolve(chord("F"), kPlayer, false) == Action::ToggleFullscreen);
 }
@@ -301,12 +326,45 @@ TEST_CASE("Player keys execute the same callbacks as before", "[keymap][ui]") {
     REQUIRE(seeks == std::vector<float>{-10.0f, 10.0f});
     // Volume keys clamp at playback.volume_max (ui.volume-max), not a fixed 100.
     ui->set_volume_max(100.0f);
-    press(UpArrow);
+    press(u8"0");
     REQUIRE(volumes == std::vector<float>{100.0f});
     ui->set_volume_max(150.0f);
     ui->set_volume(148.0f);
-    press(UpArrow);
+    press(u8"0");
     REQUIRE(volumes == std::vector<float>{100.0f, 150.0f});
+    // Rapid presses accumulate without waiting for mpv's async property callback.
+    ui->set_volume(50.0f);
+    ui->set_volume_step(5.0f);
+    volumes.clear();
+    press(u8"0");
+    press(u8"0");
+    press(u8"9");
+    REQUIRE(volumes == std::vector<float>{55.0f, 60.0f, 55.0f});
+    REQUIRE(ui->get_volume() == Catch::Approx(55.0f));
+
+    // Rapid audio track cycling advances optimistically without waiting for mpv.
+    auto tracks = std::make_shared<slint::VectorModel<TrackItem>>(std::vector<TrackItem>{
+        {1, "English", "en", "", true},
+        {2, "Japanese", "ja", "", false},
+        {3, "French", "fr", "", false},
+    });
+    ui->set_audio_tracks(tracks);
+    std::vector<int> selected_audio;
+    ui->on_audio_track_selected([&](int id) { selected_audio.push_back(id); });
+    press(u8"#");
+    press(u8"#");
+    REQUIRE(selected_audio == std::vector<int>{2, 3});
+
+    // Switching from Picker (with search focused) to Player returns focus to key-scope.
+    ui->set_view_mode(AppViewMode::Picker);
+    slint::cbindgen_private::slint_mock_elapsed_time(20);
+    ui->invoke_focus_search();
+    ui->set_view_mode(AppViewMode::Player);
+    slint::cbindgen_private::slint_mock_elapsed_time(20);
+    int play_pause = 0;
+    ui->on_play_pause_clicked([&] { ++play_pause; });
+    press(u8" ");
+    REQUIRE(play_pause == 1);
 
     ui->set_active_popover(ActivePopover::AppMenu);
     press(Escape);

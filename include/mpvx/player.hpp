@@ -192,6 +192,7 @@ private:
     std::atomic<double> duration_{0.0};
     std::atomic<double> time_pos_{0.0};
     std::atomic<double> volume_{100.0};
+    std::atomic<double> volume_max_{150.0};
     std::atomic<bool> muted_{false};
     std::atomic<bool> buffering_{false};
     std::atomic<bool> opening_{false};

@@ -32,7 +32,21 @@ bool cycle_audio_track(MainWindow& w) {
     for (std::size_t i = 0; i < n; ++i) {
         if (auto t = tracks->row_data(i); t && t->selected) current = i;
     }
-    if (auto next = tracks->row_data((current + 1) % n)) w.invoke_audio_track_selected(next->id);
+    const std::size_t next_idx = (current + 1) % n;
+    if (auto next = tracks->row_data(next_idx)) {
+        // Optimistically update selection so rapid presses cycle instead of repeating the same track
+        // before libmpv's async property-change event arrives.
+        for (std::size_t i = 0; i < n; ++i) {
+            if (auto t = tracks->row_data(i)) {
+                const bool want = (i == next_idx);
+                if (t->selected != want) {
+                    t->selected = want;
+                    tracks->set_row_data(i, *t);
+                }
+            }
+        }
+        w.invoke_audio_track_selected(next->id);
+    }
     return true;
 }
 
@@ -113,12 +127,18 @@ bool KeyController::execute(Action action, const KeyContext& ctx) {
         case Action::SeekForward:
             w.invoke_relative_seek_requested(w.get_seek_step());
             return true;
-        case Action::VolumeUp:
-            w.invoke_volume_changed(std::min(w.get_volume_max(), w.get_volume() + w.get_volume_step()));
+        case Action::VolumeUp: {
+            const float v = std::min(w.get_volume_max(), w.get_volume() + w.get_volume_step());
+            w.set_volume(v);
+            w.invoke_volume_changed(v);
             return true;
-        case Action::VolumeDown:
-            w.invoke_volume_changed(std::max(0.0f, w.get_volume() - w.get_volume_step()));
+        }
+        case Action::VolumeDown: {
+            const float v = std::max(0.0f, w.get_volume() - w.get_volume_step());
+            w.set_volume(v);
+            w.invoke_volume_changed(v);
             return true;
+        }
         case Action::ToggleMute:
             w.invoke_mute_toggled();
             return true;
