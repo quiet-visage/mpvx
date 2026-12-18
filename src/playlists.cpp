@@ -511,21 +511,25 @@ bool PlaylistStore::relink_entry(std::string_view playlist_id, std::string_view 
 
 bool PlaylistStore::remove(std::string_view playlist_id) {
     const std::string id(playlist_id);
-    std::string data;
-    {
-        std::lock_guard lock(mutex_);
-        Slot* s = slot_locked(id);
-        if (!s) return false;
-        data = serialize_playlist(s->playlist);  // the trash copy is the in-memory state
-        playlists_.erase(id);
-        dirty_.erase(id);
-    }
     {
         // Under the write lock: a write in flight for this id finishes first, and none follows
         // (it's gone from playlists_), so the file can't reappear after the delete. Written from
         // memory, so a playlist deleted before its first write can still be restored.
         std::lock_guard wlock(write_mutex_);
+        std::string data;
+        {
+            std::lock_guard lock(mutex_);
+            const Slot* s = slot_locked(id);
+            if (!s) return false;
+            data = serialize_playlist(s->playlist);  // the trash copy is the in-memory state
+        }
+        // Trash first: if it can't be written, the playlist stays as it was.
         if (!write_file_atomic(trash_for(id), data)) return false;
+        {
+            std::lock_guard lock(mutex_);
+            playlists_.erase(id);
+            dirty_.erase(id);
+        }
         std::error_code ec;
         fs::remove(file_for(id), ec);
     }
@@ -558,6 +562,9 @@ bool PlaylistStore::restore(std::string_view playlist_id) {
         if (write_file_atomic(file_for(id), *data)) {
             std::error_code ec;
             fs::remove(trash_for(id), ec);
+        } else {
+            std::lock_guard lock(mutex_);
+            mark_dirty_locked(id);  // the writer tries again; the trash copy stays until then
         }
     }
     notify_changed();

@@ -317,3 +317,37 @@ TEST_CASE("Last-active order is total even when changes share a millisecond", "[
     REQUIRE(store.add(ids.front(), video("x.mkv")));
     REQUIRE(store.last_active() == ids.front());
 }
+
+TEST_CASE("A playlist whose trash copy can't be written is not deleted", "[playlists][store][regression]") {
+    TempDir dir("playlists_trash_fail");
+    FakeClock clock;
+    mpvx::PlaylistStore store(opts(dir.path, clock));
+    const auto id = *store.create("Anime");
+    REQUIRE(store.add(id, video("ep1.mkv")));
+    // A non-empty directory where the trash file goes makes the write fail.
+    fs::create_directories(dir.path / ".trash" / (id + ".tsv") / "x");
+    REQUIRE_FALSE(store.remove(id));
+    REQUIRE(store.get(id).has_value());
+    REQUIRE(store.get(id)->entries.size() == 1);
+    store.flush();
+    REQUIRE(fs::exists(dir.path / (id + ".tsv")));
+}
+
+TEST_CASE("A restore whose file can't be written yet is written later", "[playlists][store][regression]") {
+    TempDir dir("playlists_restore_fail");
+    FakeClock clock;
+    auto o = opts(dir.path, clock);
+    o.coalesce = std::chrono::hours(1);
+    mpvx::PlaylistStore store(o);
+    const auto id = *store.create("Anime");
+    REQUIRE(store.add(id, video("ep1.mkv")));
+    REQUIRE(store.remove(id));
+    const auto file = dir.path / (id + ".tsv");
+    fs::create_directories(file / "x");
+    REQUIRE(store.restore(id));
+    REQUIRE(store.get(id).has_value());
+    fs::remove_all(file);
+    store.flush();
+    REQUIRE(fs::is_regular_file(file));
+    REQUIRE(read_file(file).find("ep1.mkv") != std::string::npos);
+}
