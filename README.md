@@ -19,34 +19,21 @@ A high-performance, modern media player desktop application built with **C++26**
 ```
 mpvx/
 ├── CMakeLists.txt            # Main CMake build definition
-├── CMakePresets.json         # Build & test presets (dev-debug, dev-release, dev-sanitize)
-├── .clang-format             # Standard formatting rules
-├── .clang-tidy               # Static analysis rules
-├── cmake/
-│   ├── CPM.cmake             # CMake Package Manager
-│   ├── Dependencies.cmake    # Dependency declarations (Slint, Catch2, libmpv)
-│   └── Findmpv.cmake         # libmpv find module
-├── scripts/
-│   └── setup-deps.sh         # Dependency helper for libmpv (supports zero-sudo extraction)
-├── include/
-│   └── mpvx/
-│       ├── core.hpp          # Common types, expected/error types
-│       ├── player.hpp        # RAII MPV player controller
-│       ├── events.hpp        # Event observer signatures
-│       └── renderer.hpp      # Slint SharedPixelBuffer video bridge
+├── CMakePresets.json         # Build & test presets (see Building and Running)
+├── Taskfile.yml              # go-task shortcuts: build, test, install, run
+├── taskfiles/android.yml     # Android toolchain, build and device tasks
+├── cmake/                    # Dependencies (CPM, libmpv, Slint), Android toolchain files
+├── scripts/                  # Dependency setup, UI lint, fuzzing and Android helpers
+├── include/mpvx/             # Public headers of the core and cloud libraries
 ├── src/
-│   ├── main.cpp              # Entry point and UI/player binding
-│   ├── player.cpp            # libmpv wrapper implementation
-│   └── renderer.cpp          # Slint frame rendering logic
-├── ui/
-│   ├── app-window.slint      # Root application window
-│   ├── theme.slint           # Theme palette & metrics
-│   └── components/
-│       ├── controls.slint    # Playback control bar
-│       └── video-view.slint  # Video viewport & idle placeholder
-└── tests/
-    ├── CMakeLists.txt        # Test targets using Catch2
-    └── test_player.cpp       # Core player unit tests
+│   ├── *.cpp                 # mpvx_core: player, renderer, library, config, keymap, playlists
+│   ├── app/                  # UI glue: app_run.cpp and one controller per feature
+│   ├── cloud/                # mpvx_cloud: Google Drive accounts, streaming, transfers
+│   └── platform/             # Entry points and platform ports (linux, android)
+├── ui/                       # Slint UI: app-window.slint, themes, components
+├── android/                  # Gradle project for the Android app
+├── tests/                    # Catch2 and headless UI tests, fuzz targets, sanitizer settings
+└── docs/                     # Feature specifications
 ```
 
 ---
@@ -76,13 +63,17 @@ cmake --preset dev-debug
 
 ### 2. Build
 ```bash
-cmake --build --preset dev-debug
+cmake --build --preset dev-debug -j2
 ```
+Keep the job count low: the generated UI code needs about 1 GB of memory per compiler process.
 
 ### 3. Run Unit Tests
 ```bash
 ctest --preset dev-debug
 ```
+
+Other presets: `dev-release`, `dev-sanitize` (ASan/UBSan), `dev-tsan` (ThreadSanitizer) and
+`dev-analyze` (GCC static analyzer). `task --list` shows shortcuts for them.
 
 ### 4. Launch Application
 ```bash
@@ -92,6 +83,14 @@ ctest --preset dev-debug
 # Or open a media file or URL directly:
 ./build/dev-debug/mpvx "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
 ```
+
+### 5. Install
+```bash
+task install                  # release build to ~/.local
+task install PREFIX=/opt/mpvx
+```
+The binary goes to `bin/`. Slint's runtime and the libraries fetched by `scripts/setup-deps.sh` go to
+`lib/mpvx/`, so the installed app doesn't depend on this checkout.
 
 ---
 

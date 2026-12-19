@@ -146,22 +146,20 @@ if(NOT Slint_FOUND)
     set(SLINT_VERSION "1.19.0")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         set(SLINT_URL "https://github.com/slint-ui/slint/releases/download/v${SLINT_VERSION}/Slint-cpp-${SLINT_VERSION}-Linux-x86_64.tar.gz")
+        set(SLINT_SHA256 8637927d05b90ab4c52c283490c0293d9d28ad3746c09fefead8da40170216b7)
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
         set(SLINT_URL "https://github.com/slint-ui/slint/releases/download/v${SLINT_VERSION}/Slint-cpp-${SLINT_VERSION}-Linux-arm64.tar.gz")
+        set(SLINT_SHA256 1c288850f871de18215227500d9b90df0ec557f2b199d22e88632a526f7279b0)
     else()
         message(FATAL_ERROR "Unsupported platform for prebuilt Slint binary. Please install Slint or Rust toolchain.")
     endif()
 
-    set(_PREV_SLINT "${CMAKE_SOURCE_DIR}/build/dev-debug/_deps/slintprebuilt-src")
-    if(EXISTS "${_PREV_SLINT}/lib/cmake/Slint/SlintConfig.cmake")
-        set(SlintPrebuilt_SOURCE_DIR "${_PREV_SLINT}")
-    else()
-        CPMAddPackage(
-            NAME SlintPrebuilt
-            URL "${SLINT_URL}"
-            DOWNLOAD_ONLY YES
-        )
-    endif()
+    CPMAddPackage(
+        NAME SlintPrebuilt
+        URL "${SLINT_URL}"
+        URL_HASH "SHA256=${SLINT_SHA256}"
+        DOWNLOAD_ONLY YES
+    )
 
     list(PREPEND CMAKE_PREFIX_PATH "${SlintPrebuilt_SOURCE_DIR}")
     set(Slint_DIR "${SlintPrebuilt_SOURCE_DIR}/lib/cmake/Slint")

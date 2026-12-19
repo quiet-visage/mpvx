@@ -31,6 +31,11 @@ set(_libcxx "${MPVX_CLANG_PREFIX}/android/aarch64")
 
 set(CMAKE_C_COMPILER "${MPVX_CLANG_PREFIX}/bin/clang")
 set(CMAKE_CXX_COMPILER "${MPVX_CLANG_PREFIX}/bin/clang++")
+# The compilers are absolute paths, so a ccache directory in PATH never applies to them.
+find_program(MPVX_CCACHE ccache)
+if(MPVX_CCACHE AND NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER)
+    set(CMAKE_CXX_COMPILER_LAUNCHER "${MPVX_CCACHE}" CACHE STRING "Compiler launcher")
+endif()
 set(CMAKE_C_COMPILER_TARGET ${_target})
 set(CMAKE_CXX_COMPILER_TARGET ${_target})
 set(CMAKE_ASM_COMPILER_TARGET ${_target})
