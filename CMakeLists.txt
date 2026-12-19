@@ -299,6 +299,8 @@ set(MPVX_APP_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/cloud_controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/queue_builder.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/end_hud_controller.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/mini_player_controller.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/picker_ui_controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/playlist_picker.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/playlist_controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/queue_controller.cpp
