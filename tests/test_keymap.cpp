@@ -27,16 +27,17 @@ std::atomic<std::size_t> g_allocs{0};
 // makes every allocation that crosses a shared library look like an alloc-dealloc mismatch.
 #if !defined(__SANITIZE_ADDRESS__)
 #define MPVX_COUNTING_ALLOCATOR 1
-void* operator new(std::size_t n) {
+// noinline: when GCC inlines only one of a pair, it warns about a mismatched new/delete.
+[[gnu::noinline]] void* operator new(std::size_t n) {
     if (g_count_allocs.load(std::memory_order_relaxed)) g_allocs.fetch_add(1, std::memory_order_relaxed);
     if (void* p = std::malloc(n ? n : 1)) return p;
     throw std::bad_alloc();
 }
-void* operator new[](std::size_t n) { return ::operator new(n); }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+[[gnu::noinline]] void* operator new[](std::size_t n) { return ::operator new(n); }
+[[gnu::noinline]] void operator delete(void* p) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete[](void* p) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 #endif
 
 namespace {

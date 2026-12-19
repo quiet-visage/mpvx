@@ -385,9 +385,7 @@ else()
     )
     target_link_libraries(mpvx PRIVATE mpvx_app mpvx_warnings)
 endif()
-if(MPVX_DEBUG_SWITCHES)
-    target_compile_definitions(mpvx PRIVATE MPVX_DEBUG_SWITCHES=1)
-endif()
+target_compile_definitions(mpvx PRIVATE MPVX_DEBUG_SWITCHES=$<BOOL:${MPVX_DEBUG_SWITCHES}>)
 target_compile_features(mpvx PRIVATE cxx_std_26)
 
 # Linker RPATH & rpath-link configuration for Linux
