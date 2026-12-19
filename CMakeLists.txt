@@ -392,12 +392,13 @@ if(MPVX_PLATFORM STREQUAL "linux")
     if(_SLINT_DIR)
         set_target_properties(mpvx PROPERTIES
             BUILD_RPATH "${_SLINT_DIR};${_DEPS_LIB_DIR}"
-            INSTALL_RPATH "${_SLINT_DIR};${_DEPS_LIB_DIR}"
+            # Installed: the private copies next to it (see Installation), never this checkout.
+            INSTALL_RPATH "$ORIGIN/../lib/mpvx"
+            INSTALL_RPATH_USE_LINK_PATH FALSE
         )
         target_link_options(mpvx PRIVATE
+            # RPATH, not RUNPATH: it also applies to what the bundled libraries load.
             "-Wl,--disable-new-dtags"
-            "-Wl,-rpath,${_DEPS_LIB_DIR}"
-            "-Wl,-rpath,${_SLINT_DIR}"
             "-Wl,-rpath-link,${_DEPS_LIB_DIR}"
             "-Wl,-rpath-link,${_SLINT_DIR}"
         )
@@ -408,10 +409,29 @@ endif()
 # Installation
 # ==============================================================================
 include(GNUInstallDirs)
-install(TARGETS mpvx
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-)
+if(MPVX_PLATFORM STREQUAL "linux")
+    install(TARGETS mpvx
+        RUNTIME_DEPENDENCY_SET mpvx_runtime
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    # Libraries that come from this checkout (.deps, the CPM cache, the build directory) go to
+    # <prefix>/lib/mpvx; system libraries are left to the system.
+    set(_bundled_roots "")
+    foreach(_root IN ITEMS "${CMAKE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}" "${CPM_SOURCE_CACHE}")
+        if(_root)
+            string(REGEX REPLACE "([][+.*()^$?|\\\\])" "\\\\\\1" _root "${_root}")
+            list(APPEND _bundled_roots "^${_root}/")
+        endif()
+    endforeach()
+    install(RUNTIME_DEPENDENCY_SET mpvx_runtime
+        DIRECTORIES "${_SLINT_DIR}" "${_DEPS_LIB_DIR}"
+        POST_INCLUDE_REGEXES ${_bundled_roots}
+        POST_EXCLUDE_REGEXES ".*"
+        LIBRARY DESTINATION lib/mpvx
+    )
+else()
+    install(TARGETS mpvx LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+endif()
 
 # ==============================================================================
 # Testing
