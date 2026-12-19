@@ -193,6 +193,9 @@
       "configurePreset": "dev-tsan",
       "output": {
         "outputOnFailure": true
+      },
+      "environment": {
+        "TSAN_OPTIONS": "suppressions=${sourceDir}/tests/sanitizer/tsan.supp:print_suppressions=0"
       }
     }
   ]

@@ -1,0 +1,11 @@
+# ThreadSanitizer suppressions for `ctest --preset dev-tsan`.
+# Only hand-offs through third-party libraries built without TSan belong here: it can't see their
+# locks, so it reports correctly synchronized memory. Never suppress a race between mpvx's own threads.
+
+# FFmpeg's frame-threaded decoders.
+race:libavcodec.so
+race:libavutil.so
+
+# Closures handed to the UI thread through Slint's event queue (a Rust mutex). Matches only reports
+# where one side is the posting thread building the closure.
+race:mpvx::app::CloudController::post

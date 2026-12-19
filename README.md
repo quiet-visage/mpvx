@@ -74,6 +74,7 @@ ctest --preset dev-debug
 
 Other presets: `dev-release`, `dev-sanitize` (ASan/UBSan), `dev-tsan` (ThreadSanitizer) and
 `dev-analyze` (GCC static analyzer). `task --list` shows shortcuts for them.
+The sanitizer presets need GCC's runtimes (Fedora: `sudo dnf install libasan libubsan libtsan`).
 
 ### 4. Launch Application
 ```bash
