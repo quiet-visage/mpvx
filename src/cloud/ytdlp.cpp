@@ -67,6 +67,10 @@ Result<wire::ytdlp::InfoDict> parse_info_json(std::string_view json) {
     return std::move(*r);
 }
 
+Result<wire::ytdlp::Playlist> parse_playlist_json(std::string_view json) {
+    return json::read<wire::ytdlp::Playlist>(json);
+}
+
 Result<TransferPlan> plan_transfer(const wire::ytdlp::InfoDict& info) {
     if (info.is_live.value_or(false) || info.live_status == "is_live" || info.live_status == "is_upcoming") {
         return fail(ErrorCode::Refused, "Live streams can't be saved.");

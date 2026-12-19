@@ -11,6 +11,43 @@
 
 namespace mpvx {
 
+// Extension (with its dot, at most 8 bytes) packed into an integer, ASCII-lowercased; 0 if longer.
+[[nodiscard]] constexpr uint64_t pack_ext_lower(std::string_view ext) noexcept {
+    if (ext.empty() || ext.size() > 8) {
+        return 0;
+    }
+    uint64_t packed = 0;
+    for (size_t i = 0; i < ext.size(); ++i) {
+        auto c = static_cast<unsigned char>(ext[i]);
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<unsigned char>(c | 0x20);
+        }
+        packed |= (static_cast<uint64_t>(c) << (i * 8));
+    }
+    return packed;
+}
+
+[[nodiscard]] constexpr bool is_supported_video_extension(std::string_view filename) noexcept {
+    const auto dot = filename.rfind('.');
+    if (dot == std::string_view::npos || dot == 0) {
+        return false;
+    }
+    switch (pack_ext_lower(filename.substr(dot))) {
+        case pack_ext_lower(".mp4"):
+        case pack_ext_lower(".mkv"):
+        case pack_ext_lower(".webm"):
+        case pack_ext_lower(".mov"):
+        case pack_ext_lower(".avi"):
+        case pack_ext_lower(".m4v"):
+        case pack_ext_lower(".ts"):
+        case pack_ext_lower(".flv"):
+        case pack_ext_lower(".wmv"):
+            return true;
+        default:
+            return false;
+    }
+}
+
 enum class VideoCodec : uint8_t {
     Unknown = 0,
     H264,

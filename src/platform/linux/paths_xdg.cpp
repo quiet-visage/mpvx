@@ -1,12 +1,11 @@
 // Linux Paths backend: XDG base directories (docs/android-port-spec.md §3.3, §6.1).
-// The resolve_xdg_* functions declared in mpvx/library.hpp are defined per platform; on Linux
+// The resolve_xdg_* functions declared in mpvx/platform/paths.hpp are defined per platform; on Linux
 // they read $XDG_*_HOME / $HOME, on Android (src/platform/android/paths_context.cpp) they map
 // to the app-private directories handed over at startup.
 #if defined(__ANDROID__)
 #error "src/platform/linux is never compiled for Android"
 #endif
 
-#include "mpvx/library.hpp"
 #include "mpvx/platform/paths.hpp"
 
 #include <cstdlib>

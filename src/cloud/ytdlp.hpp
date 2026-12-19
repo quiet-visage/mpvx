@@ -46,6 +46,7 @@ struct TransferPlan {
 // Refuses live streams and DRM (§7.2) with ErrorCode::Refused.
 [[nodiscard]] Result<TransferPlan> plan_transfer(const wire::ytdlp::InfoDict& info);
 [[nodiscard]] Result<wire::ytdlp::InfoDict> parse_info_json(std::string_view json);
+[[nodiscard]] Result<wire::ytdlp::Playlist> parse_playlist_json(std::string_view json);  // -J --flat-playlist
 
 // --- Command lines (always "--" before the URL, §7.6) ---
 struct YtdlpConfig {

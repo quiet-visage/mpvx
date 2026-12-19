@@ -10,7 +10,6 @@
 #include "cloud/drive_index.hpp"
 #include "cloud/drive_source.hpp"
 #include "cloud/drive_stream.hpp"
-#include "cloud/json.hpp"
 #include "cloud/links.hpp"
 #include "cloud/oauth.hpp"
 #include "cloud/secret_store.hpp"
@@ -18,7 +17,6 @@
 #include "cloud/transfer_queue.hpp"
 #include "cloud/ytdlp.hpp"
 #include "fs_util.hpp"
-#include "mpvx/library.hpp"
 
 #include <mpv/client.h>
 #include <mpv/stream_cb.h>
@@ -29,6 +27,7 @@
 #include <systemd/sd-bus.h>
 #endif
 
+#include <algorithm>
 #include <condition_variable>
 #include <deque>
 #include <map>
@@ -1428,7 +1427,7 @@ void ServiceImpl::preview_playlist(std::string url, Callback<std::optional<Playl
         auto pr = run_process(resolve_argv(self->ytdlp_config(), url, {}, /*flat_playlist=*/true), true, {}, &self->cancel_);
         if (!pr) return finish(done, R(std::unexpected(pr.error())));
         if (pr->exit_code != 0) return finish(done, R(std::nullopt));
-        auto pl = json::read<wire::ytdlp::Playlist>(pr->stdout_data);
+        auto pl = parse_playlist_json(pr->stdout_data);
         if (!pl || pl->_type != "playlist" || !pl->entries || pl->entries->empty()) return finish(done, R(std::nullopt));
         PlaylistPreview p;
         p.title = pl->title.value_or("Playlist");

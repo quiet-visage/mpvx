@@ -4,6 +4,7 @@
 #include "mpvx/file_dialog.hpp"
 #include "mpvx/library_source.hpp"
 #include "mpvx/media_meta.hpp"
+#include "mpvx/platform/paths.hpp"
 #include "mpvx/playlists.hpp"
 #include "mpvx/queue.hpp"
 #include "mpvx/watch_history.hpp"
@@ -253,55 +254,6 @@ static_assert(sizeof(MpxtHeader) == 16);
 
 [[nodiscard]] std::string format_cache_key_hex(uint64_t key);
 [[nodiscard]] std::optional<uint64_t> parse_cache_key_hex(std::string_view hex) noexcept;
-
-[[nodiscard]] constexpr uint64_t pack_ext_lower(std::string_view ext) noexcept {
-    if (ext.empty() || ext.size() > 8) {
-        return 0;
-    }
-    uint64_t packed = 0;
-    for (size_t i = 0; i < ext.size(); ++i) {
-        auto c = static_cast<unsigned char>(ext[i]);
-        if (c >= 'A' && c <= 'Z') {
-            c = static_cast<unsigned char>(c | 0x20);
-        }
-        packed |= (static_cast<uint64_t>(c) << (i * 8));
-    }
-    return packed;
-}
-
-[[nodiscard]] constexpr bool is_supported_video_extension(std::string_view filename) noexcept {
-    const auto dot = filename.rfind('.');
-    if (dot == std::string_view::npos || dot == 0) {
-        return false;
-    }
-    switch (pack_ext_lower(filename.substr(dot))) {
-        case pack_ext_lower(".mp4"):
-        case pack_ext_lower(".mkv"):
-        case pack_ext_lower(".webm"):
-        case pack_ext_lower(".mov"):
-        case pack_ext_lower(".avi"):
-        case pack_ext_lower(".m4v"):
-        case pack_ext_lower(".ts"):
-        case pack_ext_lower(".flv"):
-        case pack_ext_lower(".wmv"):
-            return true;
-        default:
-            return false;
-    }
-}
-
-// Directory resolvers. Defined per platform: src/platform/linux/paths_xdg.cpp reads the XDG
-// environment; src/platform/android/paths_context.cpp maps them to app-private directories.
-[[nodiscard]] std::filesystem::path resolve_xdg_videos_dir(
-    std::string_view env_xdg_videos = {},
-    std::string_view user_dirs_content = {},
-    std::string_view home_dir = {});
-[[nodiscard]] std::filesystem::path resolve_xdg_state_dir(std::string_view home_dir = {});
-[[nodiscard]] std::filesystem::path resolve_xdg_cache_dir(std::string_view home_dir = {});
-[[nodiscard]] std::filesystem::path resolve_xdg_config_dir(std::string_view home_dir = {});
-// $XDG_DATA_HOME/mpvx, default ~/.local/share/mpvx: user data such as playlists
-// (docs/playlists-queue-spec.md §5.2).
-[[nodiscard]] std::filesystem::path resolve_xdg_data_dir(std::string_view home_dir = {});
 
 [[nodiscard]] StringSlice normalize_video_title_to(std::string_view filename, StringArena& arena);
 [[nodiscard]] std::string normalize_video_title(std::string_view filename);

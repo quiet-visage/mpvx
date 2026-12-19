@@ -2,7 +2,7 @@
 
 #include "cloud/json.hpp"
 #include "fs_util.hpp"
-#include "mpvx/library.hpp"
+#include "mpvx/media_meta.hpp"
 
 #include <charconv>
 #include <ctime>

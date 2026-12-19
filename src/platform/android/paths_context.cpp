@@ -2,7 +2,7 @@
 // activity (Context.getFilesDir / getExternalFilesDir) via the entry point.
 #include "android_platform.hpp"
 
-#include "mpvx/library.hpp"
+#include "mpvx/platform/paths.hpp"
 
 #include <atomic>
 #include <mutex>

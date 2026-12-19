@@ -5,7 +5,25 @@
 #include <concepts>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
+
+namespace mpvx {
+
+// Directory resolvers. Defined per platform: src/platform/linux/paths_xdg.cpp reads the XDG
+// environment; src/platform/android/paths_context.cpp maps them to app-private directories.
+[[nodiscard]] std::filesystem::path resolve_xdg_videos_dir(
+    std::string_view env_xdg_videos = {},
+    std::string_view user_dirs_content = {},
+    std::string_view home_dir = {});
+[[nodiscard]] std::filesystem::path resolve_xdg_state_dir(std::string_view home_dir = {});
+[[nodiscard]] std::filesystem::path resolve_xdg_cache_dir(std::string_view home_dir = {});
+[[nodiscard]] std::filesystem::path resolve_xdg_config_dir(std::string_view home_dir = {});
+// $XDG_DATA_HOME/mpvx, default ~/.local/share/mpvx: user data such as playlists
+// (docs/playlists-queue-spec.md §5.2).
+[[nodiscard]] std::filesystem::path resolve_xdg_data_dir(std::string_view home_dir = {});
+
+} // namespace mpvx
 
 namespace mpvx::platform {
 
