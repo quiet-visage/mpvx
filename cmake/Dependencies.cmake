@@ -115,7 +115,7 @@ if(MPVX_PLATFORM STREQUAL "android")
     set(SLINT_FEATURE_RENDERER_SKIA_OPENGL ON CACHE BOOL "" FORCE)
     set(SLINT_FEATURE_BACKEND_WINIT OFF CACHE BOOL "" FORCE)
     set(SLINT_FEATURE_SYSTEM_TRAY OFF CACHE BOOL "" FORCE)
-    add_subdirectory("${MPVX_SLINT_SOURCE_DIR}/api/cpp" "${CMAKE_BINARY_DIR}/_deps/slint-build" EXCLUDE_FROM_ALL)
+    add_subdirectory("${MPVX_SLINT_SOURCE_DIR}/api/cpp" "${CMAKE_BINARY_DIR}/_deps/slint-build" EXCLUDE_FROM_ALL SYSTEM)
     # Slint force-caches BUILD_SHARED_LIBS=ON on Android (its runtime must be a .so). Keep the rest
     # of the build static: every shared library would carry its own copy of the hermetic libc++.
     set(BUILD_SHARED_LIBS OFF)

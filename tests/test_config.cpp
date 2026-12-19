@@ -114,11 +114,9 @@ mpvx::FieldValue sample_for(const mpvx::FieldMeta& f, const mpvx::Config& defaul
 struct RenamedSection {
     [[=mpvx::cfg::label("Seek step"), =mpvx::cfg::range{1, 60, 1}, =mpvx::cfg::was("player.seek")]]
     int seek_step_s = 5;
-    friend bool operator==(const RenamedSection&, const RenamedSection&) = default;
 };
 struct MigrationRoot {
     RenamedSection playback;
-    friend bool operator==(const MigrationRoot&, const MigrationRoot&) = default;
 };
 
 } // namespace

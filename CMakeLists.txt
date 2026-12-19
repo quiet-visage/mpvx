@@ -100,7 +100,6 @@ if(MPVX_ENABLE_WARNINGS)
             -Wswitch-enum
             -Wundef
             -Wdouble-promotion
-            -Wfloat-equal
             -Wcast-qual
             # Tier 2: narrowing, sign conversions, C-style casts
             -Wconversion
@@ -110,6 +109,7 @@ if(MPVX_ENABLE_WARNINGS)
         if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
             target_compile_options(mpvx_warnings INTERFACE
                 -Wimplicit-fallthrough=3
+                -Wfloat-equal  # Clang also reports it inside defaulted operator==
                 -Wsuggest-override
                 -Wduplicated-cond
                 -Wduplicated-branches
@@ -296,12 +296,14 @@ if(MPVX_ENABLE_CLOUD)
     if(TARGET PkgConfig::SYSTEMD)
         target_link_libraries(mpvx_cloud PRIVATE PkgConfig::SYSTEMD)
         target_compile_definitions(mpvx_cloud PRIVATE MPVX_HAVE_SDBUS=1)
+    else()
+        target_compile_definitions(mpvx_cloud PRIVATE MPVX_HAVE_SDBUS=0)
     endif()
     set(MPVX_CLOUD_LIBS mpvx_cloud)
     set(MPVX_CLOUD_DEFS MPVX_HAS_CLOUD=1)
 else()
     set(MPVX_CLOUD_LIBS "")
-    set(MPVX_CLOUD_DEFS "")
+    set(MPVX_CLOUD_DEFS MPVX_HAS_CLOUD=0)
 endif()
 
 # ==============================================================================

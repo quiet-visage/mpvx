@@ -264,7 +264,8 @@ extern "C" void slint_main() {
         jni::call_void("onPlayerViewChanged", "(Z)V", static_cast<jboolean>(in_player ? JNI_TRUE : JNI_FALSE));
     };
     ports.adjust_brightness = [](float delta) {
-        jni::call_void("adjustBrightness", "(F)V", static_cast<jfloat>(delta));
+        // JNI reads a float argument as a double: C varargs promote it.
+        jni::call_void("adjustBrightness", "(F)V", static_cast<jdouble>(delta));
     };
     // Background audio (§5.4): MpvxActivity keeps playing on stop and runs PlaybackService.
     ports.media_title_changed = [](const std::string& title) {

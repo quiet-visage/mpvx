@@ -14,7 +14,7 @@ namespace {
 // Slint's Key.Back (U+F748), which the Android backend sends for the Back button and gesture.
 constexpr std::string_view kSystemBackKey = "\uF748";
 
-constexpr float kSpeedStep = 0.25f;
+constexpr double kSpeedStep = 0.25;
 constexpr float kSpeedMin = 0.25f;
 constexpr float kSpeedMax = 4.0f;
 
@@ -109,10 +109,10 @@ bool KeyController::execute(Action action, const KeyContext& ctx) {
             w.invoke_next_clicked();
             return true;
         case Action::SpeedUp:
-            set_speed(w, w.get_playback_speed() + kSpeedStep);
+            set_speed(w, static_cast<double>(w.get_playback_speed()) + kSpeedStep);
             return true;
         case Action::SpeedDown:
-            set_speed(w, w.get_playback_speed() - kSpeedStep);
+            set_speed(w, static_cast<double>(w.get_playback_speed()) - kSpeedStep);
             return true;
         case Action::ToggleAutoplay:
             if (!hooks_.toggle_autoplay) return false;

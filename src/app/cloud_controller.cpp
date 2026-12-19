@@ -9,6 +9,7 @@
 
 namespace mpvx::app {
 
+#if MPVX_HAS_CLOUD
 namespace {
 
 constexpr const char* kConsoleUrls[] = {
@@ -19,7 +20,7 @@ constexpr const char* kConsoleUrls[] = {
     "https://console.cloud.google.com/auth/clients",
 };
 
-[[maybe_unused]] std::string format_duration(double s) {
+std::string format_duration(double s) {
     if (s < 0 || !std::isfinite(s)) return {};
     const auto t = static_cast<int64_t>(s);
     if (t >= 3600) return std::format("{}:{:02}:{:02}", t / 3600, (t / 60) % 60, t % 60);
@@ -27,6 +28,7 @@ constexpr const char* kConsoleUrls[] = {
 }
 
 } // namespace
+#endif
 
 CloudController::CloudController(slint::ComponentWeakHandle<MainWindow> ui, std::shared_ptr<ConfigStore> store,
                                  CloudControllerDeps deps)

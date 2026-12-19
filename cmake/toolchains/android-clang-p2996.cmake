@@ -48,7 +48,7 @@ set(CMAKE_OBJCOPY "${_ndk_tc}/bin/llvm-objcopy" CACHE FILEPATH "")
 
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_C_FLAGS_INIT "-fPIC -fno-limit-debug-info")
-set(CMAKE_CXX_FLAGS_INIT "-fPIC -fno-limit-debug-info -stdlib=libc++ -nostdinc++ -isystem ${_libcxx}/include/c++/v1")
+set(CMAKE_CXX_FLAGS_INIT "-fPIC -fno-limit-debug-info -nostdinc++ -isystem ${_libcxx}/include/c++/v1")
 
 # libc++/libc++abi are linked statically and stay hidden (hermetic build), so they never clash with
 # the NDK libc++_shared.so that libmpv and Skia load into the same process.
