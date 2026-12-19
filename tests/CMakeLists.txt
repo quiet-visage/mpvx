@@ -20,8 +20,13 @@ add_executable(mpvx_tests
     test_playlist_ui.cpp
     test_queue_ui.cpp
     platform/contract/test_ports_contract.cpp
-    ${MPVX_APP_SOURCES}
 )
+if(CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
+    mpvx_add_app_objects(mpvx_app_testing DEBUG_INFO)
+    target_link_libraries(mpvx_tests PRIVATE mpvx_app_testing)
+else()
+    target_link_libraries(mpvx_tests PRIVATE mpvx_app)
+endif()
 # Platform tests (docs/android-port-spec.md §11.1, T-platform): own platform only.
 if(MPVX_PLATFORM STREQUAL "linux")
     target_sources(mpvx_tests PRIVATE test_file_dialog.cpp)
@@ -45,38 +50,22 @@ if(MPVX_ENABLE_CLOUD)
         test_cloud_transfer.cpp
         test_cloud_ui.cpp
     )
-    target_link_libraries(mpvx_tests PRIVATE mpvx_cloud CURL::libcurl mpvx_glaze)
+    target_link_libraries(mpvx_tests PRIVATE CURL::libcurl mpvx_glaze)
     if(TARGET PkgConfig::SYSTEMD)
         target_link_libraries(mpvx_tests PRIVATE PkgConfig::SYSTEMD)
         target_compile_definitions(mpvx_tests PRIVATE MPVX_HAVE_SDBUS=1)
     endif()
-    target_compile_definitions(mpvx_tests PRIVATE MPVX_HAS_CLOUD=1
+    target_compile_definitions(mpvx_tests PRIVATE
         MPVX_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
         MPVX_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 endif()
-target_include_directories(mpvx_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
-
 target_link_libraries(mpvx_tests
     PRIVATE
-        mpvx_core
-        Slint::Slint
         Catch2::Catch2WithMain
         mpvx_warnings
 )
 
 target_compile_features(mpvx_tests PRIVATE cxx_std_26)
-
-# Element debug info lets tests query the UI with slint::testing::ElementHandle
-# (accessible labels, default actions). Test target only; the app build is unaffected.
-set(SLINT_COMPILER_ENV_VARS SLINT_EMIT_DEBUG_INFO=1)
-slint_target_sources(mpvx_tests
-    ../ui/app-window.slint
-    EDITION ${MPVX_SLINT_EDITION}
-    LIBRARY_PATHS platform=${MPVX_UI_PLATFORM_DIR}
-    COMPILATION_UNITS ${MPVX_SLINT_COMPILATION_UNITS}
-)
-mpvx_suppress_generated_warnings(mpvx_tests)
-unset(SLINT_COMPILER_ENV_VARS)
 
 if(MPVX_PLATFORM STREQUAL "linux")
     set(_DEPS_LIB_DIR "${CMAKE_SOURCE_DIR}/.deps/libmpv/lib")

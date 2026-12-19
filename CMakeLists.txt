@@ -142,12 +142,22 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     )
 endif()
 
-# Slint's generated C++ translation units should not be gated by our strict project warnings.
-function(mpvx_suppress_generated_warnings target)
+# Options for Slint's generated C++ translation units: not gated by our strict project warnings, and
+# not analyzed (the analyzer would spend hours in them).
+function(mpvx_set_generated_options target)
+    set(_options -w)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        # They don't use reflection, and with -freflection GCC 16 takes far longer to compile the
+        # destructors of large classes: 872 s instead of 66 s for the unit that holds MainWindow.
+        list(APPEND _options -fno-reflection)
+    endif()
+    if(MPVX_ENABLE_ANALYZER)
+        list(APPEND _options -fno-analyzer)
+    endif()
     get_target_property(_srcs ${target} SOURCES)
     foreach(_src IN LISTS _srcs)
         if(_src MATCHES "slint_generated_.*\\.cpp$")
-            set_source_files_properties("${_src}" PROPERTIES COMPILE_OPTIONS "-w")
+            set_source_files_properties("${_src}" PROPERTIES COMPILE_OPTIONS "${_options}")
         endif()
     endforeach()
 endfunction()
@@ -288,8 +298,7 @@ endif()
 # ==============================================================================
 # mpvx Application Executable
 # ==============================================================================
-# App glue that uses the Slint-generated MainWindow. app-window.h is generated per target, so
-# these sources are compiled into both the app and the test executable (tests/CMakeLists.txt).
+# App glue that uses the Slint-generated MainWindow, shared by the app and the tests.
 set(MPVX_APP_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/config_bridge.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/key_controller.cpp
@@ -312,36 +321,6 @@ else()
     list(APPEND MPVX_APP_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/app/video_output_sw.cpp)
 endif()
 
-if(MPVX_PLATFORM STREQUAL "android")
-    # Android: the app is a shared library loaded by NativeActivity. Slint's runtime library owns
-    # android_main and calls slint_main(), defined in the Android entry (spec §3.5, §4.2).
-    add_library(mpvx SHARED
-        src/platform/android/entry.cpp
-        src/app/app_run.cpp
-        ${MPVX_APP_SOURCES}
-    )
-    target_link_libraries(mpvx PRIVATE mpvx_core Slint::Slint mpvx::avcodec mpvx_warnings android EGL)
-else()
-    add_executable(mpvx
-        src/platform/linux/main.cpp
-        src/app/app_run.cpp
-        ${MPVX_APP_SOURCES}
-    )
-    target_link_libraries(mpvx
-        PRIVATE
-            mpvx_core
-            ${MPVX_CLOUD_LIBS}
-            Slint::Slint
-            mpvx_warnings
-    )
-    target_compile_definitions(mpvx PRIVATE ${MPVX_CLOUD_DEFS})
-endif()
-target_include_directories(mpvx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-if(MPVX_DEBUG_SWITCHES)
-    target_compile_definitions(mpvx PRIVATE MPVX_DEBUG_SWITCHES=1)
-endif()
-target_compile_features(mpvx PRIVATE cxx_std_26)
-
 # Slint language edition: slint-project.json is the single source (the LSP and viewer read it
 # directly). slint_target_sources compiles .slint files, not the project file, so pass it on.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/slint-project.json" _SLINT_PROJECT_JSON)
@@ -352,14 +331,57 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_
 # for minutes. Splitting it lets the build compile the pieces in parallel.
 set(MPVX_SLINT_COMPILATION_UNITS 8 CACHE STRING "Number of .cpp files the Slint compiler generates per target")
 
-# Compile Slint UI templates and link into executable
-slint_target_sources(mpvx
-    ui/app-window.slint
-    EDITION ${MPVX_SLINT_EDITION}
-    LIBRARY_PATHS platform=${MPVX_UI_PLATFORM_DIR}
-    COMPILATION_UNITS ${MPVX_SLINT_COMPILATION_UNITS}
-)
-mpvx_suppress_generated_warnings(mpvx)
+# The app glue and the generated UI as one set of objects. `DEBUG_INFO` adds Slint's element debug
+# info, which tests need to query the UI with slint::testing::ElementHandle (accessible labels,
+# default actions).
+function(mpvx_add_app_objects target)
+    cmake_parse_arguments(ARG "DEBUG_INFO" "" "" ${ARGN})
+    add_library(${target} OBJECT ${MPVX_APP_SOURCES})
+    target_include_directories(${target} PUBLIC ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(${target} PUBLIC mpvx_core ${MPVX_CLOUD_LIBS} Slint::Slint PRIVATE mpvx_warnings)
+    target_compile_definitions(${target} PUBLIC ${MPVX_CLOUD_DEFS})
+    target_compile_features(${target} PUBLIC cxx_std_26)
+    # The translation domain defaults to the target name.
+    set_target_properties(${target} PROPERTIES SLINT_TRANSLATION_DOMAIN mpvx)
+    if(ARG_DEBUG_INFO)
+        set(SLINT_COMPILER_ENV_VARS SLINT_EMIT_DEBUG_INFO=1)
+    endif()
+    slint_target_sources(${target}
+        ${CMAKE_SOURCE_DIR}/ui/app-window.slint
+        EDITION ${MPVX_SLINT_EDITION}
+        LIBRARY_PATHS platform=${MPVX_UI_PLATFORM_DIR}
+        COMPILATION_UNITS ${MPVX_SLINT_COMPILATION_UNITS}
+    )
+    mpvx_set_generated_options(${target})
+endfunction()
+
+# The app and the tests link the same objects, so the UI is compiled once. Only Release keeps a
+# separate copy for the tests (tests/CMakeLists.txt): the shipped binary carries no debug info.
+if(CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
+    mpvx_add_app_objects(mpvx_app)
+else()
+    mpvx_add_app_objects(mpvx_app DEBUG_INFO)
+endif()
+
+if(MPVX_PLATFORM STREQUAL "android")
+    # Android: the app is a shared library loaded by NativeActivity. Slint's runtime library owns
+    # android_main and calls slint_main(), defined in the Android entry (spec §3.5, §4.2).
+    add_library(mpvx SHARED
+        src/platform/android/entry.cpp
+        src/app/app_run.cpp
+    )
+    target_link_libraries(mpvx PRIVATE mpvx_app mpvx::avcodec mpvx_warnings android EGL)
+else()
+    add_executable(mpvx
+        src/platform/linux/main.cpp
+        src/app/app_run.cpp
+    )
+    target_link_libraries(mpvx PRIVATE mpvx_app mpvx_warnings)
+endif()
+if(MPVX_DEBUG_SWITCHES)
+    target_compile_definitions(mpvx PRIVATE MPVX_DEBUG_SWITCHES=1)
+endif()
+target_compile_features(mpvx PRIVATE cxx_std_26)
 
 # Linker RPATH & rpath-link configuration for Linux
 if(MPVX_PLATFORM STREQUAL "linux")
