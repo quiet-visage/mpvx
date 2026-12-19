@@ -142,79 +142,6 @@ Player::~Player() {
     shutdown();
 }
 
-Player::Player(Player&& other) noexcept {
-    *this = std::move(other);
-}
-
-Player& Player::operator=(Player&& other) noexcept {
-    if (this != &other) {
-        shutdown();
-        mpv_ = other.mpv_;
-        other.mpv_ = nullptr;
-        running_.store(other.running_.load());
-        other.running_.store(false);
-        if (other.event_thread_.joinable()) {
-            event_thread_ = std::move(other.event_thread_);
-        }
-        state_.store(other.state_.load());
-        paused_.store(other.paused_.load());
-        idle_active_.store(other.idle_active_.load());
-        file_loaded_.store(other.file_loaded_.load());
-        eof_reached_.store(other.eof_reached_.load());
-        duration_.store(other.duration_.load());
-        time_pos_.store(other.time_pos_.load());
-        volume_.store(other.volume_.load());
-        volume_max_.store(other.volume_max_.load());
-        muted_.store(other.muted_.load());
-        buffering_.store(other.buffering_.load());
-        opening_.store(other.opening_.load());
-        load_requests_.store(other.load_requests_.load());
-        started_request_ = other.started_request_;
-        seeking_.store(other.seeking_.load());
-        core_idle_.store(other.core_idle_.load());
-        paused_for_cache_.store(other.paused_for_cache_.load());
-        speed_.store(other.speed_.load());
-        current_chapter_.store(other.current_chapter_.load());
-        playlist_count_.store(other.playlist_count_.load());
-        eof_notified_ = other.eof_notified_;
-        eof_observed_ = other.eof_observed_;
-        pause_observed_ = other.pause_observed_;
-        resume_fallback_seek_ = other.resume_fallback_seek_;
-        pending_resume_sec_.store(other.pending_resume_sec_.load());
-        resume_in_flight_.store(other.resume_in_flight_.load());
-        loop_mode_.store(other.loop_mode_.load());
-        ab_loop_state_.store(other.ab_loop_state_.load());
-        video_size_.store(other.video_size_.load());
-        sub_visibility_.store(other.sub_visibility_.load());
-        osd_level_.store(other.osd_level_.load());
-        mini_profile_.store(other.mini_profile_.load());
-        saved_sub_visibility_.store(other.saved_sub_visibility_.load());
-        saved_osd_level_.store(other.saved_osd_level_.load());
-        {
-            std::scoped_lock lock(mutex_, other.mutex_);
-            callbacks_ = std::move(other.callbacks_);
-            current_path_ = std::move(other.current_path_);
-            current_history_key_ = std::move(other.current_history_key_);
-            effective_path_ = std::move(other.effective_path_);
-            effective_history_key_ = std::move(other.effective_history_key_);
-            snap_time_pos_ = other.snap_time_pos_;
-            snap_duration_ = other.snap_duration_;
-            snap_load_gen_ = other.snap_load_gen_;
-            snap_started_gen_ = other.snap_started_gen_;
-            snap_file_loaded_ = other.snap_file_loaded_;
-            snap_opening_ = other.snap_opening_;
-            snap_resume_in_flight_ = other.snap_resume_in_flight_;
-            observed_path_ = std::move(other.observed_path_);
-            media_title_ = std::move(other.media_title_);
-            ab_loop_a_ = other.ab_loop_a_;
-            ab_loop_b_ = other.ab_loop_b_;
-            tracks_ = std::move(other.tracks_);
-            chapters_ = std::move(other.chapters_);
-        }
-    }
-    return *this;
-}
-
 Result<void> Player::initialize() { return initialize(PlayerOptions{}); }
 
 Result<void> Player::initialize(const PlayerOptions& options) {
@@ -1017,11 +944,6 @@ bool Player::is_paused() const noexcept {
 
 bool Player::is_idle_active() const noexcept {
     return idle_active_.load(std::memory_order_acquire);
-}
-
-std::string Player::media_title() const {
-    std::lock_guard lock(mutex_);
-    return media_title_;
 }
 
 VideoDisplaySize Player::video_display_size() const noexcept {

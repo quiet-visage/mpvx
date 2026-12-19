@@ -279,7 +279,6 @@ export global Theme {
     // Touch-first layout (docs/android-port-spec.md §8.1), set once at startup: 48 px minimum
     // hit targets, no hover-only affordances. Density, not capability: same components.
     in property <bool> touch-mode: false;
-    out property <length> touch-target: root.touch-mode ? 48px : 0px;
     // True for one frame during an appearance/theme switch: motion tokens drop to 0 so every
     // surface cuts at once instead of fading one by one (§14 E15).
     in-out property <bool> switching: false;
@@ -381,16 +380,8 @@ export global Theme {
     out property <color> seek-track: root.media-track;
     out property <color> seek-fill: root.media-fill;
     out property <color> seek-ab-fill: root.media-accent.transparentize(0.70);
-    out property <color> picker-bg: root.canvas-bg;
-    out property <color> sidebar-bg: root.chrome-fill;
     out property <color> sidebar-border: root.hairline;
     out property <color> card-bg: root.palette.card-bg;           // thumbnail placeholder
-    out property <color> card-border: root.hairline;
-    out property <color> card-border-hover: root.hairline-strong;
-    out property <color> progress-track: root.media-track;
-    out property <color> progress-fill: root.media-fill;          // white, like the seek bar
-    out property <color> pill-bg: root.media-chip;
-    out property <color> mini-scrim: root.media-scrim;
     out property <color> settings-row-hover: root.glass-hover;
     out property <color> settings-flash: root.accent.transparentize(root.dark ? 0.80 : 0.84);
     out property <color> toggle-track-off: root.palette.toggle-track-off;
@@ -421,8 +412,6 @@ export global Theme {
     out property <length> bottom-gradient-height: 104px;
     out property <length> bottom-bar-content-height: 96px;
     out property <length> icon-btn-size: 34px;
-    out property <length> icon-btn-radius: 17px;
-    out property <length> icon-glyph-size: 18px;
     out property <length> popover-radius: 12px;
     out property <length> chrome-inset: 8px;
     out property <length> rail-height: 44px;
@@ -439,8 +428,6 @@ export global Theme {
     out property <length> card-min-w: 240px;
     out property <int> grid-max-cols: 5;                  // cinematic artwork on wide screens
     out property <length> card-meta-height: 48px;         // gap 8 + title 17 + 2 + subline 14 + 7
-    out property <length> badge-height: 18px;
-    out property <length> badge-radius: 5px;
     out property <length> sidebar-overlay-below: 760px;   // grid area narrower than this: sidebar overlays (§10.7 G3)
     out property <float> hero-aspect: 2.39;
 
@@ -493,8 +480,6 @@ export global Theme {
     out property <length> settings-row-height: 52px;
     out property <length> settings-rail-item-height: 36px;
     out property <length> keybind-row-height: 48px;
-    out property <length> settings-group-gap: 28px;
-    out property <duration> settings-open-duration: 160ms;
     out property <duration> settings-flash-duration: 900ms;
 
     // --- Keycap Tokens (§4.1) ---

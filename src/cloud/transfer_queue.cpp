@@ -65,20 +65,6 @@ TransferState transfer_state_from(std::string_view s) {
     return TransferState::Queued;
 }
 
-std::string_view transfer_state_name(TransferState s) {
-    switch (s) {
-        case TransferState::Queued: return "queued";
-        case TransferState::Resolving: return "resolving";
-        case TransferState::Downloading: return "downloading";
-        case TransferState::Uploading: return "uploading";
-        case TransferState::Paused: return "paused";
-        case TransferState::Failed: return "failed";
-        case TransferState::Done: return "done";
-        case TransferState::Cancelled: return "cancelled";
-    }
-    return "queued";
-}
-
 TransferQueue::TransferQueue(Deps deps) : d_(std::move(deps)) {}
 
 TransferQueue::~TransferQueue() { stop(); }

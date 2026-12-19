@@ -61,7 +61,6 @@ public:
     Result<wire::ChangeList> changes(std::string_view page_token, std::string_view drive_id = {});
     Result<wire::File> create_folder(std::string_view name, std::string_view parent);
     Result<wire::File> copy(std::string_view id, const wire::UploadMeta& meta);
-    Result<wire::File> multipart_upload(const wire::UploadMeta& meta, std::string_view mime, std::string_view bytes);
     Result<wire::FileList> find_by_app_property(std::string_view key, std::string_view value);
 
     // Resumable upload (§7.7).

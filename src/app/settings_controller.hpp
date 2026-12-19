@@ -73,7 +73,6 @@ public:
     // the root page whose category cards lead to each section.
     void open(SettingsPage page);
     void close();
-    [[nodiscard]] bool is_open() const;
     [[nodiscard]] SettingsPage page() const noexcept { return page_; }
 
     void navigate(SettingsPage page);

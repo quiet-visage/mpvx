@@ -2,7 +2,6 @@
 
 #include "cloud/json.hpp"
 #include "cloud/wire/oauth.hpp"
-#include "fs_util.hpp"
 #include "mpvx/config.hpp"
 
 #include <fstream>
@@ -193,12 +192,6 @@ Registry load_registry(const std::filesystem::path& file) {
     std::stringstream ss;
     ss << in.rdbuf();
     return parse_registry(ss.str());
-}
-
-bool save_registry(const std::filesystem::path& file, const Registry& r) {
-    std::error_code ec;
-    std::filesystem::create_directories(file.parent_path(), ec);
-    return write_file_atomic(file, serialize_registry(r));
 }
 
 std::string_view state_label(AccountState s) noexcept {

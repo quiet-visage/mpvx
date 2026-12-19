@@ -245,11 +245,6 @@ void SettingsController::wire(MainWindow& ui) {
 
 // --- Navigation -------------------------------------------------------------------------------
 
-bool SettingsController::is_open() const {
-    auto ui = ui_.lock();
-    return ui && (*ui)->get_settings_open();
-}
-
 void SettingsController::open(SettingsPage page) {
     auto ui = ui_.lock();
     if (!ui) return;

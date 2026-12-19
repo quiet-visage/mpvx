@@ -147,6 +147,5 @@ private:
 };
 
 [[nodiscard]] TransferState transfer_state_from(std::string_view s);
-[[nodiscard]] std::string_view transfer_state_name(TransferState s);
 
 } // namespace mpvx::cloud

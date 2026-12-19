@@ -88,11 +88,6 @@ std::optional<Error> DriveStream::error() const {
     return error_;
 }
 
-int DriveStream::requests_started() const {
-    std::lock_guard lock(mu_);
-    return requests_;
-}
-
 std::vector<uint64_t> DriveStream::window_sizes() const {
     std::lock_guard lock(mu_);
     return sizes_;
@@ -139,7 +134,6 @@ void DriveStream::worker(std::stop_token st) {
             gen = generation_;
             abort = abort_;
             ++active_;
-            ++requests_;
             sizes_.push_back(len);
         }
         fetch(start, len, gen, std::move(abort));

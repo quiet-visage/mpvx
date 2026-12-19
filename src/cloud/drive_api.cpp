@@ -190,20 +190,6 @@ Result<wire::File> DriveApi::copy(std::string_view id, const wire::UploadMeta& m
                   json::write(meta)));
 }
 
-Result<wire::File> DriveApi::multipart_upload(const wire::UploadMeta& meta, std::string_view mime, std::string_view bytes) {
-    const std::string boundary = "mpvx" + std::to_string(std::hash<std::string_view>{}(bytes) ^ 0x5bd1e995u);
-    std::string body = std::format("--{}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{}\r\n--{}\r\nContent-Type: {}\r\n\r\n",
-                                   boundary, json::write(meta), boundary, mime);
-    body += bytes;
-    body += std::format("\r\n--{}--\r\n", boundary);
-    HttpRequest req;
-    req.method = "POST";
-    req.url = ep_.upload + "/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink";
-    req.headers = {std::format("Content-Type: multipart/related; boundary={}", boundary)};
-    req.body = std::move(body);
-    return call_json<wire::File>(std::move(req));
-}
-
 Result<wire::FileList> DriveApi::find_by_app_property(std::string_view key, std::string_view value) {
     auto escape_q = [](std::string_view s) {
         std::string out;

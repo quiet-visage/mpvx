@@ -65,9 +65,6 @@ public:
     Player(const Player&) = delete;
     Player& operator=(const Player&) = delete;
 
-    Player(Player&&) noexcept;
-    Player& operator=(Player&&) noexcept;
-
     [[nodiscard]] Result<void> initialize();
     [[nodiscard]] Result<void> initialize(const PlayerOptions& options);
     void shutdown();
@@ -151,7 +148,6 @@ public:
     [[nodiscard]] PlaybackProgressSnapshot progress_snapshot() const;
     // Path/URI of the file currently opening or loaded (thread-safe; empty when stopped/idle).
     [[nodiscard]] std::string current_path() const;
-    [[nodiscard]] std::string media_title() const;
     [[nodiscard]] VideoDisplaySize video_display_size() const noexcept;
     // yt-dlp JSON from mpv's ytdl hook for the current file (user-data/mpv/ytdl/json-subprocess-result),
     // and the ytdl-format in effect: "Save to Drive" saves exactly what is playing (§7.2, §7.3).

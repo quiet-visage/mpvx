@@ -42,7 +42,6 @@ public:
     bool capture_input(const KeyInput& in);
     void cancel_capture();
     void resolve_conflict(bool replace);
-    [[nodiscard]] bool capturing() const noexcept { return capture_.has_value(); }
 
     void remove(Action a, int slot);
     void reset(Action a);

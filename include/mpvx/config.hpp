@@ -552,7 +552,6 @@ public:
     void replace(Config next);
     void reload(LoadResult loaded);
 
-    void set_read_only(std::string reason);
     [[nodiscard]] bool dirty() const noexcept { return dirty_; }
     // Serialized file content; clears the dirty flag.
     [[nodiscard]] std::string take_serialized();

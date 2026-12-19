@@ -37,7 +37,6 @@ struct Registry {
 
 // Account state is runtime-only: accounts load as NeedsSignIn until their token checks out.
 [[nodiscard]] Registry load_registry(const std::filesystem::path& file);
-[[nodiscard]] bool save_registry(const std::filesystem::path& file, const Registry& r);
 [[nodiscard]] std::string serialize_registry(const Registry& r);
 [[nodiscard]] Registry parse_registry(std::string_view json);
 

@@ -48,8 +48,7 @@ public:
     void cancel();                        // wakes blocked readers; they return -1
 
     [[nodiscard]] std::optional<Error> error() const;
-    [[nodiscard]] int requests_started() const;  // tests: slow start and parallelism
-    [[nodiscard]] std::vector<uint64_t> window_sizes() const;
+    [[nodiscard]] std::vector<uint64_t> window_sizes() const;  // tests: slow start and parallelism
 
 private:
     struct Window {
@@ -83,7 +82,6 @@ private:
     int starved_{0};
     bool cancelled_{false};
     std::optional<Error> error_;
-    int requests_{0};
     std::vector<uint64_t> sizes_;
     std::vector<std::jthread> workers_;
 };

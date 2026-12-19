@@ -427,7 +427,6 @@ public:
 
     void set_watch_history_config(WatchHistoryConfig cfg);
     [[nodiscard]] WatchHistoryConfig watch_history_config() const;
-    [[nodiscard]] WatchHistoryStats watch_history_stats() const;
     [[nodiscard]] uint64_t history_clear_epoch() const noexcept;
     [[nodiscard]] bool history_load_failed() const noexcept;
 

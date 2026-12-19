@@ -23,7 +23,6 @@ void set_app_dirs(AppDirs dirs);
 
 // The shared Movies folder and whether the media read permission is granted (spec §6.2).
 void set_shared_media(std::filesystem::path movies_dir, bool granted);
-[[nodiscard]] bool shared_media_granted() noexcept;
 
 // Redirects fds 1 and 2 into logcat (tag "mpvx"; stderr lines at WARN). Idempotent.
 void start_logcat_pipe();

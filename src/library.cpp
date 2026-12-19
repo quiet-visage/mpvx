@@ -2408,10 +2408,6 @@ WatchHistoryConfig LibraryService::watch_history_config() const {
     return history_store_.config();
 }
 
-WatchHistoryStats LibraryService::watch_history_stats() const {
-    return history_store_.stats();
-}
-
 uint64_t LibraryService::history_clear_epoch() const noexcept {
     return history_store_.clear_epoch();
 }

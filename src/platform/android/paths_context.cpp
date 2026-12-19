@@ -33,8 +33,6 @@ void android::set_shared_media(std::filesystem::path movies_dir, bool granted) {
     g_media_granted.store(granted);
 }
 
-bool android::shared_media_granted() noexcept { return g_media_granted.load(); }
-
 void android::set_app_dirs(AppDirs dirs) {
     std::error_code ec;
     for (const auto* p : {&dirs.config, &dirs.state, &dirs.data, &dirs.cache, &dirs.bulk, &dirs.user_import}) {

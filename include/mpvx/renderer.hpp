@@ -120,11 +120,9 @@ public:
     // Independent of suspend_output()/resume_output(), so a FILE_LOADED while Settings is open
     // cannot un-pause it. After clearing it, call request_redraw().
     void set_handoff_paused(bool paused) noexcept;
-    [[nodiscard]] bool handoff_paused() const noexcept { return handoff_paused_.load(std::memory_order_acquire); }
 
     [[nodiscard]] int width() const noexcept { return unpack_w(target_.load(std::memory_order_relaxed)); }
     [[nodiscard]] int height() const noexcept { return unpack_h(target_.load(std::memory_order_relaxed)); }
-    [[nodiscard]] bool is_initialized() const noexcept { return render_ctx_ != nullptr; }
     [[nodiscard]] Stats stats() const noexcept;
     // Refcounted snapshot of the most recently rendered non-discarded video frame, or nullopt
     // before the first frame / after suspend_output() / resume_output(NextFrame) / shutdown().

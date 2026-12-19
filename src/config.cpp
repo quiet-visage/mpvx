@@ -543,7 +543,6 @@ void ConfigStore::reload(LoadResult loaded) {
     if (on_replaced) on_replaced();
 }
 
-void ConfigStore::set_read_only(std::string reason) { mode_ = {true, std::move(reason)}; }
 
 std::string ConfigStore::take_serialized() {
     dirty_ = false;
