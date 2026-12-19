@@ -132,7 +132,9 @@ if(MPVX_ENABLE_ANALYZER)
     if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         message(FATAL_ERROR "MPVX_ENABLE_ANALYZER needs GCC (-fanalyzer)")
     endif()
-    target_compile_options(mpvx_warnings INTERFACE -fanalyzer)
+    # With GCC's default search limits one large source needs over 3.7 GB; with these, about 1.8 GB.
+    target_compile_options(mpvx_warnings INTERFACE -fanalyzer
+        --param=analyzer-bb-explosion-factor=1 --param=analyzer-max-enodes-per-program-point=4)
 endif()
 
 # Tier 3: runtime & stack hardening (always active regardless of MPVX_ENABLE_WARNINGS)
