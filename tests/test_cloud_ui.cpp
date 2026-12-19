@@ -21,7 +21,7 @@ using namespace mpvx;
 namespace {
 
 struct UiHarness {
-    test::CloudTempDir tmp{"ui"};
+    test::TempDir tmp{"ui"};
     test::FakeGoogle g;
     slint::ComponentHandle<MainWindow> ui = (ensure_slint_testing_backend(), MainWindow::create());
     std::shared_ptr<ConfigStore> store;

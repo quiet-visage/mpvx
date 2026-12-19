@@ -1,6 +1,7 @@
 #include "fs_util.hpp"
 #include "mpvx/library.hpp"
 #include "mpvx/watch_history.hpp"
+#include "support/test_util.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -20,18 +21,7 @@
 
 namespace {
 
-struct TempDir {
-    std::filesystem::path path;
-    explicit TempDir(std::string_view tag) {
-        const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = std::filesystem::temp_directory_path() / std::format("mpvx_wh_{}_{}", tag, unique);
-        std::filesystem::create_directories(path);
-    }
-    ~TempDir() {
-        std::error_code ec;
-        std::filesystem::remove_all(path, ec);
-    }
-};
+using mpvx::test::TempDir;
 
 void write_file_bytes(const std::filesystem::path& p, std::string_view data) {
     std::filesystem::create_directories(p.parent_path());

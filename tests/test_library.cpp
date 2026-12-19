@@ -1,6 +1,7 @@
 #include "mpvx/file_dialog.hpp"
 #include "app/queue_builder.hpp"
 #include "mpvx/library.hpp"
+#include "support/test_util.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -21,20 +22,7 @@
 
 namespace {
 
-struct TempDirGuard {
-    std::filesystem::path path;
-
-    explicit TempDirGuard(std::string_view name) {
-        const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = std::filesystem::temp_directory_path() / std::format("mpvx_test_{}_{}", name, unique);
-        std::filesystem::create_directories(path);
-    }
-
-    ~TempDirGuard() {
-        std::error_code ec;
-        std::filesystem::remove_all(path, ec);
-    }
-};
+using mpvx::test::TempDir;
 
 void write_dummy_file(const std::filesystem::path& p, std::string_view content = "dummy") {
     std::filesystem::create_directories(p.parent_path());
@@ -45,7 +33,7 @@ void write_dummy_file(const std::filesystem::path& p, std::string_view content =
 } // namespace
 
 TEST_CASE("XDG user-dirs.dirs zero-regex parser", "[library][xdg][linux]") {
-    TempDirGuard tmp("xdg");
+    TempDir tmp("xdg");
     const auto home = tmp.path / "home";
     const auto custom_movies = home / "MyMovies";
     const auto fallback_videos = home / "Videos";
@@ -107,7 +95,7 @@ TEST_CASE("64-bit media cache key determinism & invalidation", "[library][cache]
 }
 
 TEST_CASE("Two-stage scanner: Depth-2 sidebar tree & shelf discovery", "[library][scanner]") {
-    TempDirGuard tmp("scanner");
+    TempDir tmp("scanner");
     const auto root = tmp.path / "Videos";
     const auto state_dir = tmp.path / "state";
     const auto cache_dir = tmp.path / "cache";
@@ -203,7 +191,7 @@ std::vector<std::string> crumb_names(const mpvx::LibraryViewSnapshot& s) {
 } // namespace
 
 TEST_CASE("Multi-root scan: roots as shelves, sidebar nodes and breadcrumbs", "[library][scanner][roots]") {
-    TempDirGuard tmp("multiroot");
+    TempDir tmp("multiroot");
     const auto a = tmp.path / "Films";
     const auto b = tmp.path / "Shows";
     write_dummy_file(a / "Arrival.mkv");
@@ -294,7 +282,7 @@ TEST_CASE("Watch-history keys for Drive files drop the account", "[library][hist
 }
 
 TEST_CASE("FileRangeReader reads ranges", "[library][roots]") {
-    TempDirGuard tmp("range");
+    TempDir tmp("range");
     write_dummy_file(tmp.path / "f.bin", "0123456789");
     auto r = mpvx::FileRangeReader::open(tmp.path / "f.bin");
     REQUIRE(r);
@@ -346,7 +334,7 @@ TEST_CASE("Watch-history zero-allocation round-trip & threshold rule", "[library
 }
 
 TEST_CASE("L2 binary media index & .mpxt thumbnail cache atomic read/write", "[library][cache][io]") {
-    TempDirGuard tmp("cache_io");
+    TempDir tmp("cache_io");
 
     // 1. MediaIndexRecord round-trip & CRC rejection
     const auto idx_path = tmp.path / "media-index.bin";
@@ -494,7 +482,7 @@ TEST_CASE("A released key can be queued again in the same epoch", "[library][sch
 }
 
 TEST_CASE("Concurrency stress test: rapid nav_epoch cancellation & zero deadlock", "[library][concurrency]") {
-    TempDirGuard tmp("stress");
+    TempDir tmp("stress");
     const auto root = tmp.path / "Videos";
     for (int i = 0; i < 20; ++i) {
         write_dummy_file(root / std::format("Folder{}", i) / std::format("vid{}.mp4", i));
@@ -626,7 +614,7 @@ TEST_CASE("Embedded thumbnail track-list inspector prioritizes albumart/image ov
 }
 
 TEST_CASE("End-to-end MKV embedded cover-art thumbnail extraction vs 10% fallback", "[library][thumbnail][integration]") {
-    TempDirGuard tmp("mkv_cover");
+    TempDir tmp("mkv_cover");
     const auto root = tmp.path / "Videos";
     const auto state_dir = tmp.path / "state";
     const auto cache_dir = tmp.path / "cache";
@@ -766,7 +754,7 @@ TEST_CASE("End-to-end MKV embedded cover-art thumbnail extraction vs 10% fallbac
 }
 
 TEST_CASE("Zero-decoder EBML & ISOBMFF container probe extracts cover art, duration, and dimensions", "[library][thumbnail][probe]") {
-    TempDirGuard tmp("probe_container");
+    TempDir tmp("probe_container");
     const auto cover_webp = tmp.path / "cover.webp";
     const auto mkv_cov = tmp.path / "has_cover.mkv";
     const auto mkv_plain = tmp.path / "plain.mkv";
@@ -932,7 +920,7 @@ TEST_CASE("resize_cover_rgba8 performs aspect-fill center crop and box downsampl
 namespace {
 
 struct QueueLib {
-    TempDirGuard tmp;
+    TempDir tmp;
     std::filesystem::path root;
     mpvx::LibraryService svc;
     SnapshotSink sink;
@@ -999,7 +987,7 @@ TEST_CASE("Sibling resolution lists the clicked file's folder in name order", "[
     REQUIRE(res.items[1].title == "Frieren \u00B7 S01E02");
 
     // A folder outside every root (Open file…) still resolves.
-    TempDirGuard outside("queue_outside");
+    TempDir outside("queue_outside");
     write_dummy_file(outside.path / "b.mkv");
     write_dummy_file(outside.path / "a.mkv");
     q.path = (outside.path / "b.mkv").string();
@@ -1248,7 +1236,7 @@ TEST_CASE("A missing playlist id shows an empty view", "[library][playlists]") {
 
 TEST_CASE("Watch history hydrates synchronously on initialize and early progress is not clobbered",
           "[library][history][resume]") {
-    TempDirGuard tmp("sync_hist");
+    TempDir tmp("sync_hist");
     const auto state_dir = tmp.path / "state";
     const auto cache_dir = tmp.path / "cache";
     const auto root_dir = tmp.path / "videos";
@@ -1288,7 +1276,7 @@ TEST_CASE("Watch history hydrates synchronously on initialize and early progress
 
 TEST_CASE("Rewatching a watched video clears watched flag once past 5% and re-enters Continue Watching",
           "[library][history][resume]") {
-    TempDirGuard tmp("rewatch");
+    TempDir tmp("rewatch");
     const auto root_dir = tmp.path / "videos";
     std::filesystem::create_directories(root_dir);
     const std::string vid = (root_dir / "Movie.mkv").string();
@@ -1403,7 +1391,7 @@ public:
 
 TEST_CASE("save_playback_frame writes .mpxt and .mpxh and notifies UI for Drive and local files",
           "[library][thumbnails][resume]") {
-    TempDirGuard tmp("capture_frame");
+    TempDir tmp("capture_frame");
     const auto local_dir = tmp.path / "videos";
     std::filesystem::create_directories(local_dir);
     const std::string local_file = (local_dir / "Clip.mkv").string();
@@ -1468,7 +1456,7 @@ TEST_CASE("save_playback_frame writes .mpxt and .mpxh and notifies UI for Drive 
 
 TEST_CASE("Drive hero still defers while remote_ready is false and requests hero resolution once ready",
           "[library][thumbnails][hero]") {
-    TempDirGuard tmp("drive_hero_retry");
+    TempDir tmp("drive_hero_retry");
     auto remote = std::make_shared<FakeRemoteSource>();
     remote->ready.store(false);
     remote->thumb_payload = minimal_red_png();
@@ -1550,7 +1538,7 @@ TEST_CASE("Authoritative EOF completion, erase-on-reset, and clear_epoch guard",
 
 TEST_CASE("Symlinked local paths canonicalize to one key and migrate legacy duplicates on load",
           "[library][history][symlink]") {
-    TempDirGuard tmp("symlink_canon");
+    TempDir tmp("symlink_canon");
     const auto real_root = tmp.path / "real_videos";
     const auto link_root = tmp.path / "link_videos";
     const auto state_dir = tmp.path / "state";
@@ -1672,7 +1660,7 @@ TEST_CASE("History view ordering, external/URL resolution, unavailable missing l
 
 TEST_CASE("Playback frame capture respects guards, preserves sidecar artwork, and reverts on watched/reset",
           "[library][thumbnails][resume][B7]") {
-    TempDirGuard tmp("frame_guard_b7");
+    TempDir tmp("frame_guard_b7");
     const auto local_dir = tmp.path / "videos";
     const auto state_dir = tmp.path / "state";
     const auto cache_dir = tmp.path / "cache";

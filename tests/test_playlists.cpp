@@ -1,5 +1,6 @@
 // Playlist files and the store (docs/playlists-queue-spec.md §5.1–§5.2, §7.2, §8).
 #include "mpvx/playlists.hpp"
+#include "support/test_util.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -15,18 +16,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-struct TempDir {
-    fs::path path;
-    explicit TempDir(std::string_view name) {
-        const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = fs::temp_directory_path() / std::format("mpvx_test_{}_{}", name, unique);
-        fs::create_directories(path);
-    }
-    ~TempDir() {
-        std::error_code ec;
-        fs::remove_all(path, ec);
-    }
-};
+using mpvx::test::TempDir;
 
 // A deterministic clock: every call advances 1 ms.
 struct FakeClock {

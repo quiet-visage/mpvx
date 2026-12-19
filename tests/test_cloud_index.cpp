@@ -142,7 +142,7 @@ TEST_CASE("Tree: multi-parent files, shortcuts and cycle cut", "[cloud][index]")
 }
 
 TEST_CASE("Two-query build, delta sync and cache", "[cloud][index]") {
-    test::CloudTempDir tmp("index");
+    test::TempDir tmp("index");
     test::FakeGoogle g;
     g.add_file({.id = "F1", .name = "Shows", .mime = std::string(kFolderMime), .parents = {"0ARootFolder"}});
     g.add_file({.id = "F2", .name = "Season 1", .mime = std::string(kFolderMime), .parents = {"F1"}});
@@ -282,7 +282,7 @@ TEST_CASE("DriveSource before the account's tokens load", "[cloud][index][source
 }
 
 TEST_CASE("Library scan mixes local and Drive roots", "[cloud][index][source]") {
-    test::CloudTempDir tmp("mixed");
+    test::TempDir tmp("mixed");
     const auto local = tmp.path / "Videos";
     std::filesystem::create_directories(local / "Films");
     std::ofstream(local / "Films" / "Arrival.mkv") << "x";
@@ -337,7 +337,7 @@ TEST_CASE("Continue Watching finds the Drive video watched last, past the shelf 
     // The reported bug: on a large Drive root, Home's Continue Watching (and the hero) stayed on
     // an older in-progress video that sorts early, because the row was filtered out of each
     // shelf's first 20 cards by title.
-    test::CloudTempDir tmp("cw_drive");
+    test::TempDir tmp("cw_drive");
     test::FakeGoogle g;
     auto idx = std::make_shared<DriveIndex>("0123", tmp.path / "idx.json");
     idx->set_root_id("ROOT");

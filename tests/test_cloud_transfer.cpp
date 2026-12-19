@@ -169,7 +169,7 @@ TEST_CASE("Resumable upload: chunk alignment, server-confirmed offsets, status q
 }
 
 TEST_CASE("Transfer queue: direct save streams the source into Drive", "[cloud][transfer]") {
-    test::CloudTempDir tmp("tq_direct");
+    test::TempDir tmp("tq_direct");
     test::FakeGoogle g;
     const std::string media(700 * 1024, 'm');
     g.add_source("v.mp4", media);
@@ -205,7 +205,7 @@ TEST_CASE("Transfer queue: direct save streams the source into Drive", "[cloud][
 }
 
 TEST_CASE("Transfer queue: staged save runs yt-dlp and uploads one video with embedded subtitles", "[cloud][transfer]") {
-    test::CloudTempDir tmp("tq_staged");
+    test::TempDir tmp("tq_staged");
     test::FakeGoogle g;
     ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
     ::setenv("FAKE_YTDLP_CONTENT", "merged-video-bytes", 1);
@@ -248,7 +248,7 @@ TEST_CASE("Transfer queue: staged save runs yt-dlp and uploads one video with em
 }
 
 TEST_CASE("Transfer queue: a cover too large for Drive's encoded thumbnail limit is not sent", "[cloud][transfer]") {
-    test::CloudTempDir tmp("tq_bigthumb");
+    test::TempDir tmp("tq_bigthumb");
     test::FakeGoogle g;
     ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
     // 1.6 MB raw is under 2 MB but about 2.1 MB once base64url-encoded: Drive would refuse the
@@ -267,7 +267,7 @@ TEST_CASE("Transfer queue: a cover too large for Drive's encoded thumbnail limit
 }
 
 TEST_CASE("Transfer queue: Drive link copies server-side", "[cloud][transfer]") {
-    test::CloudTempDir tmp("tq_copy");
+    test::TempDir tmp("tq_copy");
     test::FakeGoogle g;
     g.add_file({.id = "SRC1", .name = "Shared.mkv", .mime = "video/x-matroska", .parents = {"X"}, .content = "abc"});
     QueueHarness h(g, tmp.path);
@@ -284,7 +284,7 @@ TEST_CASE("Transfer queue: Drive link copies server-side", "[cloud][transfer]") 
 }
 
 TEST_CASE("Transfer queue: failures, crash recovery, read-only second instance, pruning", "[cloud][transfer]") {
-    test::CloudTempDir tmp("tq_recover");
+    test::TempDir tmp("tq_recover");
     test::FakeGoogle g;
     {
         ::setenv("FAKE_YTDLP_MODE", "fail", 1);
@@ -320,7 +320,7 @@ TEST_CASE("Transfer queue: failures, crash recovery, read-only second instance, 
 }
 
 TEST_CASE("Transfer queue: stopping before start leaves the saved transfers alone", "[cloud][transfer][regression]") {
-    test::CloudTempDir tmp("tq_unstarted");
+    test::TempDir tmp("tq_unstarted");
     test::FakeGoogle g;
     write_staged_record(tmp.path, "queued");
     const std::string before = slurp(tmp.path / "state" / "transfers.json");
@@ -333,7 +333,7 @@ TEST_CASE("Transfer queue: stopping before start leaves the saved transfers alon
 }
 
 TEST_CASE("Transfer queue: a save made before start keeps the transfers already on disk", "[cloud][transfer][regression]") {
-    test::CloudTempDir tmp("tq_early_add");
+    test::TempDir tmp("tq_early_add");
     test::FakeGoogle g;
     write_staged_record(tmp.path, "queued");
     QueueHarness h(g, tmp.path, /*workers=*/false, 256 * 1024, /*start=*/false);
@@ -351,7 +351,7 @@ TEST_CASE("Transfer queue: a save made before start keeps the transfers already 
 }
 
 TEST_CASE("Transfer queue: a transfer interrupted by a normal quit resumes at the next start", "[cloud][transfer][regression]") {
-    test::CloudTempDir tmp("tq_quit");
+    test::TempDir tmp("tq_quit");
     test::FakeGoogle g;
     ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
     ::setenv("FAKE_YTDLP_SLEEP", "30", 1);
@@ -377,7 +377,7 @@ TEST_CASE("Transfer queue: a transfer interrupted by a normal quit resumes at th
 
 TEST_CASE("Transfer queue: an unreadable prepared video fails instead of uploading wrong bytes", "[cloud][transfer][regression]") {
     if (::geteuid() == 0) SKIP("root can read any file");
-    test::CloudTempDir tmp("tq_short_read");
+    test::TempDir tmp("tq_short_read");
     test::FakeGoogle g;
     ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
     write_staged_record(tmp.path, "queued");
@@ -393,7 +393,7 @@ TEST_CASE("Transfer queue: an unreadable prepared video fails instead of uploadi
 }
 
 TEST_CASE("Transfer queue: the staging folder setting is used for new transfers", "[cloud][transfer][regression]") {
-    test::CloudTempDir tmp("tq_staging_dir");
+    test::TempDir tmp("tq_staging_dir");
     test::FakeGoogle g;
     ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
     const auto chosen = tmp.path / "big-disk";

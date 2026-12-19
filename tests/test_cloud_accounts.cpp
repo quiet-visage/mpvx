@@ -80,7 +80,7 @@ TEST_CASE("Registry persists without secrets", "[cloud][accounts]") {
 }
 
 TEST_CASE("Sign-in, restart and removal against fake Google", "[cloud][accounts][service]") {
-    test::CloudTempDir tmp("signin");
+    test::TempDir tmp("signin");
     test::FakeGoogle g;
     g.set_user("01234567890123456789", "me@example.com");
     {
@@ -174,7 +174,7 @@ TEST_CASE("Sign-in, restart and removal against fake Google", "[cloud][accounts]
 }
 
 TEST_CASE("Sign-in edge cases: partial scopes, no scopes, Workspace block", "[cloud][accounts][service]") {
-    test::CloudTempDir tmp("signin_edges");
+    test::TempDir tmp("signin_edges");
     test::FakeGoogle g;
     auto svc = CloudService::create(options(g, tmp.path));
     REQUIRE(await<std::string>([&](Callback<std::string> cb) { svc->import_client(test::read_fixture("client_secret_installed.json"), cb); }));
@@ -212,7 +212,7 @@ TEST_CASE("Sign-in edge cases: partial scopes, no scopes, Workspace block", "[cl
 }
 
 TEST_CASE("A Drive sync with nothing new never rescans the library", "[cloud][accounts][service]") {
-    test::CloudTempDir tmp("quietsync");
+    test::TempDir tmp("quietsync");
     test::FakeGoogle g;
     g.set_user("01234567890123456789", "me@example.com");
     g.set_root_id("ROOT");
@@ -251,7 +251,7 @@ TEST_CASE("A Drive sync with nothing new never rescans the library", "[cloud][ac
 }
 
 TEST_CASE("An unreadable secret store mid-session doesn't sign the account out", "[cloud][accounts][service][regression]") {
-    test::CloudTempDir tmp("relock");
+    test::TempDir tmp("relock");
     test::FakeGoogle g;
     g.set_user("01234567890123456789", "me@example.com");
     g.set_access_ttl(301);  // usable for 1 s (tokens are renewed 300 s early)
@@ -278,7 +278,7 @@ TEST_CASE("An unreadable secret store mid-session doesn't sign the account out",
 }
 
 TEST_CASE("A secret store that can't be read is not reported as a deleted client", "[cloud][accounts][service][regression]") {
-    test::CloudTempDir tmp("lockedstart");
+    test::TempDir tmp("lockedstart");
     test::FakeGoogle g;
     g.set_user("01234567890123456789", "me@example.com");
     g.set_access_ttl(301);  // usable for 1 s (tokens are renewed 300 s early)

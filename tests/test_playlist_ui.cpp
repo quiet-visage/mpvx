@@ -7,6 +7,7 @@
 #include "mpvx/keymap.hpp"
 #include "mpvx/playlists.hpp"
 #include "mpvx/thread_check.hpp"
+#include "support/test_util.hpp"
 
 #include <private/slint_testing_internal.h>
 #ifndef SLINT_FEATURE_EXPERIMENTAL
@@ -40,18 +41,7 @@ std::vector<mpvx::PlaylistSummary> three() {
     return {summary("a", "Anime rewatch", 12, 30), summary("l", "Lectures", 4, 20), summary("w", "Watch later", 31, 10)};
 }
 
-struct TempDir {
-    fs::path path;
-    explicit TempDir(std::string_view name) {
-        const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = fs::temp_directory_path() / std::format("mpvx_test_{}_{}", name, unique);
-        fs::create_directories(path);
-    }
-    ~TempDir() {
-        std::error_code ec;
-        fs::remove_all(path, ec);
-    }
-};
+using mpvx::test::TempDir;
 
 } // namespace
 

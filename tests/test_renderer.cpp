@@ -1,6 +1,7 @@
 #include "mpvx/core.hpp"
 #include "mpvx/player.hpp"
 #include "mpvx/renderer.hpp"
+#include "support/test_util.hpp"
 
 #include <mpv/client.h>
 
@@ -21,15 +22,7 @@ namespace {
 
 using namespace std::chrono_literals;
 
-// Polls `pred` every 10ms until it returns true or `timeout` elapses.
-bool wait_until(const std::function<bool()>& pred, std::chrono::milliseconds timeout) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (pred()) return true;
-        std::this_thread::sleep_for(10ms);
-    }
-    return pred();
-}
+using mpvx::test::wait_until;
 
 struct FrameLog {
     std::mutex mutex;

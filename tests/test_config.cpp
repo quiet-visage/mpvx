@@ -6,6 +6,7 @@
 #include "mpvx/platform/caps.hpp"
 #include "schema.hpp"
 #include "toml_subset.hpp"
+#include "support/test_util.hpp"
 
 #include <private/slint_testing_internal.h>
 
@@ -27,23 +28,8 @@ namespace {
 
 namespace ts = mpvx::toml_subset;
 
-struct TempDir {
-    std::filesystem::path path;
-    explicit TempDir(std::string_view name) {
-        const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = std::filesystem::temp_directory_path() / std::format("mpvx_cfg_{}_{}", name, unique);
-        std::filesystem::create_directories(path);
-    }
-    ~TempDir() {
-        std::error_code ec;
-        std::filesystem::remove_all(path, ec);
-    }
-};
-
-std::string read_all(const std::filesystem::path& p) {
-    std::ifstream in(p, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), {}};
-}
+using mpvx::test::read_text;
+using mpvx::test::TempDir;
 
 void write_all(const std::filesystem::path& p, std::string_view data) {
     std::ofstream out(p, std::ios::binary | std::ios::trunc);
@@ -426,7 +412,7 @@ TEST_CASE("Newer schema is read-only", "[config]") {
     REQUIRE(store->set(field("playback", "seek_step_s"), 20.0).status == mpvx::SetStatus::Ok);
     persistence.flush();
     REQUIRE(persistence.writes_issued() == 0);
-    REQUIRE(read_all(path) == "schema = 99\n[playback]\nseek_step_s = 10\n");
+    REQUIRE(read_text(path) == "schema = 99\n[playback]\nseek_step_s = 10\n");
 }
 
 TEST_CASE("Migration aliases", "[config]") {
@@ -459,7 +445,7 @@ TEST_CASE("Atomic write keeps symlink", "[config][io]") {
 
     REQUIRE(mpvx::write_file_atomic(link, "new\n"));
     REQUIRE(std::filesystem::is_symlink(link));
-    REQUIRE(read_all(target) == "new\n");
+    REQUIRE(read_text(target) == "new\n");
     REQUIRE_FALSE(std::filesystem::exists(target_dir / "mpvx.toml.tmp"));
 
     SECTION("a file with problems is kept once as config.toml.bak") {
@@ -475,13 +461,13 @@ TEST_CASE("Atomic write keeps symlink", "[config][io]") {
 
         REQUIRE(store->set(field("playback", "seek_step_s"), 10.0).status == mpvx::SetStatus::Ok);
         persistence.flush();
-        REQUIRE(read_all(tmp.path / "plain.toml.bak") == original);
-        REQUIRE(mpvx::parse_config(read_all(path)).config.playback.seek_step_s == 10);
+        REQUIRE(read_text(tmp.path / "plain.toml.bak") == original);
+        REQUIRE(mpvx::parse_config(read_text(path)).config.playback.seek_step_s == 10);
 
         write_all(tmp.path / "plain.toml.bak", "kept\n");
         REQUIRE(store->set(field("playback", "seek_step_s"), 11.0).status == mpvx::SetStatus::Ok);
         persistence.flush();
-        REQUIRE(read_all(tmp.path / "plain.toml.bak") == "kept\n");
+        REQUIRE(read_text(tmp.path / "plain.toml.bak") == "kept\n");
         REQUIRE(persistence.writes_issued() == 2);
     }
 }

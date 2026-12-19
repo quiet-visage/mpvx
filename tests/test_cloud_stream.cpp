@@ -223,7 +223,7 @@ TEST_CASE("libmpv plays and seeks a gdrive:// file, surviving a 401", "[cloud][s
     const std::string clip = ss.str();
     REQUIRE(clip.size() > 10'000);
 
-    test::CloudTempDir tmp("mpv");
+    test::TempDir tmp("mpv");
     test::FakeGoogle g;
     g.add_file({.id = "clip1", .name = "My Clip.mkv", .mime = "video/x-matroska", .parents = {"0ARootFolder"}, .content = clip});
     CloudOptions o;
@@ -304,7 +304,7 @@ TEST_CASE("End-to-end gdrive:// resume starts at saved position without 0.0 clob
     const std::string clip = ss.str();
     REQUIRE(clip.size() > 10'000);
 
-    test::CloudTempDir tmp("gdrive_resume");
+    test::TempDir tmp("gdrive_resume");
     test::FakeGoogle g;
     g.add_file({.id = "clipR1", .name = "Resume Clip.mkv", .mime = "video/x-matroska",
                 .parents = {"0ARootFolder"}, .content = clip});

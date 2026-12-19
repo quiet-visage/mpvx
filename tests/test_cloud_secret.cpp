@@ -21,7 +21,7 @@ using namespace mpvx;
 using namespace mpvx::cloud;
 
 TEST_CASE("FileSecretStore: 0600, atomic replace, CRUD", "[cloud][secret]") {
-    test::CloudTempDir tmp("secrets");
+    test::TempDir tmp("secrets");
     const auto path = tmp.path / "state" / "cloud-secrets.json";
     FileSecretStore s(path);
     REQUIRE(s.get(kSecretRefresh, "acct").error().code == ErrorCode::NotFound);
@@ -49,7 +49,7 @@ TEST_CASE("FileSecretStore: 0600, atomic replace, CRUD", "[cloud][secret]") {
 }
 
 TEST_CASE("write_private_file_atomic creates 0600 files", "[cloud][secret]") {
-    test::CloudTempDir tmp("private");
+    test::TempDir tmp("private");
     const auto p = tmp.path / "x.json";
     REQUIRE(write_private_file_atomic(p, "{}"));
     struct stat st{};
