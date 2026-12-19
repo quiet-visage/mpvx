@@ -210,6 +210,7 @@ TEST_CASE("Sign-in edge cases: partial scopes, no scopes, Workspace block", "[cl
     auto blocked = await<Account>([&](Callback<Account> cb) { svc2->sign_in("c1", std::nullopt, ScopeSet::ReadAndAppFiles, cb); });
     REQUIRE_FALSE(blocked);
     REQUIRE(blocked.error().message.find("Your organization blocks apps") != std::string::npos);
+    svc2->shutdown();
 
     // Cancel stops the wait.
     auto o3 = options(g, tmp.path);
@@ -223,6 +224,7 @@ TEST_CASE("Sign-in edge cases: partial scopes, no scopes, Workspace block", "[cl
     REQUIRE(f.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
     REQUIRE(f.get().error().code == ErrorCode::Cancelled);
     REQUIRE_FALSE(svc3->signing_in());
+    svc3->shutdown();
 }
 
 TEST_CASE("A Drive sync with nothing new never rescans the library", "[cloud][accounts][service]") {

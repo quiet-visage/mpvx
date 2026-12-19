@@ -64,12 +64,13 @@ std::map<std::string, std::string> parse_query(std::string_view q) {
     return m;
 }
 
-void send_all(int fd, std::string_view d) {
+bool send_all(int fd, std::string_view d) {
     while (!d.empty()) {
         const ssize_t n = ::send(fd, d.data(), d.size(), MSG_NOSIGNAL);
-        if (n <= 0) return;
+        if (n <= 0) return false;
         d.remove_prefix(static_cast<std::size_t>(n));
     }
+    return true;
 }
 
 std::string http(int status, std::string_view body, std::string_view ctype = "application/json",
@@ -140,6 +141,12 @@ FakeGoogle::FakeGoogle() {
 FakeGoogle::~FakeGoogle() {
     thread_.request_stop();
     thread_ = {};
+    // A client can still have a request open: wake its handler, then wait, since it uses this object.
+    for (auto& h : handlers_) ::shutdown(h.fd, SHUT_RDWR);
+    for (auto& h : handlers_) {
+        h.thread.join();
+        ::close(h.fd);
+    }
     ::close(listen_fd_);
 }
 
@@ -268,7 +275,19 @@ void FakeGoogle::serve(std::stop_token st) {
         if (::poll(&p, 1, 50) <= 0) continue;
         const int c = ::accept4(listen_fd_, nullptr, nullptr, SOCK_CLOEXEC);
         if (c < 0) continue;
-        std::thread([this, c] { handle(c); }).detach();
+        std::erase_if(handlers_, [](Handler& h) {
+            if (!h.done->load()) return false;
+            h.thread.join();
+            ::close(h.fd);
+            return true;
+        });
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        handlers_.push_back({std::thread([this, c, done] {
+                                 handle(c);
+                                 ::shutdown(c, SHUT_RDWR);
+                                 done->store(true);
+                             }),
+                             c, done});
     }
 }
 
@@ -278,10 +297,7 @@ void FakeGoogle::handle(int fd) {
     std::size_t head_end = std::string::npos;
     while ((head_end = buf.find("\r\n\r\n")) == std::string::npos) {
         const ssize_t n = ::recv(fd, tmp, sizeof(tmp), 0);
-        if (n <= 0) {
-            ::close(fd);
-            return;
-        }
+        if (n <= 0) return;
         buf.append(tmp, static_cast<std::size_t>(n));
     }
     Request r;
@@ -323,8 +339,6 @@ void FakeGoogle::handle(int fd) {
     bool streamed = false;
     const std::string resp = respond(r, fd, streamed);
     if (!streamed) send_all(fd, resp);
-    ::shutdown(fd, SHUT_WR);
-    ::close(fd);
 }
 
 std::string FakeGoogle::respond(const Request& r, int fd, bool& streamed) {
@@ -541,7 +555,7 @@ std::string FakeGoogle::respond(const Request& r, int fd, bool& streamed) {
         send_all(fd, head);
         if (trickle > 0) {
             for (std::size_t off = 0; off < body.size(); off += 16384) {
-                send_all(fd, std::string_view(body).substr(off, 16384));
+                if (!send_all(fd, std::string_view(body).substr(off, 16384))) break;
                 std::this_thread::sleep_for(std::chrono::milliseconds(trickle));
             }
         } else {

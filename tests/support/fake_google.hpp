@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -111,6 +112,12 @@ private:
     int listen_fd_{-1};
     int port_{0};
     std::jthread thread_;
+    struct Handler {
+        std::thread thread;
+        int fd;
+        std::shared_ptr<std::atomic<bool>> done;
+    };
+    std::vector<Handler> handlers_;  // serve() only, and the destructor once serve() has ended
     mutable std::mutex mu_;
     std::vector<Request> log_;
     std::map<std::string, FakeFile> files_;
