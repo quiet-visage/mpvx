@@ -25,7 +25,7 @@ bool same_color(slint::Color a, uint32_t rgb) {
 }
 
 VideoEntry make_entry(std::string id, std::string title, float progress) {
-    VideoEntry e;
+    VideoEntry e{};
     e.id = slint::SharedString(id);
     e.path = slint::SharedString("/videos/" + id + ".mkv");
     e.title = slint::SharedString(title);

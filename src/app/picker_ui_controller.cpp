@@ -429,7 +429,7 @@ VideoEntry PickerUiController::to_video_entry(
     const mpvx::ScannedVideoItem& item,
     const mpvx::StringArena& arena) const
 {
-    VideoEntry ve;
+    VideoEntry ve{};  // {} matters: the generated struct leaves bools and numbers unset
     ve.id = slint::SharedString(arena.view(item.id_hex));
     ve.path = slint::SharedString(arena.view(item.path));
     ve.title = slint::SharedString(arena.view(item.title));

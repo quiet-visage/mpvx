@@ -16,7 +16,7 @@
 namespace {
 
 VideoEntry make_test_entry(std::string id, std::string path, std::string title, float progress, bool resumable = false) {
-    VideoEntry e;
+    VideoEntry e{};
     e.id = slint::SharedString(id);
     e.path = slint::SharedString(path);
     e.title = slint::SharedString(title);
