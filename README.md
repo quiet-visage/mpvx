@@ -93,6 +93,15 @@ task install PREFIX=/opt/mpvx
 The binary goes to `bin/`. Slint's runtime and the libraries fetched by `scripts/setup-deps.sh` go to
 `lib/mpvx/`, so the installed app doesn't depend on this checkout.
 
+### 6. Install on an Android device
+```bash
+task android:doctor                  # check the toolchain (android:setup, :toolchain and :deps install it)
+task android:deploy                  # build the debug APK and install it through adb
+task android:deploy SERIAL=<serial>  # when several devices are attached (task android:devices)
+```
+USB debugging must be enabled on the device. App data is kept. `task android:install` installs the last APK
+without rebuilding.
+
 ---
 
 ## License

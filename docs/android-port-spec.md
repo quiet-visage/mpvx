@@ -636,6 +636,7 @@ UI-launching tasks (`android:run`, `android:open`, `android:mirror`, `android:be
 | `android:configure` / `android:build` | CMake preset (`PRESET=android-arm64-debug` default); Slint's Rust is built through Corrosion | `JOBS` |
 | `android:apk` / `android:apk:release` | Gradle packaging; release needs signing vars | |
 | `android:check:align` | 16 KB alignment of every `.so` in the APK | |
+| `android:deploy` | `android:apk`, then `android:install`; checks for a device before building | keeps app data |
 | `android:install` | `install -r -t --streaming` (`--incremental` when supported) | |
 | `android:push-lib` | Debug hot-swap of `libmpvx.so` via `run-as` into `filesDir/dev/` (debug loader prefers it) | debug only |
 | `android:run` | `am start` launcher activity | [interactive] |

@@ -152,8 +152,16 @@ tasks:
       - scripts/android/check-align.py "{{.APK}}"
 
   # ---------------------------------------------------------------- device
+  deploy:
+    desc: Build the debug APK from the current sources and install it on the device (SERIAL=<serial> picks one); keeps app data
+    cmds:
+      # In order, not as deps: without a device, fail before the long build.
+      - task: _one-device
+      - task: apk
+      - task: install
+
   install:
-    desc: Install the debug APK on the device
+    desc: Install the last built debug APK on the device without rebuilding (see deploy)
     deps: [_one-device]
     cmds:
       - '{{.ADB}} install -r -t "{{.APK}}"'
