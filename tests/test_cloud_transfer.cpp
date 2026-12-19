@@ -42,11 +42,11 @@ struct QueueHarness {
     test::FakeGoogle& g;
     std::filesystem::path dir;
     std::shared_ptr<DriveApi> api;
-    std::unique_ptr<TransferQueue> q;
     std::vector<TransferView> finished;
     std::vector<std::pair<std::string, std::string>> uploaded;  // (account, file id)
     std::mutex mu;
-    CloudPrefs prefs;  // set before adding transfers
+    CloudPrefs prefs;  // guarded by mu: workers read it
+    std::unique_ptr<TransferQueue> q;  // last, so its workers stop before what they write to goes
     explicit QueueHarness(test::FakeGoogle& fg, std::filesystem::path d, bool workers = true, std::size_t chunk = 256 * 1024,
                           bool start = true, std::filesystem::path chosen_staging = {})
         : g(fg), dir(std::move(d)), api(api_for(fg)) {
@@ -64,7 +64,10 @@ struct QueueHarness {
         };
         prefs.max_active_transfers = 1;
         prefs.staging_dir = std::move(chosen_staging);
-        deps.prefs = [this] { return prefs; };
+        deps.prefs = [this] {
+            std::lock_guard lock(mu);
+            return prefs;
+        };
         deps.ensure_mpvx_folder = [](const std::string&) { return cloud::Result<std::string>(std::string("MPVXF")); };
         deps.ytdlp = [] { return YtdlpConfig{fake_ytdlp(), ""}; };
         deps.have_ffmpeg = [] { return true; };
@@ -407,7 +410,10 @@ TEST_CASE("Transfer queue: the staging folder setting is used for new transfers"
         const std::string id = h.q->add(rec);
         REQUIRE(test::wait_until([&] { return std::filesystem::exists(chosen / id); }));
         REQUIRE_FALSE(std::filesystem::exists(tmp.path / "staging" / id));
-        h.prefs.staging_dir.clear();  // changing the setting doesn't move a running transfer
+        {
+            std::lock_guard lock(h.mu);
+            h.prefs.staging_dir.clear();  // changing the setting doesn't move a running transfer
+        }
         REQUIRE(test::wait_until([&] { return h.view(id)->state == TransferState::Done; }));
         REQUIRE_FALSE(std::filesystem::exists(chosen / id));
         ::unsetenv("FAKE_YTDLP_SLEEP");
