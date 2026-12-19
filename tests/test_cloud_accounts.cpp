@@ -7,7 +7,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <cstdlib>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <future>
 #include <thread>
 
@@ -36,6 +39,17 @@ CloudOptions options(test::FakeGoogle& g, const std::filesystem::path& dir) {
     o.signin_timeout_s = 10;
     return o;
 }
+
+// Puts a directory first on PATH while it lives.
+struct PathPrefix {
+    std::string old{std::getenv("PATH") ? std::getenv("PATH") : "/usr/bin:/bin"};
+    explicit PathPrefix(const std::filesystem::path& dir) {
+        ::setenv("PATH", (dir.string() + ":" + old).c_str(), 1);
+    }
+    ~PathPrefix() { ::setenv("PATH", old.c_str(), 1); }
+    PathPrefix(const PathPrefix&) = delete;
+    PathPrefix& operator=(const PathPrefix&) = delete;
+};
 
 } // namespace
 
@@ -217,6 +231,11 @@ TEST_CASE("A Drive sync with nothing new never rescans the library", "[cloud][ac
     g.set_user("01234567890123456789", "me@example.com");
     g.set_root_id("ROOT");
     g.add_file({.id = "V1", .name = "Show.S01E01.mkv", .mime = "application/octet-stream", .parents = {"ROOT"}, .content = "abc"});
+    // A yt-dlp that starts slowly must not delay the startup notification into the checks below.
+    std::filesystem::create_directories(tmp.path / "bin");
+    std::ofstream(tmp.path / "bin" / "yt-dlp") << "#!/bin/sh\nsleep 0.8\necho 2026.01.01\n";
+    std::filesystem::permissions(tmp.path / "bin" / "yt-dlp", std::filesystem::perms::owner_all);
+    const PathPrefix path(tmp.path / "bin");
     auto svc = CloudService::create(options(g, tmp.path));
     std::atomic<int> notified{0};
     svc->set_on_library_changed([&] { ++notified; });

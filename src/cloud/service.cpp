@@ -691,13 +691,14 @@ private:
 
     void startup() {
         (void)secrets();
-        probe_tools();
         for (const auto& a : accounts()) {
             auto c = ctx_for(a.id, true);
             (void)c->index->load();  // the cache shows the library immediately, no network
             check_account(a.id);
         }
         notify_library();
+        // Starts yt-dlp, which can take a second: after the library is shown, before transfers need it.
+        probe_tools();
         transfers_->start();
         for (const auto& a : accounts()) sync_account(a.id);
     }
