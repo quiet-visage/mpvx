@@ -3,6 +3,7 @@
 
 #include "fs_util.hpp"
 #include "mpvx/cloud_uri.hpp"
+#include "mpvx/format_bytes.hpp"
 #include "mpvx/fuzzy.hpp"
 
 #include <mpv/client.h>
@@ -145,19 +146,6 @@ constexpr uint64_t kCrc64Poly = 0xC96C5795D7870F42ULL;
         }
     }
     return ext;
-}
-
-[[nodiscard]] std::string format_file_size(uint64_t bytes) {
-    if (bytes >= (1ULL << 30)) {
-        return std::format("{:.1f} GB", static_cast<double>(bytes) / static_cast<double>(1ULL << 30));
-    }
-    if (bytes >= (1ULL << 20)) {
-        return std::format("{:.0f} MB", static_cast<double>(bytes) / static_cast<double>(1ULL << 20));
-    }
-    if (bytes >= (1ULL << 10)) {
-        return std::format("{:.0f} KB", static_cast<double>(bytes) / static_cast<double>(1ULL << 10));
-    }
-    return std::format("{} B", bytes);
 }
 
 [[nodiscard]] uint64_t directory_size_bytes(const std::filesystem::path& dir) {
@@ -1587,9 +1575,9 @@ std::string format_video_subtitle(
         return std::format("{} left", format_timestamp(watch.duration_sec - watch.position_sec));
     }
     if (watch.watched) {
-        return std::format("Watched · {} · {}", ext_upper, format_file_size(file_size_bytes));
+        return std::format("Watched · {} · {}", ext_upper, format_bytes(file_size_bytes));
     }
-    return std::format("{} · {}", ext_upper, format_file_size(file_size_bytes));
+    return std::format("{} · {}", ext_upper, format_bytes(file_size_bytes));
 }
 
 VideoTrackProbeResult inspect_track_list_for_thumbnail(const mpv_node& root) noexcept {

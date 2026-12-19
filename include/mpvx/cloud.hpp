@@ -308,6 +308,5 @@ public:
 void desktop_notify(std::string title, std::string body);
 // Opens a URL with the portal OpenURI (xdg-open fallback). Non-blocking.
 void open_external(std::string url);
-[[nodiscard]] std::string format_bytes(uint64_t bytes);
 
 } // namespace mpvx::cloud

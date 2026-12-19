@@ -2,6 +2,7 @@
 
 #include "mpvx/cloud_uri.hpp"
 #include "mpvx/core.hpp"
+#include "mpvx/format_bytes.hpp"
 #include "mpvx/reflect.hpp"
 
 #include <mpv/client.h>
@@ -50,13 +51,6 @@ std::string page_label(SettingsPage p) {
 
 bool is_field_page(SettingsPage p) {
     return p != SettingsPage::Overview && p != SettingsPage::Keybinds && p != SettingsPage::About;
-}
-
-std::string format_bytes(uint64_t bytes) {
-    if (bytes >= 1024ull * 1024 * 1024) return std::format("{:.1f} GB", static_cast<double>(bytes) / (1024.0 * 1024 * 1024));
-    if (bytes >= 1024ull * 1024) return std::format("{:.1f} MB", static_cast<double>(bytes) / (1024.0 * 1024));
-    if (bytes >= 1024) return std::format("{:.0f} KB", static_cast<double>(bytes) / 1024.0);
-    return std::format("{} B", bytes);
 }
 
 std::vector<std::string> split_languages(std::string_view text) {

@@ -212,13 +212,4 @@ std::string_view state_label(AccountState s) noexcept {
     return "";
 }
 
-std::string format_bytes(uint64_t bytes) {
-    const double b = static_cast<double>(bytes);
-    if (bytes >= (1ull << 40)) return std::format("{:.1f} TB", b / static_cast<double>(1ull << 40));
-    if (bytes >= (1ull << 30)) return std::format("{:.1f} GB", b / static_cast<double>(1ull << 30));
-    if (bytes >= (1ull << 20)) return std::format("{:.0f} MB", b / static_cast<double>(1ull << 20));
-    if (bytes >= 1024) return std::format("{:.0f} KB", b / 1024.0);
-    return std::format("{} B", bytes);
-}
-
 } // namespace mpvx::cloud

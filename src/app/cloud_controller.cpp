@@ -1,5 +1,7 @@
 #include "app/cloud_controller.hpp"
 
+#include "mpvx/format_bytes.hpp"
+
 #include <chrono>
 #include <cmath>
 #include <fstream>
