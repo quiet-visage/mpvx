@@ -1,5 +1,6 @@
 // Secret stores (docs/google-drive-spec.md §4.6, §12.1 "Secret store").
 #include "cloud/secret_store.hpp"
+#include "fs_util.hpp"
 #include "support/cloud_test_util.hpp"
 
 #include <sys/socket.h>

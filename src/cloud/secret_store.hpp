@@ -78,9 +78,6 @@ private:
 // True if org.freedesktop.secrets is owned or activatable on the session bus.
 [[nodiscard]] bool secret_service_available();
 
-// Writes `data` to `path` atomically with mode 0600 (tmp created O_EXCL, fsync, rename).
-[[nodiscard]] bool write_private_file_atomic(const std::filesystem::path& path, std::string_view data);
-
 // The store to use: the Secret Service when available, else the file (`fallback` = true).
 // Migrates file secrets into the keyring once it becomes available, then deletes the file.
 std::shared_ptr<SecretStore> open_secret_store(const std::filesystem::path& state_dir, bool force_file, bool& fallback);

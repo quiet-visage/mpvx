@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <ranges>
 #include <string>
@@ -432,6 +433,39 @@ TEST_CASE("Migration aliases", "[config]") {
     std::string out;
     mpvx::schema::write_sections(root, pt, out);
     REQUIRE(out == "\n[playback]\nseek_step_s = 12\n");
+}
+
+TEST_CASE("A failed atomic write reports it, keeps the target and leaves no temp file", "[config][io]") {
+    TempDir tmp("atomic_fail");
+    const auto target = tmp.path / "occupied";
+    std::filesystem::create_directories(target / "child");  // a file can't replace a non-empty directory
+
+    REQUIRE_FALSE(mpvx::write_file_atomic(target, "data"));
+    REQUIRE_FALSE(mpvx::write_private_file_atomic(target, "data"));
+    REQUIRE(std::filesystem::is_directory(target / "child"));
+    REQUIRE(std::distance(std::filesystem::directory_iterator(tmp.path), {}) == 1);
+}
+
+TEST_CASE("A private atomic write is owner-only and replaces a symlink", "[config][io]") {
+    using std::filesystem::perms;
+    TempDir tmp("private");
+    const auto path = tmp.path / "new-dir" / "secrets.json";
+    REQUIRE(mpvx::write_private_file_atomic(path, "one"));
+    REQUIRE(std::filesystem::status(path).permissions() == (perms::owner_read | perms::owner_write));
+
+    // A file that was readable by others is tightened, unlike with write_file_atomic.
+    std::filesystem::permissions(path, perms::owner_all | perms::group_read | perms::others_read);
+    REQUIRE(mpvx::write_private_file_atomic(path, "two"));
+    REQUIRE(std::filesystem::status(path).permissions() == (perms::owner_read | perms::owner_write));
+
+    const auto elsewhere = tmp.path / "elsewhere";
+    write_all(elsewhere, "untouched");
+    std::filesystem::remove(path);
+    std::filesystem::create_symlink(elsewhere, path);
+    REQUIRE(mpvx::write_private_file_atomic(path, "three"));
+    REQUIRE_FALSE(std::filesystem::is_symlink(path));
+    REQUIRE(read_text(path) == "three");
+    REQUIRE(read_text(elsewhere) == "untouched");
 }
 
 TEST_CASE("Atomic write keeps symlink", "[config][io]") {

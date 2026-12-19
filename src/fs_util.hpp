@@ -16,8 +16,13 @@ namespace mpvx {
 // is preserved. Keeps the existing file's permission bits.
 // `durable = false` skips both fsyncs: the replace is still atomic and survives a *process*
 // crash (the page cache does), but not a power loss.
+// Creates missing parent directories. A failure is logged to stderr with its cause.
 [[nodiscard]] bool write_file_atomic(const std::filesystem::path& target, std::string_view data,
                                      bool durable = true);
+
+// The same, always durable, for secrets: the file is readable by its owner only, whatever mode it
+// had before, and a symlink at `target` is replaced instead of followed.
+[[nodiscard]] bool write_private_file_atomic(const std::filesystem::path& target, std::string_view data);
 
 // RAII advisory flock(2) on a sibling lock file (watch-history-resume-spec §5.4).
 // Uses LOCK_EX | LOCK_NB with bounded backoff so broken remote filesystems never hang shutdown.

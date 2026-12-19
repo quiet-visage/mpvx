@@ -1875,25 +1875,11 @@ bool write_media_index_file_atomic(
     const size_t payload_bytes = records.size() * sizeof(MediaIndexRecord);
     hdr.payload_crc64 = payload_bytes > 0 ? compute_crc64(records.data(), payload_bytes) : 0;
 
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    const auto tmp = std::filesystem::path(path.string() + ".tmp");
-    {
-        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-        if (!ofs) return false;
-        ofs.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
-        if (payload_bytes > 0) {
-            ofs.write(reinterpret_cast<const char*>(records.data()), static_cast<std::streamsize>(payload_bytes));
-        }
-        ofs.flush();
-        if (!ofs) return false;
-    }
-    std::filesystem::rename(tmp, path, ec);
-    if (ec) {
-        std::filesystem::remove(tmp, ec);
-        return false;
-    }
-    return true;
+    std::string data;
+    data.reserve(sizeof(hdr) + payload_bytes);
+    data.append(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+    if (payload_bytes > 0) data.append(reinterpret_cast<const char*>(records.data()), payload_bytes);
+    return write_file_atomic(path, data, /*durable=*/false);  // a cache: rebuilt if lost
 }
 
 std::optional<slint::SharedPixelBuffer<slint::Rgba8Pixel>> read_mpxt_thumbnail(
@@ -1926,25 +1912,12 @@ bool write_mpxt_thumbnail_atomic(
         return false;
     }
     MpxtHeader hdr{};
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    const auto tid_hash = std::hash<std::thread::id>{}(std::this_thread::get_id());
-    const auto tmp = std::filesystem::path(std::format("{}.tmp.{}", path.string(), tid_hash));
-    {
-        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
-        if (!ofs) return false;
-        ofs.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
-        const std::streamsize bytes = static_cast<std::streamsize>(kThumbnailWidth) * kThumbnailHeight * 4;
-        ofs.write(reinterpret_cast<const char*>(buffer.begin()), bytes);
-        ofs.flush();
-        if (!ofs) return false;
-    }
-    std::filesystem::rename(tmp, path, ec);
-    if (ec) {
-        std::filesystem::remove(tmp, ec);
-        return false;
-    }
-    return true;
+    const std::size_t pixel_bytes = std::size_t{kThumbnailWidth} * kThumbnailHeight * 4;
+    std::string data;
+    data.reserve(sizeof(hdr) + pixel_bytes);
+    data.append(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+    data.append(reinterpret_cast<const char*>(buffer.begin()), pixel_bytes);
+    return write_file_atomic(path, data, /*durable=*/false);  // a cache: rebuilt if lost
 }
 
 // ============================================================================
@@ -2163,21 +2136,21 @@ void LibraryService::shutdown() {
     // Final synchronous durable persistence flush on teardown (with flock multi-instance merge).
     (void)history_store_.flush_to_disk(history_file_, FlushMode::Durable);
 
-    std::vector<MediaIndexRecord> idx_records;
-    bool write_idx = false;
+    flush_media_index();
+}
+
+void LibraryService::flush_media_index() {
+    std::vector<MediaIndexRecord> records;
     {
         std::lock_guard lock(state_mutex_);
-        if (index_dirty_) {
-            idx_records.reserve(media_index_.size());
-            for (const auto& [k, rec] : media_index_) {
-                idx_records.push_back(rec);
-            }
-            index_dirty_ = false;
-            write_idx = true;
-        }
+        if (!index_dirty_) return;
+        records.reserve(media_index_.size());
+        for (const auto& [k, rec] : media_index_) records.push_back(rec);
+        index_dirty_ = false;
     }
-    if (write_idx) {
-        (void)write_media_index_file_atomic(index_file_, idx_records);
+    if (!write_media_index_file_atomic(index_file_, records)) {
+        std::lock_guard lock(state_mutex_);
+        index_dirty_ = true;  // the next flush, at the latest on quit, tries again
     }
 }
 
@@ -2217,9 +2190,7 @@ void LibraryService::open_file_creating(std::filesystem::path path, std::string 
 void LibraryService::run_pending_write(const PendingWrite& w) {
     std::error_code ec;
     const bool skip = w.if_missing && std::filesystem::exists(w.path, ec);
-    if (!skip && !write_file_atomic(w.path, w.data)) {
-        std::println(stderr, "[mpvx] Could not write {}", w.path.string());
-    }
+    if (!skip) (void)write_file_atomic(w.path, w.data);
     if (w.open_after) open_path(w.path.string());
 }
 
@@ -3027,16 +2998,13 @@ void LibraryService::scanner_loop(std::stop_token stop) {
             std::error_code ec;
             std::filesystem::remove_all(thumb_dir_, ec);
             std::filesystem::create_directories(thumb_dir_, ec);
-            std::vector<MediaIndexRecord> records;
             {
                 std::lock_guard lock(state_mutex_);
                 const uint32_t clear_mask = kIndexFlagHasThumb | kIndexFlagArtworkCover | kIndexFlagPlaybackFrame;
                 for (auto& [k, rec] : media_index_) rec.flags &= ~clear_mask;
-                records.reserve(media_index_.size());
-                for (const auto& [k, rec] : media_index_) records.push_back(rec);
-                index_dirty_ = false;
+                index_dirty_ = true;
             }
-            (void)write_media_index_file_atomic(index_file_, records);
+            flush_media_index();
         }
         if (cache_size_cb) cache_size_cb(directory_size_bytes(thumb_dir_));
 
@@ -3061,24 +3029,7 @@ void LibraryService::scanner_loop(std::stop_token stop) {
             last_history_flush_ms_.store(now_steady_ms(), std::memory_order_release);
         }
 
-        if (do_idx_flush) {
-            std::vector<MediaIndexRecord> records;
-            bool need_write = false;
-            {
-                std::lock_guard lock(state_mutex_);
-                if (index_dirty_) {
-                    records.reserve(media_index_.size());
-                    for (const auto& [k, rec] : media_index_) {
-                        records.push_back(rec);
-                    }
-                    index_dirty_ = false;
-                    need_write = true;
-                }
-            }
-            if (need_write) {
-                (void)write_media_index_file_atomic(index_file_, records);
-            }
-        }
+        if (do_idx_flush) flush_media_index();
 
         if (do_scan) {
             const uint64_t epoch = nav_epoch_.load(std::memory_order_acquire);

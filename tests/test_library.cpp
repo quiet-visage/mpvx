@@ -333,6 +333,24 @@ TEST_CASE("Watch-history zero-allocation round-trip & threshold rule", "[library
     REQUIRE_FALSE(acc.is_in_progress());
 }
 
+TEST_CASE("A media index that could not be written is written by the next flush", "[library][cache][io]") {
+    TempDir tmp("index_retry");
+    const auto index = tmp.path / "cache" / "media-index.bin";
+    std::filesystem::create_directories(index / "child");  // a file can't replace a non-empty directory
+
+    mpvx::LibraryService svc;
+    svc.initialize({}, {}, tmp.path / "state", tmp.path / "cache", /*enable_thumb_workers=*/false);
+    svc.clear_thumbnail_cache();  // rewrites the index on the scanner thread
+    std::promise<void> cleared;
+    svc.request_thumbnail_cache_size([&](uint64_t) { cleared.set_value(); });  // answered after it
+    REQUIRE(cleared.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    REQUIRE(std::filesystem::is_directory(index));
+
+    std::filesystem::remove_all(index);
+    svc.shutdown();
+    REQUIRE(std::filesystem::is_regular_file(index));
+}
+
 TEST_CASE("L2 binary media index & .mpxt thumbnail cache atomic read/write", "[library][cache][io]") {
     TempDir tmp("cache_io");
 

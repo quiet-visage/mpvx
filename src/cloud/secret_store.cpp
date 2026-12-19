@@ -1,6 +1,7 @@
 #include "cloud/secret_store.hpp"
 
 #include "cloud/json.hpp"
+#include "fs_util.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -13,7 +14,6 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <random>
 
 namespace mpvx::cloud {
 
@@ -28,37 +28,6 @@ struct SecretsFile {
     std::vector<SecretItem> items;
 };
 } // namespace wire
-
-// --- Private atomic file --------------------------------------------------------------------
-
-bool write_private_file_atomic(const std::filesystem::path& path, std::string_view data) {
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    thread_local std::mt19937_64 rng{std::random_device{}()};
-    const std::filesystem::path tmp = path.string() + std::format(".tmp.{:x}", rng());
-    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0) return false;
-    std::size_t off = 0;
-    while (off < data.size()) {
-        const ssize_t n = ::write(fd, data.data() + off, data.size() - off);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            ::close(fd);
-            ::unlink(tmp.c_str());
-            return false;
-        }
-        off += static_cast<std::size_t>(n);
-    }
-    if (::fsync(fd) != 0 || ::close(fd) != 0 || ::rename(tmp.c_str(), path.c_str()) != 0) {
-        ::unlink(tmp.c_str());
-        return false;
-    }
-    if (const int dfd = ::open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); dfd >= 0) {
-        ::fsync(dfd);
-        ::close(dfd);
-    }
-    return true;
-}
 
 // --- FileSecretStore -------------------------------------------------------------------------
 

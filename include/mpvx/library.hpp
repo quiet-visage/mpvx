@@ -579,6 +579,7 @@ private:
         bool if_missing{false};  // write only when the file does not exist yet
         bool open_after{false};  // xdg-open the file once the write step is done
     };
+    void flush_media_index();  // writes the media index if it changed
     void run_pending_write(const PendingWrite& w);
     std::vector<PendingWrite> pending_writes_;
     bool pending_clear_thumbnails_{false};

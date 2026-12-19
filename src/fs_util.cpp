@@ -12,6 +12,9 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <print>
 #include <random>
 #include <string>
 #include <system_error>
@@ -56,17 +59,16 @@ bool write_all(int fd, std::string_view data) {
     return true;
 }
 
-} // namespace
+// Logs why `target` could not be written; `err` is the errno of the call that failed.
+bool write_failed(const std::filesystem::path& target, int err) {
+    std::println(stderr, "[mpvx] Could not write {}: {}", target.string(), std::strerror(err));
+    return false;
+}
 
-bool write_file_atomic(const std::filesystem::path& target_in, std::string_view data, bool durable) {
-    const std::filesystem::path target = resolve_link_target(target_in);
+bool replace_file(const std::filesystem::path& target, std::string_view data, mode_t mode, bool durable) {
     std::error_code ec;
     const std::filesystem::path dir = target.parent_path();
     if (!dir.empty()) std::filesystem::create_directories(dir, ec);
-
-    mode_t mode = 0644;
-    struct stat st{};
-    if (::stat(target.c_str(), &st) == 0) mode = st.st_mode & 07777;
 
     static std::atomic<uint64_t> tmp_seq{0};
     const pid_t pid = ::getpid();
@@ -77,17 +79,15 @@ bool write_file_atomic(const std::filesystem::path& target_in, std::string_view 
         tmp = target.string() + "." + std::to_string(pid) + "." + std::to_string(seq) + ".tmp";
         fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
         if (fd >= 0) break;
-        if (errno != EEXIST) return false;
+        if (errno != EEXIST) break;
     }
-    if (fd < 0) return false;
-    const bool ok = write_all(fd, data) && (!durable || ::fsync(fd) == 0);
-    if (::close(fd) != 0 || !ok) {
+    if (fd < 0) return write_failed(target, errno);
+    int err = write_all(fd, data) && (!durable || ::fsync(fd) == 0) ? 0 : errno;
+    if (::close(fd) != 0 && err == 0) err = errno;
+    if (err == 0 && ::rename(tmp.c_str(), target.c_str()) != 0) err = errno;
+    if (err != 0) {
         ::unlink(tmp.c_str());
-        return false;
-    }
-    if (::rename(tmp.c_str(), target.c_str()) != 0) {
-        ::unlink(tmp.c_str());
-        return false;
+        return write_failed(target, err);
     }
     if (!durable) return true;
     const int dfd = ::open(dir.empty() ? "." : dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -96,6 +96,20 @@ bool write_file_atomic(const std::filesystem::path& target_in, std::string_view 
         ::close(dfd);
     }
     return true;
+}
+
+} // namespace
+
+bool write_file_atomic(const std::filesystem::path& target_in, std::string_view data, bool durable) {
+    const std::filesystem::path target = resolve_link_target(target_in);
+    mode_t mode = 0644;
+    struct stat st{};
+    if (::stat(target.c_str(), &st) == 0) mode = st.st_mode & 07777;
+    return replace_file(target, data, mode, durable);
+}
+
+bool write_private_file_atomic(const std::filesystem::path& target, std::string_view data) {
+    return replace_file(target, data, 0600, /*durable=*/true);
 }
 
 ScopedFileLock::ScopedFileLock(const std::filesystem::path& lock_path, std::chrono::milliseconds timeout) {
