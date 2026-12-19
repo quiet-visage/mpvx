@@ -73,10 +73,10 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_FLAGS": "-fanalyzer",
+        "MPVX_ENABLE_ANALYZER": "ON",
         "MPVX_ENABLE_WARNINGS": "ON",
         "MPVX_WARNINGS_AS_ERRORS": "OFF",
-        "MPVX_BUILD_TESTS": "ON"
+        "MPVX_BUILD_TESTS": "OFF"
       }
     },
     {

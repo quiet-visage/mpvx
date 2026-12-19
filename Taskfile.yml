@@ -38,7 +38,7 @@ tasks:
       - cmake --build --preset dev-release -j {{.JOBS}}
 
   install:
-    desc: Build and install the release build (default PREFIX=$HOME/.local)
+    desc: Build and install the release build (default PREFIX=$HOME/.local); bundled libraries go to lib/mpvx
     cmds:
       # Only the app is installed, so skip building the release test binary.
       - cmake --preset dev-release
@@ -50,6 +50,25 @@ tasks:
     cmds:
       - cmake --preset dev-sanitize
       - cmake --build --preset dev-sanitize -j {{.JOBS}}
+
+  test:sanitize:
+    desc: Build and run the tests with Address and Undefined Behavior Sanitizers
+    deps: [build:sanitize]
+    cmds:
+      - ctest --preset dev-sanitize
+
+  test:tsan:
+    desc: Build and run the tests with ThreadSanitizer
+    cmds:
+      - cmake --preset dev-tsan
+      - cmake --build --preset dev-tsan -j {{.JOBS}}
+      - ctest --preset dev-tsan
+
+  analyze:
+    desc: Build the app with GCC's static analyzer on mpvx's own sources (dev-analyze)
+    cmds:
+      - cmake --preset dev-analyze
+      - cmake --build --preset dev-analyze -j {{.JOBS}}
 
   run:
     desc: Build and run mpvx (pass media file/URL after --, e.g. `task run -- video.mp4`)
