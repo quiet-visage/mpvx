@@ -1,5 +1,5 @@
 import { Theme, VideoEntry } from "../../theme.slint";
-import { GlassSurface, GlassLevel } from "../glass-surface.slint";
+import { GlassSurface } from "../glass-surface.slint";
 
 // Pill button on the stage, in theme polarity (it sits on the canvas-colored scrim).
 component HeroButton inherits Rectangle {
@@ -30,7 +30,6 @@ component HeroButton inherits Rectangle {
         width: 100%;
         height: 100%;
         radius: 20px;
-        level: GlassLevel.Chrome;
         raised: touch.has-hover || root.focused;
     }
     if !root.primary : Rectangle {

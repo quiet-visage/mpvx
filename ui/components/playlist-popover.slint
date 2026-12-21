@@ -173,7 +173,6 @@ export component AddToPlaylistPopover inherits PopoverSurface {
                         font-size: 12px;
                         color: Theme.text-primary;
                         vertical-alignment: center;
-                        single-line: true;
                         accessible-role: text-input;
                         accessible-label: "New playlist name";
                         edited => { root.filter-edited(self.text); }
@@ -226,9 +225,9 @@ export component AddToPlaylistPopover inherits PopoverSurface {
             }
             if root.mode == PlaylistPopoverMode.Add && root.rows.length > 0 : Flickable {
                 height: root.visible-rows * root.row-pitch - 2px;
-                viewport-height: root.rows.length * root.row-pitch - 2px;
+                content-height: root.rows.length * root.row-pitch - 2px;
                 // Keep the highlighted row in view as Up/Down move it.
-                viewport-y: -max(0px, (root.selected + 1) * root.row-pitch - 2px - self.height);
+                content-y: -max(0px, (root.selected + 1) * root.row-pitch - 2px - self.height);
                 VerticalLayout {
                     spacing: 2px;
                     for r[i] in root.rows : PlaylistRowView {

@@ -1,6 +1,6 @@
 import { Theme, ActivePopover, AppViewMode, PickerSortMode, KeyInput, ShortcutHints } from "../theme.slint";
 import { IconButton } from "icon-button.slint";
-import { GlassSurface, GlassLevel } from "glass-surface.slint";
+import { GlassSurface } from "glass-surface.slint";
 import { KeyCap } from "settings/keycap.slint";
 import { CloudUi } from "../cloud.slint";
 import { TransfersPill } from "transfers-popover.slint";
@@ -172,7 +172,6 @@ export component TopBar inherits Rectangle {
         width: root.bar-w;
         height: root.bar-h;
         radius: Theme.rail-radius;
-        level: GlassLevel.Chrome;
         // A soft, constant shadow lifts the rail off the page (most visible in light mode).
         drop-shadow-blur: 16px;
         drop-shadow-offset-y: 4px;

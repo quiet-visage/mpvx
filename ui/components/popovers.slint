@@ -237,7 +237,6 @@ export component PopoverLayer inherits Rectangle {
                         font-size: 12px;
                         color: Theme.text-primary;
                         vertical-alignment: center;
-                        single-line: true;
                         accessible-role: text-input;
                         accessible-label: "File path or stream URL";
                         accepted => {
@@ -308,7 +307,6 @@ export component PopoverLayer inherits Rectangle {
 
         subs-layout := VerticalLayout {
             padding: 6px;
-            spacing: 0px;
 
             HorizontalLayout {
                 height: 28px;
@@ -338,12 +336,12 @@ export component PopoverLayer inherits Rectangle {
 
             Flickable {
                 height: min(subs-pop.list-height, 6 * subs-pop.row-pitch - 2px);
-                viewport-width: self.width;
-                viewport-height: subs-pop.list-height;
+                content-width: self.width;
+                content-height: subs-pop.list-height;
 
                 VerticalLayout {
-                    width: parent.viewport-width;
-                    height: parent.viewport-height;
+                    width: parent.content-width;
+                    height: parent.content-height;
                     spacing: 2px;
 
                     PopoverMenuItem {
@@ -409,7 +407,6 @@ export component PopoverLayer inherits Rectangle {
 
         audio-layout := VerticalLayout {
             padding: 6px;
-            spacing: 0px;
 
             HorizontalLayout {
                 height: 28px;
@@ -437,21 +434,25 @@ export component PopoverLayer inherits Rectangle {
 
             Flickable {
                 height: min(audio-pop.list-height, 6 * audio-pop.row-pitch - 2px);
-                viewport-width: self.width;
-                viewport-height: audio-pop.list-height;
+                content-width: self.width;
+                content-height: audio-pop.list-height;
 
                 VerticalLayout {
-                    width: parent.viewport-width;
-                    height: parent.viewport-height;
+                    width: parent.content-width;
+                    height: parent.content-height;
                     spacing: 2px;
 
-                    if root.audio-tracks.length == 0 : Text {
-                        x: 10px;
+                    if root.audio-tracks.length == 0 : HorizontalLayout {
                         height: 32px;
-                        text: "No audio tracks loaded";
-                        font-size: 12px;
-                        color: Theme.text-muted;
-                        vertical-alignment: center;
+                        padding-left: 10px;
+                        padding-right: 10px;
+
+                        Text {
+                            text: "No audio tracks loaded";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
                     }
 
                     for it in root.audio-tracks : PopoverMenuItem {
@@ -486,7 +487,6 @@ export component PopoverLayer inherits Rectangle {
 
         chapters-layout := VerticalLayout {
             padding: 6px;
-            spacing: 0px;
 
             HorizontalLayout {
                 height: 28px;
@@ -514,21 +514,25 @@ export component PopoverLayer inherits Rectangle {
 
             Flickable {
                 height: min(chapters-pop.list-height, 8 * chapters-pop.row-pitch - 2px);
-                viewport-width: self.width;
-                viewport-height: chapters-pop.list-height;
+                content-width: self.width;
+                content-height: chapters-pop.list-height;
 
                 VerticalLayout {
-                    width: parent.viewport-width;
-                    height: parent.viewport-height;
+                    width: parent.content-width;
+                    height: parent.content-height;
                     spacing: 2px;
 
-                    if root.chapters.length == 0 : Text {
-                        x: 10px;
+                    if root.chapters.length == 0 : HorizontalLayout {
                         height: 32px;
-                        text: "No chapters in this media";
-                        font-size: 12px;
-                        color: Theme.text-muted;
-                        vertical-alignment: center;
+                        padding-left: 10px;
+                        padding-right: 10px;
+
+                        Text {
+                            text: "No chapters in this media";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                        }
                     }
 
                     for it in root.chapters : PopoverMenuItem {

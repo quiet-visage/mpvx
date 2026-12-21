@@ -305,7 +305,6 @@ export component VideoPicker inherits Rectangle {
         height: root.bleed-h;
         source: root.bleed-a;
         image-fit: fill;
-        image-rendering: smooth;
         opacity: root.a-has ? (1.0 - root.b-mix) * Theme.bleed-strength : 0.0;
     }
     if Theme.ambient-enabled : Image {
@@ -314,7 +313,6 @@ export component VideoPicker inherits Rectangle {
         height: root.bleed-h;
         source: root.bleed-b;
         image-fit: fill;
-        image-rendering: smooth;
         opacity: root.b-has ? root.b-mix * Theme.bleed-strength : 0.0;
     }
     // Dissolve the bleed into the canvas (bottom only: the other edges are the window's).
@@ -514,7 +512,6 @@ export component VideoPicker inherits Rectangle {
                 width: parent.width;
                 height: root.stage-h;
                 text-x: root.pad-l + 24px;
-                text-bottom: 24px;
                 entry: root.hero[0];
                 still: root.hero-still;
                 has-still: root.has-hero-still;

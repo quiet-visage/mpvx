@@ -337,6 +337,7 @@ component ClientRowView inherits Rectangle {
         }
         if root.client.accounts == 0 : ConfirmButton {
             y: (parent.height - self.height) / 2;
+            height: self.preferred-height;
             text: "Remove";
             confirm-text: "Remove";
             confirmed => { CloudUi.client-action(root.client.id, "remove", ""); }

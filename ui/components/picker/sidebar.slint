@@ -134,7 +134,6 @@ export component PickerSidebar inherits GlassSurface {
     width: root.open ? Theme.sidebar-width : 0px;
     opacity: root.open ? 1.0 : 0.0;
     clip: true;
-    level: GlassLevel.Chrome;
     radius: Theme.sidebar-radius;
     // Blur only once the width animation has settled (§5.2.2, §7.3).
     blur-allowed: root.width == (root.open ? Theme.sidebar-width : 0px);
@@ -344,7 +343,6 @@ export component PickerSidebar inherits GlassSurface {
                     x: 8px;
                     width: parent.width - 16px;
                     height: 100%;
-                    single-line: true;
                     font-size: 13px;
                     color: Theme.text-primary;
                     vertical-alignment: center;
@@ -360,7 +358,7 @@ export component PickerSidebar inherits GlassSurface {
 
         if root.playlists.length > 0 : Flickable {
             height: min(root.playlists.length, 6) * 34px;
-            viewport-height: root.playlists.length * 34px;
+            content-height: root.playlists.length * 34px;
             VerticalLayout {
                 for pl in root.playlists : SidebarNavRow {
                     label: pl.name;

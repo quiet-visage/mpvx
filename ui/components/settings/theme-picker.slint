@@ -19,8 +19,6 @@ component ThemePreviewCard inherits Rectangle {
 
     card := Rectangle {
         y: touch.has-hover ? -2px : 0px;
-        width: 100%;
-        height: 100%;
         border-radius: 10px;
         background: root.selected ? Theme.glass-card-raised
             : touch.has-hover ? Theme.glass-hover : transparent;
@@ -340,7 +338,6 @@ export component ThemePicker inherits GlassSurface {
 
         PolaritySection {
             title: "Dark theme";
-            is-dark: true;
             active-polarity: Theme.dark;
             selected-index: root.dark-theme;
             default-name: ThemePresets.dark-palette(0).name;

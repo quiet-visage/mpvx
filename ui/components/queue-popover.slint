@@ -195,11 +195,11 @@ export component UpNextPopover inherits PopoverSurface {
 
         list := Flickable {
             height: min(root.list-rows, 10) * root.row-pitch - 2px;
-            viewport-height: root.list-rows * root.row-pitch - 2px;
+            content-height: root.list-rows * root.row-pitch - 2px;
             // Keep the highlighted (on open: the current) row in view.
-            viewport-y: root.highlight < 0 ? 0px
+            content-y: root.highlight < 0 ? 0px
                 : -clamp((root.highlight + 1) * root.row-pitch - self.height / 2, 0px,
-                         max(0px, self.viewport-height - self.height));
+                         max(0px, self.content-height - self.height));
             VerticalLayout {
                 spacing: 2px;
                 for r[i] in root.rows : QueueRowView {
