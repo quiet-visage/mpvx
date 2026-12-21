@@ -437,7 +437,8 @@ Video in a `SurfaceView` below a transparent Slint surface (`vo=gpu-next` with `
 
 ### 5.4 Audio, Fonts and mpv Profile
 
-- `ao=aaudio,opensles,audiotrack` filtered to what the libmpv build has; request audio focus through the Kotlin layer; pause on `ACTION_AUDIO_BECOMING_NOISY`.
+- `ao=audiotrack,opensles,aaudio` filtered to what the libmpv build has, AudioTrack first as in mpv-android; request audio focus through the Kotlin layer; pause on `ACTION_AUDIO_BECOMING_NOISY`.
+- Not AAudio first: a seek or file change while paused makes mpv's `ao_aaudio` flush the paused stream, and on the reference device `AAudioStream_getTimestamp` then returns `AAUDIO_ERROR_INVALID_STATE` on every callback. `ao_aaudio` keeps its last position, so the delay it reports grows as fast as audio plays and mpv's audio clock (`audio-pts`) stops. Sound continues while video and `time-pos` freeze, also after later seeks. Reproduced with libmpv alone (`vo=null`, `hwdec=no`); OpenSL ES and AudioTrack play on. `debug.mpvx.mpvopts=ao=aaudio` brings AAudio back for testing.
 - A short focus loss (`AUDIOFOCUS_LOSS_TRANSIENT`, a call) pauses, and playback resumes when focus comes back if it was playing and play/pause wasn't used meanwhile. Focus back while hidden without background audio: it resumes when the app is in front again. Headphones unplugged or a permanent focus loss (another player) stay paused.
 - Play state goes both ways as an explicit value, never a toggle: native reports `Player::wants_playing()` (a file that is opening counts as playing), and the PiP, notification and lock-screen buttons send play or pause (`AppControl::set_playing`), matching the button they drew. A double press, or a button drawn for an older state, can't undo itself.
 - libass fonts: no fontconfig. Bundle a fallback subtitle font in the APK, extract to `cache/fonts`, set `sub-fonts-dir`/`osd-fonts-dir`; `/system/fonts` as additional dir.

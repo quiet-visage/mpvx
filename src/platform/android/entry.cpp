@@ -84,7 +84,11 @@ void adjust_player_options(mpvx::PlayerOptions& opts) {
     opts.terminal_log = false; // stdout goes to logcat; mpv's own log via log_level
     opts.log_level = prop_or("mpvlog", "warn");
     opts.extra_options = {
-        {"ao", "aaudio,opensles,audiotrack"},
+        // AudioTrack first, as mpv-android does. With AAudio, a seek or file change while paused
+        // flushes the paused stream, after which AAudioStream_getTimestamp keeps failing
+        // (INVALID_STATE): mpv's ao_aaudio reuses its last position, the reported delay grows as
+        // fast as audio plays, and the audio clock stops. Sound goes on; video and time-pos freeze.
+        {"ao", "audiotrack,opensles,aaudio"},
         {"input-default-bindings", "no"},
         // Demuxer cache (§9): forward 64 MiB, back 16 MiB.
         {"demuxer-max-bytes", "64MiB"},
