@@ -41,7 +41,7 @@ import { PopoverLayer } from "components/popovers.slint";
 import { VideoPicker } from "components/picker/video-picker.slint";
 import { MiniPill } from "components/mini-pill.slint";
 import { MiniCornerGuides } from "components/mini-corner-guides.slint";
-import { GlassSurface, GlassLevel } from "components/glass-surface.slint";
+import { GlassSurface } from "components/glass-surface.slint";
 import { PopoverOrigin } from "components/popover-surface.slint";
 import { CloudUi, CloudAccountRow, CloudClientRow, BrowserFolderRow, BrowserPlaceRow, TransferRow, PlaylistEntryRow, LibraryFolderRow } from "cloud.slint";
 import { DriveBrowser } from "components/drive-browser.slint";
@@ -1431,7 +1431,6 @@ export component MainWindow inherits Window {
             width: reconnect-row.preferred-width;
             height: 40px;
             radius: 20px;
-            level: GlassLevel.Raised;
             accessible-role: AccessibleRole.groupbox;
             accessible-label: CloudUi.reconnect-email + " needs to sign in again";
             TouchArea {}

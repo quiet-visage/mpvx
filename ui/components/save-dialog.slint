@@ -8,7 +8,7 @@ import { CloudTextField, PrimaryButton, ModalCard } from "cloud-widgets.slint";
 // ("folder · email", Change…), playlist checklist, duplicate prompt.
 export component SaveDialog inherits ModalCard {
     card-width: 560px;
-    card-height: CloudUi.save-playlist.length > 0 ? 520px : 300px;
+    card-height: CloudUi.save-playlist.length > 0 ? 520px : body.preferred-height;
     title: "Save to Google Drive";
     dismissed => { CloudUi.save-cancel(); }
 
@@ -22,7 +22,7 @@ export component SaveDialog inherits ModalCard {
         }
     }
 
-    VerticalLayout {
+    body := VerticalLayout {
         padding: 16px;
         spacing: 10px;
         Text {

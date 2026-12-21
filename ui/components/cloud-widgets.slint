@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { GlassSurface, GlassLevel } from "glass-surface.slint";
+import { GlassSurface } from "glass-surface.slint";
 
 // Small building blocks shared by the Google Drive UI (docs/google-drive-spec.md §4.1, §6.7, §7).
 
@@ -30,7 +30,7 @@ export component CloudTextField inherits Rectangle {
         accepted => { root.accepted(self.text); }
     }
     if root.text == "" : Text {
-        x: 10px;
+        x: 12px;
         height: parent.height;
         text: root.placeholder;
         font-size: 12px;
@@ -46,7 +46,7 @@ export component PrimaryButton inherits Rectangle {
     callback clicked();
 
     width: label.preferred-width + 28px;
-    height: 30px;
+    height: 28px;
     border-radius: 6px;
     background: !root.enabled ? Theme.field-bg-disabled : touch.pressed ? Theme.field-bg-pressed : Theme.accent;
     opacity: touch.has-hover && root.enabled ? 0.9 : 1.0;
@@ -102,6 +102,8 @@ export component Avatar inherits Rectangle {
 }
 
 // Dimmed full-window scrim with a centered glass card; clicks outside call dismissed().
+// The card is chrome glass like the Open URL modal: blurred, or near-opaque without blur.
+// `Raised` is only the hover/selected tint of a surface and would let the page show through.
 export component ModalCard inherits Rectangle {
     in property <length> card-width: 520px;
     in property <length> card-height: 420px;
@@ -117,7 +119,6 @@ export component ModalCard inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: min(root.card-width, parent.width - 32px);
         height: min(root.card-height, parent.height - 32px);
-        level: GlassLevel.Raised;
         radius: Theme.card-radius-outer;
         accessible-role: AccessibleRole.groupbox;
         accessible-label: root.title;

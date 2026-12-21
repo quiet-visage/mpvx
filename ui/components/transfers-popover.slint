@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { CloudUi, TransferRow } from "../cloud.slint";
-import { GlassSurface, GlassLevel } from "glass-surface.slint";
+import { GlassSurface } from "glass-surface.slint";
 import { SecondaryButton } from "settings/buttons.slint";
 
 // Transfers UI (docs/google-drive-spec.md §7.12): a header pill with an aggregate ring and count
@@ -181,7 +181,6 @@ export component TransfersPopover inherits Rectangle {
     GlassSurface {
         width: 100%;
         height: 100%;
-        level: GlassLevel.Raised;
         radius: Theme.card-radius-outer;
     }
     TouchArea {}

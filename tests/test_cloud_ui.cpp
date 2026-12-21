@@ -14,6 +14,7 @@
 #endif
 #include <slint-testing.h>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 using namespace mpvx;
@@ -341,4 +342,37 @@ TEST_CASE("Drive folder browser: reopening ignores replies meant for the closed 
     REQUIRE(h.pump_until([&] { return g.get_browser_places()->row_count() >= 3; }));
     h.pump_until([] { return false; }, std::chrono::seconds(1));
     REQUIRE(g.get_browser_places()->row_count() == 3);
+}
+
+TEST_CASE("Save to Google Drive: the card fits its content and grows for a playlist", "[ui][cloud]") {
+    UiHarness h;
+    h.ui->window().set_size(slint::LogicalSize({1280.f, 800.f}));
+    h.g_ui().set_save_target("mpvx · me@example.com");
+    h.g_ui().set_save_open(true);
+    h.pump();
+    auto card_height = [&] {
+        for (const auto& e : slint::testing::ElementHandle::find_by_accessible_label(h.ui, "Save to Google Drive")) {
+            if (e.accessible_role() == slint::language::AccessibleRole::Groupbox) return e.size().height;
+        }
+        FAIL("no Save to Google Drive card");
+        return 0.f;
+    };
+    REQUIRE(h.buttons("Save") == 1);
+    REQUIRE(h.buttons("Cancel") == 1);
+    // Title, URL field, target row and buttons: no fixed-height gap under the target row.
+    const float single = card_height();
+    CHECK(single > 120.f);
+    CHECK(single < 220.f);
+
+    // A status line makes the card taller instead of squeezing the rows.
+    h.g_ui().set_save_status("Checking the link…");
+    h.pump();
+    CHECK(card_height() > single);
+
+    auto rows = std::make_shared<slint::VectorModel<PlaylistEntryRow>>();
+    for (int i = 0; i < 12; ++i) rows->push_back({slint::SharedString("Video " + std::to_string(i)), true});
+    h.g_ui().set_save_playlist(rows);
+    h.g_ui().set_save_playlist_title("Playlist");
+    h.pump();
+    CHECK(card_height() == Catch::Approx(520.f));
 }
