@@ -402,11 +402,11 @@ All Android build tasks inherit `JOBS` (default 2) and export it to every tool: 
 
 | Event | Required behaviour |
 | :--- | :--- |
-| `onPause` | Flush watch history **durably**; hide controls; if not in PiP and background playback is off, pause mpv. |
+| `onPause` | Flush watch history **durably**; hide controls; if not in PiP and background playback is off, pause mpv. This pauses whatever was asked for, not only what mpv has confirmed: a file still opening, or a play tap on its way, must not start once the app is hidden. A running Autoplay countdown stops (the end HUD stays). Coming back leaves playback paused. |
 | `onStop` / surface destroyed | Slint emits `RenderingTeardown`: free mpv GL render context and FBO textures. mpv keeps decoding audio if background playback is on (foreground service + MediaSession), otherwise stays paused. |
 | Surface re-created | `RenderingSetup`: recreate mpv GL context; force redraw of current frame. |
 | Process death | No destructors run. Watch history already persists on pause and periodically (watch-history spec §5.7); playlists/queue/config writes are already atomic. State that only lives in memory (current queue position, open view) is snapshotted on `onStop` into `state.toml`. |
-| Rotation / resize / fold | Manifest `configChanges` handles orientation, screenSize, smallestScreenSize, screenLayout, density; no activity recreation. |
+| Rotation / resize / fold | Manifest `configChanges` handles orientation, screenSize, smallestScreenSize, screenLayout, density, keyboard, navigation, uiMode, fontScale, locale, layoutDirection, colorMode and touchscreen; no activity recreation, so none of these interrupts playback. |
 | Low memory (`onTrimMemory`) | Drop thumbnail caches, shrink demuxer cache. |
 
 ### 5.3 Video Pipeline (C9–C11)
@@ -432,12 +432,14 @@ Video in a `SurfaceView` below a transparent Slint surface (`vo=gpu-next` with `
 - Backend selection moves out of portable `renderer_policy.cpp` into `src/platform/linux/backend_winit.cpp`; Android always uses the Slint Android backend.
 - Tier ladder on Android: Skia-GL → FemtoVG-GL → Software UI; video GL → video SW. Phase 1 ships Skia-GL only (`SLINT_FEATURE_RENDERER_SKIA_OPENGL`, §4.2).
 - Playback starts only after mpv's render context exists (`GlVideoRenderer::set_ready_callback`), because `vo=libmpv` needs one. The file opens paused and starts 500 ms after the first painted frame: the first paint (shader compilation, texture setup) takes about 100 ms, and starting immediately cost 1–6 dropped frames.
-- Freeing the render context on `RenderingTeardown` (app in background) makes mpv deselect the video track. `set_lost_callback` saves `vid`, and the ready callback selects it again once a new context exists. `video-reload` alone does not bring video back.
+- On `RenderingTeardown` (app in background, screen locked) `set_lost_callback` sets `vid=no` before the render context is freed. mpv runs requests in order, so the track is off before the video output goes away. Freed with the track still selected, mpv counts it as a failed track and ends a file that has no audio ("nothing to play"). The ready callback sets `vid` back to its startup option (normally `auto`) once a new context exists. It does not read `vid` back before the loss: on a quick lock/unlock the second loss read `no` and the video never came back, and the file may have changed while hidden. `video-reload` alone does not bring video back.
 - The re-exec crash guard is replaced on Android by a **persisted guard**: write `renderer-guard` (tier, timestamp) before first frame, delete on confirmed first frame; if present at next launch, demote one tier and show a notice.
 
 ### 5.4 Audio, Fonts and mpv Profile
 
 - `ao=aaudio,opensles,audiotrack` filtered to what the libmpv build has; request audio focus through the Kotlin layer; pause on `ACTION_AUDIO_BECOMING_NOISY`.
+- A short focus loss (`AUDIOFOCUS_LOSS_TRANSIENT`, a call) pauses, and playback resumes when focus comes back if it was playing and play/pause wasn't used meanwhile. Focus back while hidden without background audio: it resumes when the app is in front again. Headphones unplugged or a permanent focus loss (another player) stay paused.
+- Play state goes both ways as an explicit value, never a toggle: native reports `Player::wants_playing()` (a file that is opening counts as playing), and the PiP, notification and lock-screen buttons send play or pause (`AppControl::set_playing`), matching the button they drew. A double press, or a button drawn for an older state, can't undo itself.
 - libass fonts: no fontconfig. Bundle a fallback subtitle font in the APK, extract to `cache/fonts`, set `sub-fonts-dir`/`osd-fonts-dir`; `/system/fonts` as additional dir.
 - `ytdl=no` (C24); `input-default-bindings=no` (unchanged); `demuxer-max-bytes`/`demuxer-max-back-bytes` from `platform::defaults()`.
 - `profile=fast` by default. mpv's default scalers cost about 5 ms per 1080p frame on the Mali-G68 reference device, and with them a 1080p60 clip dropped about 50 frames in 30 s. With `fast`, `mpv_render_context_render` averages about 4 ms.
@@ -778,7 +780,7 @@ Still needs touch input (maintainer): the steps below.
 Prerequisites taken from Phase 0:
 
 - `main.cpp` → `src/app/app_run.cpp` (`app::run(AppPorts&, const AppArgs&)`), `src/platform/linux/main.cpp` (renderer policy, CLI) and `src/platform/android/entry.cpp` (Android ports). Android now runs the whole app: library, settings, queue, playlists.
-- `AppPorts` differs from §3.5. Platform → app: `boot_renderer` (desktop only), `adjust_player_options`, `register_protocols`, `source_factory`, `touch_mode`. App → platform: `playing_changed`, `video_aspect_changed`, `player_view_changed`, `adjust_brightness`. Platform → running app: `AppControl` (`open`, `app_paused`, `app_stopped`, `trim_memory`, `pip_changed`, `pause`, `toggle_pause`, `default_root_changed`). The picker and URL opener stay link-time ports.
+- `AppPorts` differs from §3.5. Platform → app: `boot_renderer` (desktop only), `adjust_player_options`, `register_protocols`, `source_factory`, `touch_mode`. App → platform: `playing_changed`, `video_aspect_changed`, `player_view_changed`, `adjust_brightness`. Platform → running app: `AppControl` (`open`, `app_paused`, `app_stopped`, `trim_memory`, `pip_changed`, `pause`, `set_playing`, `default_root_changed`). The picker and URL opener stay link-time ports.
 - `app::VideoOutput`: one interface over `VideoRenderer` (desktop) and `GlVideoRenderer` (Android). `GlVideoRenderer` gained output gating (`set_output_enabled`, `render_latest`) and a per-frame callback for `has-video`.
 - `@platform` Slint path and `platform::debug_flag` (§14.2).
 
@@ -798,8 +800,8 @@ Phase 2 scope:
 | Insets, Back, IME (§8.4, §8.5) | From Slint's Android backend, not Kotlin: `Window.safe-area-insets` (the window shell is inset in touch mode), `Key.Back` (handled as the Back action in `KeyController`; unhandled, the activity finishes), and the soft keyboard. |
 | PiP (§8.6) | Auto-enter on API 31+ (`onUserLeaveHint` below), aspect from the video, a play/pause remote action. The in-window mini player stays; in PiP only the video is drawn (`in-pip`). |
 | Keep screen on (§9) | Only while playing. |
-| Audio (§5.4) | Audio focus requested on play; focus loss and `ACTION_AUDIO_BECOMING_NOISY` pause. |
-| Background audio (§5.4) | `playback.background_audio` (Android only, off by default): locking the screen or leaving the app keeps the sound playing. Off: a headphones button in the player controls does it once (resumes a paused video, holds off PiP, `moveTaskToBack`) until the app is back in front. While hidden, `PlaybackService` (foreground service, `mediaPlayback`) keeps the process from being frozen; its `MediaSession` gives the notification and lock screen play/pause. The video track is released with the surface and reselected on return. Swiping the app from Recents stops playback. |
+| Audio (§5.4) | Audio focus requested on play; focus loss and `ACTION_AUDIO_BECOMING_NOISY` pause; after a short loss (a call) playback resumes. |
+| Background audio (§5.4) | `playback.background_audio` (Android only, off by default): locking the screen or leaving the app keeps the sound playing. Off: a headphones button in the player controls does it once (resumes a paused video, holds off PiP, `moveTaskToBack`) until the app is back in front. While hidden, `PlaybackService` (foreground service, `mediaPlayback`) keeps the process from being frozen; its `MediaSession` gives the notification and lock screen play/pause. Its title and play state live in the service's companion, so changes made while it starts are kept, and a stop that comes before `startForeground` runs right after it. The video track is switched off with the surface and back on on return (§5.3.4). Swiping the app from Recents stops playback. |
 | Subtitle fonts (§5.4) | No bundled font: the pinned libass uses fontconfig, so `fonts_android.cpp` writes a `fonts.conf` for `/system/fonts` (cache under `cacheDir`) and sets `FONTCONFIG_FILE`. |
 | T-contract (§11.1) | `tests/platform/contract/test_ports_contract.cpp` (paths, debug switches), run by `task test` and `task android:test`. The test binary sets app directories under `$TMPDIR`. |
 | Tasks | `android:open FILE=…` and `android:process-death`, both `[interactive]`. |

@@ -40,10 +40,12 @@ struct AppControl {
     std::function<void()> trim_memory;
     // Picture-in-picture entered or left (spec §8.6).
     std::function<void(bool in_pip)> pip_changed;
-    // Pauses playback (headphones unplugged, audio focus lost; spec §5.4).
+    // Pauses playback (headphones unplugged, audio focus lost; spec §5.4); stops an autoplay
+    // countdown too.
     std::function<void()> pause;
-    // Play/pause (picture-in-picture action).
-    std::function<void()> toggle_pause;
+    // Play (true) or pause (false): picture-in-picture, notification and lock-screen buttons,
+    // audio focus regained. A no-op when already in that state or nothing is loaded.
+    std::function<void(bool playing)> set_playing;
     // The platform's default library root changed (media permission granted): the library is
     // rebuilt if it uses the default root.
     std::function<void()> default_root_changed;

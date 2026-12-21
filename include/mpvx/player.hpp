@@ -131,8 +131,14 @@ public:
     [[nodiscard]] bool is_buffering() const noexcept;
     [[nodiscard]] PlaybackState state() const noexcept;
     // True once a pause has been requested (pause()) or observed, even before mpv confirms
-    // it; false once a resume has been requested or observed.
+    // it; false once a resume has been requested or observed. While a request is still on its
+    // way to mpv, mpv's own reports of `pause` are ignored, so a report of an older request
+    // can't undo a newer one (rapid play/pause taps).
     [[nodiscard]] bool is_paused() const noexcept;
+    // What the play/pause button shows: a file is loaded or opening and isn't paused. Unlike
+    // state(), it already includes requests mpv hasn't applied yet, and it is true while a file
+    // opens (state() is Idle until MPV_EVENT_FILE_LOADED).
+    [[nodiscard]] bool wants_playing() const noexcept;
     // mpv's `idle-active`: no file is loaded or loading. Unlike PlaybackState::Idle (which
     // is also reported between playlist entries on END_FILE), this means playback is over.
     [[nodiscard]] bool is_idle_active() const noexcept;
@@ -172,6 +178,10 @@ private:
     void clear_start_option_after_resume();  // event thread (§4.3)
     void sync_effective_playlist_item(std::string_view item_path);  // event thread (§4.4)
     void maybe_report_eof();  // event thread
+    // Sets paused_ and sends `pause` to mpv, counted until mpv replies.
+    Result<void> request_pause(bool paused);
+    void on_pause_reply();                 // event thread
+    void adopt_observed_pause(bool paused);  // event thread
 
     mpv_handle* mpv_{nullptr};
     std::atomic<bool> running_{false};
@@ -210,6 +220,9 @@ private:
     bool eof_notified_{false};
     bool eof_observed_{false};
     bool pause_observed_{false};
+    // `pause` requests sent to mpv whose reply hasn't arrived; paused_ is written under the lock.
+    std::mutex pause_mutex_;
+    int pause_requests_in_flight_{0};
     bool resume_fallback_seek_{false};  // event thread only: waiting for fallback seek's MPV_EVENT_SEEK
     std::atomic<double> pending_resume_sec_{-1.0};
     std::atomic<bool> resume_in_flight_{false};

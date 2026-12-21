@@ -151,7 +151,7 @@ enum class NativeEvent : int {
     PipChanged = 3,       // arg: in picture-in-picture
     MediaPermission = 4,  // arg: READ_MEDIA_VIDEO granted
     AudioInterrupted = 5, // ACTION_AUDIO_BECOMING_NOISY or audio focus loss: pause
-    TogglePause = 6,      // picture-in-picture play/pause action
+    SetPlaying = 6,       // arg: play (true) or pause; PiP/notification buttons, focus regained
 };
 
 extern "C" JNIEXPORT void JNICALL Java_dev_mpvx_android_MpvxActivity_nativeOnEvent(JNIEnv* /*env*/, jobject /*self*/,
@@ -195,9 +195,9 @@ extern "C" JNIEXPORT void JNICALL Java_dev_mpvx_android_MpvxActivity_nativeOnEve
                 if (c.pause) c.pause();
             });
             break;
-        case NativeEvent::TogglePause:
-            post_to_app([](mpvx::app::AppControl& c) {
-                if (c.toggle_pause) c.toggle_pause();
+        case NativeEvent::SetPlaying:
+            post_to_app([flag](mpvx::app::AppControl& c) {
+                if (c.set_playing) c.set_playing(flag);
             });
             break;
     }

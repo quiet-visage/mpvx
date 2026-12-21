@@ -54,6 +54,10 @@ public:
     void dismiss();
     // "Play next" clicked (also skips a running countdown).
     void play_next_now();
+    // The app left the foreground and playback must stop there (Android, background audio off):
+    // the countdown stops and the HUD stays. Autoplay doesn't start it again by itself until the
+    // next end; a queue update meanwhile only refreshes the HUD.
+    void cancel_countdown();
 
     [[nodiscard]] bool ended() const noexcept { return ended_; }
     [[nodiscard]] bool counting_down() const noexcept { return counting_; }
@@ -73,6 +77,7 @@ private:
     bool ended_ = false;
     bool dismissed_ = false;
     bool counting_ = false;
+    bool held_ = false;  // cancel_countdown(): no automatic restart until the next end
     int elapsed_ms_ = 0;
     int total_ms_ = 0;
 };

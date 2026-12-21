@@ -604,8 +604,17 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         *playing_reported = playing;
         hook(playing);
     };
+    // The play/pause button and the platform show what was asked for (Player::wants_playing),
+    // not mpv's last report: a tap shows at once, a file that is opening shows as playing, and a
+    // second tap or a notification action can't act on a stale state. GUI thread.
+    auto publish_playing = [ui_weak, player, report_playing]() {
+        MPVX_ASSERT_GUI_THREAD();
+        const bool playing = player->wants_playing();
+        if (auto ui = ui_weak.lock()) (*ui)->set_is_playing(playing);
+        report_playing(playing);
+    };
     callbacks.on_state_changed = [ui_weak, player, renderer, mini, end_hud, flush_progress_and_frame,
-                                  report_playing](mpvx::PlaybackState state) {
+                                  publish_playing](mpvx::PlaybackState state) {
         if (state == mpvx::PlaybackState::Paused) {
             flush_progress_and_frame(true);
         }
@@ -614,12 +623,11 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             // and any resize redraws away from the UI until the next video is configured.
             renderer->suspend_output();
         }
-        slint::invoke_from_event_loop([ui_weak, player, mini, end_hud, report_playing]() {
+        slint::invoke_from_event_loop([ui_weak, player, mini, end_hud, publish_playing]() {
             if (auto ui_opt = ui_weak.lock()) {
                 auto ui = *ui_opt;
                 const auto latest = player->state();
-                ui->set_is_playing(latest == mpvx::PlaybackState::Playing);
-                report_playing(latest == mpvx::PlaybackState::Playing);
+                publish_playing();
                 // Playing again (replay, Space in the tile) leaves the end (§4.3).
                 if (latest == mpvx::PlaybackState::Playing && end_hud->ended()) end_hud->reset();
                 if (latest == mpvx::PlaybackState::Idle) {
@@ -752,7 +760,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     auto load_drive_sidecars = []() {};
 #endif
     // A failed open (mpv END_FILE with an error): the Drive layer knows the precise reason (§5.6).
-    callbacks.on_error = [settings_weak, active_media_path, ui_weak, player, mini
+    callbacks.on_error = [settings_weak, active_media_path, ui_weak, player, mini, publish_playing
 #if MPVX_HAS_CLOUD
                           , cloud
 #endif
@@ -772,6 +780,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             }
 #endif
             if (auto s = settings_weak.lock()) s->show_notice(msg);
+            publish_playing();
             // Nothing left to watch: back to the library instead of a blank player (the toast
             // says why). A file started since then is opening, so it stays put.
             if (auto ui = ui_weak.lock(); ui && (*ui)->get_view_mode() == AppViewMode::Player &&
@@ -914,10 +923,13 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         const bool background_audio = config_store->config().playback.background_audio;
         main_window->set_background_audio_button(ports.play_audio_in_background && !background_audio);
         if (ports.background_audio_changed) ports.background_audio_changed(background_audio);
-        main_window->on_background_audio_clicked([player, hook = ports.play_audio_in_background]() {
+        main_window->on_background_audio_clicked([player, publish_playing, hook = ports.play_audio_in_background]() {
             if (!hook) return;
             // "Play just the audio": a paused video starts playing as it goes to the background.
-            if (player->state() == mpvx::PlaybackState::Paused) (void)player->toggle_pause();
+            if (!player->wants_playing() && (player->is_file_loaded() || player->is_opening())) {
+                (void)player->play();
+                publish_playing();
+            }
             hook();
         });
     }
@@ -930,14 +942,17 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     player->set_callbacks(std::move(callbacks));
 
     // --- Bind UI Callbacks -> Player & Window Actions ---
-    main_window->on_play_pause_clicked([player, ui_weak]() {
-        if (player->state() == mpvx::PlaybackState::Idle) {
+    main_window->on_play_pause_clicked([player, ui_weak, publish_playing]() {
+        // Nothing loaded or opening: Play asks what to open. A file that is still opening (state
+        // Idle until it loads) pauses and resumes like a loaded one.
+        if (!player->is_file_loaded() && !player->is_opening()) {
             if (auto ui_opt = ui_weak.lock()) {
                 (*ui_opt)->set_active_popover(ActivePopover::OpenUrlModal);
             }
             return;
         }
         (void)player->toggle_pause();
+        publish_playing();
     });
 
     main_window->on_stop_clicked([player, renderer, library, ui_weak, flush_progress_and_frame]() {
@@ -1074,7 +1089,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         bool keep_surface = false;
     };
     auto start_playback = [player, library, ui_weak, mini, active_media_path, config_store, picker_ui, queue,
-                           sync_queue_ui, end_hud, flush_progress_and_frame](const std::string& target, StartOptions opts) {
+                           sync_queue_ui, end_hud, flush_progress_and_frame, publish_playing](const std::string& target, StartOptions opts) {
         MPVX_ASSERT_GUI_THREAD();
         if (target.empty()) return;
 
@@ -1093,6 +1108,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
                 (void)player->seek(0.0, true);
                 (void)player->play();
             }
+            publish_playing();
             return;
         }
 
@@ -1172,6 +1188,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         }
         (void)player->load_file(target);
         (void)player->play();
+        publish_playing();
         (*sync_queue_ui)();
     };
 
@@ -1528,16 +1545,24 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     if (ports.on_ready) {
         mpvx::app::AppControl control;
         control.open = open_external;
-        control.app_paused = [player, flush_progress_and_frame](bool keep_playing) {
+        // Playback stops here, whatever mpv has confirmed so far: a file still opening or a play
+        // request on its way would otherwise start in the background. The autoplay countdown
+        // stops too, so the next video doesn't start while the app is hidden.
+        auto stop_playing = [player, end_hud, publish_playing]() {
+            if (player->wants_playing()) (void)player->pause();
+            end_hud->cancel_countdown();
+            publish_playing();
+        };
+        control.app_paused = [player, flush_progress_and_frame, stop_playing](bool keep_playing) {
             const auto snap = player->progress_snapshot();
             std::println(stderr, "[mpvx] app paused (keep playing: {}): progress {:.1f}/{:.1f} s{}", keep_playing,
                          snap.position_sec, snap.duration_sec, snap.can_record ? "" : " (not recordable)");
             flush_progress_and_frame(true);
-            if (!keep_playing && player->state() == mpvx::PlaybackState::Playing) (void)player->pause();
+            if (!keep_playing) stop_playing();
         };
-        control.app_stopped = [player, flush_progress_and_frame, write_state_now](bool keep_playing) {
+        control.app_stopped = [flush_progress_and_frame, write_state_now, stop_playing](bool keep_playing) {
             std::println(stderr, "[mpvx] app stopped (keep playing: {}): writing progress and state", keep_playing);
-            if (!keep_playing && player->state() == mpvx::PlaybackState::Playing) (void)player->pause();
+            if (!keep_playing) stop_playing();
             flush_progress_and_frame(false);
             write_state_now();
         };
@@ -1552,11 +1577,15 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
                 if (in_pip) (*ui)->set_active_popover(ActivePopover::None);
             }
         };
-        control.pause = [player]() {
-            if (player->state() == mpvx::PlaybackState::Playing) (void)player->pause();
-        };
-        control.toggle_pause = [player]() {
-            if (player->state() != mpvx::PlaybackState::Idle) (void)player->toggle_pause();
+        control.pause = stop_playing;
+        // An explicit target, not a toggle: a double press or a stale button can't undo itself.
+        control.set_playing = [player, publish_playing](bool playing) {
+            if (playing) {
+                if (!player->wants_playing() && (player->is_file_loaded() || player->is_opening())) (void)player->play();
+            } else if (player->wants_playing()) {
+                (void)player->pause();
+            }
+            publish_playing();
         };
         control.default_root_changed = [library, config_store, ui_weak]() {
             library->set_roots(config_store->config().library.roots);

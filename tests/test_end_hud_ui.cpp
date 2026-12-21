@@ -137,6 +137,32 @@ TEST_CASE("Autoplay countdown plays next when it runs out; switching off cancels
     REQUIRE(h.played_next == 2);
 }
 
+TEST_CASE("Leaving the app cancels a countdown; the HUD stays and nothing plays", "[ui][endhud]") {
+    Harness h;
+    h.autoplay = true;
+    h.delay = 3;
+    h.hud->on_eof();
+    advance_ms(1000);
+    REQUIRE(h.ui->get_end_hud_counting());
+
+    h.hud->cancel_countdown();
+    REQUIRE_FALSE(h.ui->get_end_hud_counting());
+    REQUIRE(h.ui->get_end_hud_visible());
+    advance_ms(5000);
+    REQUIRE(h.played_next == 0);
+    // A queue update while hidden doesn't start it again.
+    h.hud->on_queue_changed();
+    REQUIRE_FALSE(h.ui->get_end_hud_counting());
+    advance_ms(5000);
+    REQUIRE(h.played_next == 0);
+
+    // Back in the app the HUD still offers Play next, and the next end counts down again.
+    h.hud->play_next_now();
+    REQUIRE(h.played_next == 1);
+    h.hud->on_eof();
+    REQUIRE(h.ui->get_end_hud_counting());
+}
+
 TEST_CASE("Switching Autoplay on while the HUD waits plays next right away", "[ui][endhud]") {
     Harness h;
     h.hud->on_eof();

@@ -23,11 +23,15 @@ import android.util.Log
  *
  * MpvxActivity starts it in onStop and stops it in onStart. Playback itself stays in the
  * native player; the controls go back through MpvxActivity.
+ *
+ * Title and play state live in the companion, written by the activity whether or not the
+ * service is up yet, so a change made while it starts isn't lost. Stopping before the service
+ * reached startForeground() is deferred to onStartCommand: Android ends the app when a service
+ * started with startForegroundService() goes away before that.
  */
 class PlaybackService : Service() {
     private var session: MediaSession? = null
-    private var title = ""
-    private var playing = true
+    private var foreground = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -54,12 +58,9 @@ class PlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            // Notification button below API 33 (the media session drives it from 33 on).
-            ACTION_TOGGLE -> MpvxActivity.setPlayingFromRemote(!playing)
-            else -> {
-                title = intent?.getStringExtra(EXTRA_TITLE).orEmpty()
-                playing = intent?.getBooleanExtra(EXTRA_PLAYING, true) ?: true
-            }
+            // Notification buttons below API 33 (the media session drives them from 33 on).
+            ACTION_PLAY -> MpvxActivity.setPlayingFromRemote(true)
+            ACTION_PAUSE -> MpvxActivity.setPlayingFromRemote(false)
         }
         val notification = refresh()
         try {
@@ -68,33 +69,43 @@ class PlaybackService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            foreground = true
         } catch (e: Exception) {
             // ForegroundServiceStartNotAllowedException and the like: audio still plays until
             // the system freezes the process.
             Log.w(TAG, "background audio service: $e")
             stopSelf()
+            return START_NOT_STICKY
         }
+        // The app came back (or the button belongs to an old notification) before this ran.
+        if (!wanted) stopNow()
         return START_NOT_STICKY
     }
 
     // Swiped away from Recents: nothing is left to bring the player back, so playback stops.
     override fun onTaskRemoved(rootIntent: Intent?) {
         MpvxActivity.setPlayingFromRemote(false)
-        stopSelf()
+        wanted = false
+        stopNow()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
-        current = null
+        if (current === this) current = null
+        foreground = false
         session?.release()
         session = null
         super.onDestroy()
     }
 
-    private fun update(newTitle: String?, newPlaying: Boolean?) {
-        newTitle?.let { title = it }
-        newPlaying?.let { playing = it }
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, refresh())
+    private fun stopNow() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        foreground = false
+        stopSelf()
+    }
+
+    private fun showState() {
+        if (foreground) getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, refresh())
     }
 
     /** Updates the media session and returns the matching notification. */
@@ -107,9 +118,11 @@ class PlaybackService : Service() {
                 .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
                 .build(),
         )
-        val toggle = PendingIntent.getService(
-            this, 0, Intent(this, PlaybackService::class.java).setAction(ACTION_TOGGLE),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        // Pause while playing, Play while paused: each its own intent, never a toggle.
+        val button = PendingIntent.getService(
+            this, if (playing) 1 else 0,
+            Intent(this, PlaybackService::class.java).setAction(if (playing) ACTION_PAUSE else ACTION_PLAY),
+            PendingIntent.FLAG_IMMUTABLE,
         )
         val label = if (playing) "Pause" else "Play"
         val icon = Icon.createWithResource(this, if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
@@ -120,7 +133,7 @@ class PlaybackService : Service() {
             .setContentIntent(openAppIntent())
             .setOngoing(playing)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .addAction(Notification.Action.Builder(icon, label, toggle).build())
+            .addAction(Notification.Action.Builder(icon, label, button).build())
             .setStyle(Notification.MediaStyle().setMediaSession(session?.sessionToken).setShowActionsInCompactView(0))
             .build()
     }
@@ -133,31 +146,38 @@ class PlaybackService : Service() {
         private const val TAG = "mpvx"
         private const val CHANNEL = "background_audio"
         private const val NOTIFICATION_ID = 1
-        private const val ACTION_TOGGLE = "dev.mpvx.android.TOGGLE"
-        private const val EXTRA_TITLE = "title"
-        private const val EXTRA_PLAYING = "playing"
+        private const val ACTION_PLAY = "dev.mpvx.android.PLAY"
+        private const val ACTION_PAUSE = "dev.mpvx.android.PAUSE"
 
         // Main thread only.
         private var current: PlaybackService? = null
+        private var title = ""
+        private var playing = true
+        private var wanted = false  // between start() and stop()
 
         fun start(context: Context, title: String, playing: Boolean) {
-            val intent = Intent(context, PlaybackService::class.java)
-                .putExtra(EXTRA_TITLE, title)
-                .putExtra(EXTRA_PLAYING, playing)
+            this.title = title
+            this.playing = playing
+            wanted = true
             try {
-                context.startForegroundService(intent)
+                context.startForegroundService(Intent(context, PlaybackService::class.java))
             } catch (e: Exception) {
+                wanted = false
                 Log.w(TAG, "background audio service: $e")
             }
         }
 
-        fun stop(context: Context) {
-            if (current != null) context.stopService(Intent(context, PlaybackService::class.java))
+        /** Safe at any time; a service still starting stops once it is in the foreground. */
+        fun stop(@Suppress("UNUSED_PARAMETER") context: Context) {
+            wanted = false
+            current?.let { if (it.foreground) it.stopNow() }
         }
 
-        /** Keeps the notification and lock screen controls in step; no-op when not running. */
+        /** Keeps the notification and lock screen controls in step, also before the service is up. */
         fun update(title: String? = null, playing: Boolean? = null) {
-            current?.update(title, playing)
+            title?.let { this.title = it }
+            playing?.let { this.playing = it }
+            current?.showState()
         }
     }
 }

@@ -33,7 +33,8 @@ struct VideoOutput::Impl {
     std::unique_ptr<mpvx::GlVideoRenderer> renderer;
     bool ready{false};                         // GUI thread
     std::vector<std::function<void()>> queued; // GUI thread: when_ready() callers before ready
-    std::string saved_vid;                     // GUI thread: video track released with the surface
+    std::string restore_vid;                   // `vid` to select with a new context: the startup option
+    bool released{false};                      // GUI thread: vid=no was sent with the lost surface
     slint::Timer ready_timeout;
 
     void run_queued() {
@@ -66,14 +67,24 @@ std::shared_ptr<VideoOutput> VideoOutput::create(mpv_handle* mpv, slint::Compone
         });
     });
 
+    // Read once, before any request below changes it: usually "auto".
+    impl.restore_vid = mpv_string(mpv, "options/vid");
+    if (impl.restore_vid.empty()) impl.restore_vid = "auto";
+
     std::weak_ptr<VideoOutput> weak = self;
-    // Freeing the render context (app backgrounded, surface destroyed) makes mpv deselect the
-    // video track; the ready callback selects it again once a new context exists (§5.3.4).
+    // The surface goes away (app backgrounded, screen locked) and the render context with it
+    // (§5.3.4). The video track is switched off first: mpv runs requests in order, so this
+    // happens before freeing the context stops the video output. Stopped with the track still
+    // selected, mpv counts it as a failed track and ends a file that has no audio ("nothing to
+    // play"). vid=no also keeps a file opened meanwhile (background audio) from starting video.
     impl.renderer->set_lost_callback([weak] {
         auto s = weak.lock();
         if (!s) return;
-        s->impl_->saved_vid = mpv_string(s->impl_->mpv, "vid");
-        std::println("[mpvx] GL surface lost: video track '{}' released", s->impl_->saved_vid);
+        Impl& i = *s->impl_;
+        const char* no = "no";  // mpv copies the value before returning
+        (void)mpv_set_property_async(i.mpv, 0, "vid", MPV_FORMAT_STRING, static_cast<void*>(&no));
+        i.released = true;
+        std::println("[mpvx] GL surface lost: video track released");
     });
     impl.renderer->set_ready_callback([weak] {
         auto s = weak.lock();
@@ -85,10 +96,12 @@ std::shared_ptr<VideoOutput> VideoOutput::create(mpv_handle* mpv, slint::Compone
             i.run_queued();
             return;
         }
-        if (!i.saved_vid.empty() && i.saved_vid != "no") {
-            std::println("[mpvx] render context recreated: selecting video track {} again", i.saved_vid);
-            const char* vid = i.saved_vid.c_str(); // mpv copies the value before returning
-            (void)mpv_set_property_async(i.mpv, 0, "vid", MPV_FORMAT_STRING, &vid);
+        // Not the value from before the loss: reading it back raced with a quick lock/unlock (a
+        // second loss read "no" and the video never came back), and the file may have changed.
+        if (std::exchange(i.released, false)) {
+            std::println("[mpvx] render context recreated: selecting video again (vid={})", i.restore_vid);
+            const char* vid = i.restore_vid.c_str();
+            (void)mpv_set_property_async(i.mpv, 0, "vid", MPV_FORMAT_STRING, static_cast<void*>(&vid));
         }
     });
 

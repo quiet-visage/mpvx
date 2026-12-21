@@ -13,6 +13,12 @@
 
 namespace mpvx {
 
+namespace {
+// reply_userdata of mpv's replies to the player's own `pause` set and the read that follows.
+constexpr uint64_t kPauseSetReply = 0x70617573;  // "paus"
+constexpr uint64_t kPauseGetReply = 0x70617567;  // "paug"
+} // namespace
+
 std::vector<MediaTrack> parse_track_list_node(const mpv_node& root) {
     std::vector<MediaTrack> result;
     if (root.format != MPV_FORMAT_NODE_ARRAY || !root.u.list) {
@@ -279,7 +285,6 @@ Result<void> Player::load_file(std::string_view path) {
 
     file_loaded_.store(false, std::memory_order_release);
     eof_reached_.store(false, std::memory_order_release);
-    paused_.store(false, std::memory_order_release);
     paused_for_cache_.store(false);
     seeking_.store(false);
     opening_.store(true, std::memory_order_release);
@@ -306,8 +311,7 @@ Result<void> Player::load_file(std::string_view path) {
     }
     recompute_buffering_state();
 
-    int pause_val = 0;
-    (void)mpv_set_property_async(mpv_, 0, "pause", MPV_FORMAT_FLAG, &pause_val);
+    (void)request_pause(false);
 
     std::string path_str(path);
     // A stream_cb stream isn't flagged as a network stream, so cache=auto would leave the
@@ -348,20 +352,53 @@ Result<void> Player::play() {
         eof_reached_.store(false, std::memory_order_release);
         (void)seek(0.0, true);
     }
-    paused_.store(false, std::memory_order_release);
-    int pause_val = 0;
-    int status = mpv_set_property_async(mpv_, 0, "pause", MPV_FORMAT_FLAG, &pause_val);
-    if (status < 0) return std::unexpected(PlayerError{status, mpv_error_string(status)});
-    return {};
+    return request_pause(false);
 }
 
 Result<void> Player::pause() {
     if (!mpv_) return std::unexpected(PlayerError{-1, "Player not initialized"});
-    paused_.store(true, std::memory_order_release);
-    int pause_val = 1;
-    int status = mpv_set_property_async(mpv_, 0, "pause", MPV_FORMAT_FLAG, &pause_val);
-    if (status < 0) return std::unexpected(PlayerError{status, mpv_error_string(status)});
+    return request_pause(true);
+}
+
+// Every write to mpv's `pause` goes through here. mpv applies them in order, but its reports of
+// `pause` reach the event thread later: one describing an older request may arrive after a
+// newer request (a quick pause then play). So while any request is in flight, reports don't
+// touch paused_/state_; when the last reply is in, one read of `pause` settles both (on_pause_reply).
+Result<void> Player::request_pause(bool paused) {
+    {
+        std::lock_guard lock(pause_mutex_);
+        ++pause_requests_in_flight_;
+        paused_.store(paused, std::memory_order_release);
+    }
+    int pause_val = paused ? 1 : 0;
+    int status = mpv_set_property_async(mpv_, kPauseSetReply, "pause", MPV_FORMAT_FLAG, &pause_val);
+    if (status < 0) {
+        std::lock_guard lock(pause_mutex_);
+        --pause_requests_in_flight_;
+        return std::unexpected(PlayerError{status, mpv_error_string(status)});
+    }
     return {};
+}
+
+void Player::on_pause_reply() {
+    bool last = false;
+    {
+        std::lock_guard lock(pause_mutex_);
+        last = --pause_requests_in_flight_ == 0;
+    }
+    // Queued behind every request sent so far, so it returns mpv's value after all of them.
+    if (last) (void)mpv_get_property_async(mpv_, kPauseGetReply, "pause", MPV_FORMAT_FLAG);
+}
+
+void Player::adopt_observed_pause(bool paused) {
+    {
+        std::lock_guard lock(pause_mutex_);
+        if (pause_requests_in_flight_ > 0) return;  // a newer request decides; its reply re-reads
+        paused_.store(paused, std::memory_order_release);
+    }
+    if (file_loaded_.load(std::memory_order_acquire)) {
+        update_playback_state(paused ? PlaybackState::Paused : PlaybackState::Playing);
+    }
 }
 
 Result<void> Player::toggle_pause() {
@@ -942,6 +979,11 @@ bool Player::is_paused() const noexcept {
     return paused_.load(std::memory_order_acquire);
 }
 
+bool Player::wants_playing() const noexcept {
+    return !paused_.load(std::memory_order_acquire)
+        && (file_loaded_.load(std::memory_order_acquire) || opening_.load(std::memory_order_acquire));
+}
+
 bool Player::is_idle_active() const noexcept {
     return idle_active_.load(std::memory_order_acquire);
 }
@@ -1046,12 +1088,9 @@ void Player::handle_mpv_event(void* event_ptr) {
             } else if (name == "pause") {
                 if (prop->format == MPV_FORMAT_FLAG && prop->data) {
                     bool is_paused = *static_cast<int*>(prop->data) != 0;
-                    paused_.store(is_paused, std::memory_order_release);
-                    pause_observed_ = is_paused;
+                    pause_observed_ = is_paused;  // end-of-file detection uses mpv's raw value
                     maybe_report_eof();
-                    if (file_loaded_.load(std::memory_order_acquire)) {
-                        update_playback_state(is_paused ? PlaybackState::Paused : PlaybackState::Playing);
-                    }
+                    adopt_observed_pause(is_paused);
                 }
             } else if (name == "eof-reached") {
                 if (prop->format == MPV_FORMAT_FLAG && prop->data) {
@@ -1371,10 +1410,17 @@ void Player::handle_mpv_event(void* event_ptr) {
             break;
         }
 
+        case MPV_EVENT_SET_PROPERTY_REPLY: {
+            if (event->reply_userdata == kPauseSetReply) on_pause_reply();
+            break;
+        }
+
         case MPV_EVENT_GET_PROPERTY_REPLY: {
             auto* prop = static_cast<mpv_event_property*>(event->data);
             if (event->error < 0 || !prop || !prop->data) break;
-            if (event->reply_userdata == kYtdlJsonReply && prop->format == MPV_FORMAT_NODE) {
+            if (event->reply_userdata == kPauseGetReply && prop->format == MPV_FORMAT_FLAG) {
+                adopt_observed_pause(*static_cast<int*>(prop->data) != 0);
+            } else if (event->reply_userdata == kYtdlJsonReply && prop->format == MPV_FORMAT_NODE) {
                 const auto* node = static_cast<const mpv_node*>(prop->data);
                 if (node->format != MPV_FORMAT_NODE_MAP) break;
                 for (int i = 0; i < node->u.list->num; ++i) {

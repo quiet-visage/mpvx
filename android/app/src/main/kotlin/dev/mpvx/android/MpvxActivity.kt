@@ -51,6 +51,15 @@ class MpvxActivity : NativeActivity() {
     // (one time, until the app is back in front).
     private var backgroundAudio = false
     private var backgroundRequested = false
+    // Between onStart and onStop, and whether sound plays on while hidden (onStop with keep).
+    private var visible = false
+    private var keptInBackground = false
+    // A call or another app's short sound paused playback (AUDIOFOCUS_LOSS_TRANSIENT): it resumes
+    // when focus comes back, unless play/pause was used meanwhile, the headphones were unplugged
+    // or focus was lost for good. Focus back while hidden without background audio: it resumes
+    // when the app is back in front.
+    private var resumeAfterInterruption = false
+    private var focusBack = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         instance = this
@@ -82,10 +91,14 @@ class MpvxActivity : NativeActivity() {
 
     override fun onStart() {
         super.onStart()
+        visible = true
+        keptInBackground = false
         // Back in front: the video takes over from background audio again.
         backgroundRequested = false
         PlaybackService.stop(this)
         updatePip()
+        // Leaving the app pauses for good (§5.2); only a call that ended meanwhile resumes.
+        if (resumeAfterInterruption && focusBack) resumeFromInterruption()
     }
 
     override fun onPause() {
@@ -98,6 +111,8 @@ class MpvxActivity : NativeActivity() {
         // Screen locked, Home, another app, or the PiP window closed. Hidden, the video track is
         // released with the surface; with background audio the sound plays on (§5.4).
         val keep = !isChangingConfigurations && keepAudio()
+        visible = false
+        keptInBackground = keep
         if (keep) PlaybackService.start(this, mediaTitle, playing)
         nativeOnEvent(EVENT_STOP, keep)
         super.onStop()
@@ -310,11 +325,21 @@ class MpvxActivity : NativeActivity() {
 
     // ------------------------------------------------------------------ playback state (§5.4, §8.6, §9)
 
+    /**
+     * Native callbacks can arrive after onDestroy (they are posted from native threads): the
+     * window and PiP calls below would throw then. Playback state still reaches the service.
+     */
+    private fun onUi(block: () -> Unit) = runOnUiThread { if (!isDestroyed) block() }
+
+    /** Playing, or a file opening to play (native `Player::wants_playing`). */
     @Suppress("unused") // JNI
     fun onPlayingChanged(isPlaying: Boolean) {
         runOnUiThread {
             playing = isPlaying
             PlaybackService.update(playing = isPlaying)
+            // Playing again by any means: nothing is left to resume.
+            if (isPlaying) resumeAfterInterruption = false
+            if (isDestroyed) return@runOnUiThread
             // Keep the screen on only while actually playing (§9).
             if (isPlaying) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -328,7 +353,7 @@ class MpvxActivity : NativeActivity() {
 
     @Suppress("unused") // JNI
     fun onVideoAspectChanged(aspect: Double) {
-        runOnUiThread {
+        onUi {
             videoAspect = aspect
             updatePip()
         }
@@ -336,7 +361,7 @@ class MpvxActivity : NativeActivity() {
 
     @Suppress("unused") // JNI
     fun onPlayerViewChanged(player: Boolean) {
-        runOnUiThread {
+        onUi {
             inPlayer = player
             updatePip()
         }
@@ -361,22 +386,32 @@ class MpvxActivity : NativeActivity() {
      */
     @Suppress("unused") // JNI
     fun playAudioInBackground() {
-        runOnUiThread {
+        onUi {
             backgroundRequested = true
             updatePip()
             moveTaskToBack(true)
         }
     }
 
-    /** Media session / notification play and pause (PlaybackService). */
+    /**
+     * Play or pause from the notification, the lock screen or the PiP window. An explicit target,
+     * never a toggle: a double press or a button drawn for an older state can't undo itself.
+     */
     private fun setPlaying(want: Boolean) {
-        if (want != playing) nativeOnEvent(EVENT_TOGGLE_PAUSE, false)
+        resumeAfterInterruption = false
+        nativeOnEvent(EVENT_SET_PLAYING, want)
+    }
+
+    private fun resumeFromInterruption() {
+        resumeAfterInterruption = false
+        focusBack = false
+        nativeOnEvent(EVENT_SET_PLAYING, true)
     }
 
     /** Brightness gesture (§8.3): the window's brightness only, never the system setting. */
     @Suppress("unused") // JNI
     fun adjustBrightness(delta: Float) {
-        runOnUiThread {
+        onUi {
             val attrs = window.attributes
             val current = if (attrs.screenBrightness >= 0f) {
                 attrs.screenBrightness
@@ -389,6 +424,7 @@ class MpvxActivity : NativeActivity() {
     }
 
     private fun requestAudio() {
+        if (isDestroyed) return
         if (focusRequest == null) {
             focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(
@@ -397,18 +433,36 @@ class MpvxActivity : NativeActivity() {
                         .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                         .build(),
                 )
-                .setOnAudioFocusChangeListener { change ->
-                    // Calls and other players: pause. Ducking is left to the system.
-                    if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-                        nativeOnEvent(EVENT_AUDIO_INTERRUPTED, false)
-                    }
-                }
+                .setOnAudioFocusChangeListener { change -> onAudioFocusChange(change) }
                 .build()
         }
         focusRequest?.let { audioManager.requestAudioFocus(it) }
         if (!noisyRegistered) {
             registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
             noisyRegistered = true
+        }
+    }
+
+    /** Main thread (the listener has no handler of its own). Ducking is left to the system. */
+    private fun onAudioFocusChange(change: Int) {
+        when (change) {
+            // Another player took over: paused until the user plays again.
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                resumeAfterInterruption = false
+                nativeOnEvent(EVENT_AUDIO_INTERRUPTED, false)
+            }
+            // A call or a short sound: paused, and resumed afterwards if it was playing.
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (playing) {
+                    resumeAfterInterruption = true
+                    focusBack = false
+                }
+                nativeOnEvent(EVENT_AUDIO_INTERRUPTED, false)
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> if (resumeAfterInterruption) {
+                focusBack = true
+                if (visible || keptInBackground) resumeFromInterruption()
+            }
         }
     }
 
@@ -422,7 +476,11 @@ class MpvxActivity : NativeActivity() {
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) nativeOnEvent(EVENT_AUDIO_INTERRUPTED, false)
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                // Headphones unplugged: stays paused, also after a call that paused it.
+                resumeAfterInterruption = false
+                nativeOnEvent(EVENT_AUDIO_INTERRUPTED, false)
+            }
         }
     }
 
@@ -432,12 +490,13 @@ class MpvxActivity : NativeActivity() {
         packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
     private fun pipParams(): PictureInPictureParams {
-        // PiP accepts aspect ratios between 1:2.39 and 2.39:1, checked after rounding to a
-        // Rational: keep a margin.
-        val clamped = videoAspect.coerceIn(0.42, 2.38)
-        val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational((clamped * 10000).toInt(), 10000))
-            .setActions(listOf(playPauseAction()))
+        val builder = PictureInPictureParams.Builder().setActions(listOf(playPauseAction()))
+        if (videoAspect > 0.0) {
+            // PiP accepts aspect ratios between 1:2.39 and 2.39:1, checked after rounding to a
+            // Rational: keep a margin.
+            val clamped = videoAspect.coerceIn(0.42, 2.38)
+            builder.setAspectRatio(Rational((clamped * 10000).toInt(), 10000))
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(playing && pipAllowed())
             builder.setSeamlessResizeEnabled(true)
@@ -445,12 +504,14 @@ class MpvxActivity : NativeActivity() {
         return builder.build()
     }
 
+    // Also without a video (aspect 0): auto-enter has to be switched off then, not left as it was.
     private fun updatePip() {
-        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
-        if (videoAspect <= 0.0) return // nothing to show yet
+        if (isDestroyed || !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
         try {
             setPictureInPictureParams(pipParams())
         } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "PiP params: $e")
+        } catch (e: IllegalStateException) {
             Log.w(TAG, "PiP params: $e")
         }
     }
@@ -470,7 +531,10 @@ class MpvxActivity : NativeActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode && !pipReceiverRegistered) {
-            val filter = IntentFilter(ACTION_PIP_PLAY_PAUSE)
+            val filter = IntentFilter().apply {
+                addAction(ACTION_PIP_PLAY)
+                addAction(ACTION_PIP_PAUSE)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 registerReceiver(pipReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
@@ -484,9 +548,12 @@ class MpvxActivity : NativeActivity() {
         nativeOnEvent(EVENT_PIP_CHANGED, isInPictureInPictureMode)
     }
 
+    // The button says what it does: one intent for Play and another for Pause, so a tap on a
+    // button drawn for an older state still does what it showed.
     private fun playPauseAction(): RemoteAction {
-        val intent = Intent(ACTION_PIP_PLAY_PAUSE).setPackage(packageName)
-        val pending = PendingIntent.getBroadcast(this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val action = if (playing) ACTION_PIP_PAUSE else ACTION_PIP_PLAY
+        val intent = Intent(action).setPackage(packageName)
+        val pending = PendingIntent.getBroadcast(this, if (playing) 1 else 0, intent, PendingIntent.FLAG_IMMUTABLE)
         val icon = Icon.createWithResource(this, if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
         val label = if (playing) "Pause" else "Play"
         return RemoteAction(icon, label, label, pending)
@@ -494,7 +561,10 @@ class MpvxActivity : NativeActivity() {
 
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == ACTION_PIP_PLAY_PAUSE) nativeOnEvent(EVENT_TOGGLE_PAUSE, false)
+            when (intent.action) {
+                ACTION_PIP_PLAY -> setPlaying(true)
+                ACTION_PIP_PAUSE -> setPlaying(false)
+            }
         }
     }
 
@@ -536,7 +606,8 @@ class MpvxActivity : NativeActivity() {
         private const val SEP = "\u001f"
         private const val REQ_MEDIA_PERMISSION = 1
         private const val REQ_PICKER_BASE = 0x1000
-        private const val ACTION_PIP_PLAY_PAUSE = "dev.mpvx.android.PIP_PLAY_PAUSE"
+        private const val ACTION_PIP_PLAY = "dev.mpvx.android.PIP_PLAY"
+        private const val ACTION_PIP_PAUSE = "dev.mpvx.android.PIP_PAUSE"
 
         // Must match NativeEvent in src/platform/android/entry.cpp.
         private const val EVENT_PAUSE = 0
@@ -545,7 +616,7 @@ class MpvxActivity : NativeActivity() {
         private const val EVENT_PIP_CHANGED = 3
         private const val EVENT_MEDIA_PERMISSION = 4
         private const val EVENT_AUDIO_INTERRUPTED = 5
-        private const val EVENT_TOGGLE_PAUSE = 6
+        private const val EVENT_SET_PLAYING = 6
 
         private val COLUMNS = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,

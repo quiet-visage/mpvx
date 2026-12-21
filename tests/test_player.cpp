@@ -1004,3 +1004,122 @@ TEST_CASE("Multi-item mpv playlist attributes progress_snapshot to active item p
 
     player.shutdown();
 }
+
+// ------------------------------------------------------------------ play/pause requests
+
+TEST_CASE("Rapid play/pause: the newest request wins at once and stays", "[player][state]") {
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+    std::atomic<int> errors{0};
+    mpvx::PlayerCallbacks cbs;
+    cbs.on_error = [&](const std::string&) { errors.fetch_add(1); };
+    player.set_callbacks(std::move(cbs));
+
+    REQUIRE(player.load_file("av://lavfi:testsrc=duration=60:size=160x120:rate=15").has_value());
+    REQUIRE(wait_for([&] { return player.state() == mpvx::PlaybackState::Playing; }));
+
+    // Taps faster than mpv answers. Right after each one, and for as long as it stands, the
+    // player reports what was asked for last: a report of an older request never shows up.
+    int undone = 0;
+    bool want_paused = false;
+    for (int i = 0; i < 300; ++i) {
+        want_paused = (i % 2) == 0;
+        REQUIRE((want_paused ? player.pause() : player.play()).has_value());
+        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(200 * (i % 7));
+        do {
+            if (player.is_paused() != want_paused || player.wants_playing() == want_paused) ++undone;
+        } while (std::chrono::steady_clock::now() < until);
+    }
+    CHECK(undone == 0);
+
+    // Once mpv has applied them all, state() and mpv agree with the last request.
+    REQUIRE(want_paused == false);
+    REQUIRE(wait_mpv_prop_equals(player.handle(), "pause", "no"));
+    REQUIRE(wait_for([&] { return player.state() == mpvx::PlaybackState::Playing; }));
+    CHECK_FALSE(player.is_paused());
+    REQUIRE(player.pause().has_value());
+    REQUIRE(wait_for([&] { return player.state() == mpvx::PlaybackState::Paused; }));
+    CHECK(player.is_paused());
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(player.state() == mpvx::PlaybackState::Paused);
+    CHECK(errors.load() == 0);
+    player.shutdown();
+}
+
+TEST_CASE("wants_playing: what the play/pause button shows, also while a file opens", "[player][state]") {
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+
+    CHECK_FALSE(player.wants_playing());  // nothing loaded
+    REQUIRE(player.load_file("av://lavfi:testsrc=duration=60:size=160x120:rate=15").has_value());
+    // Opening: state() is still Idle, but the button already shows Pause.
+    CHECK(player.is_opening());
+    CHECK(player.wants_playing());
+    REQUIRE(player.pause().has_value());
+    CHECK_FALSE(player.wants_playing());
+    REQUIRE(wait_for([&] { return player.is_file_loaded() && player.state() == mpvx::PlaybackState::Paused; }));
+    CHECK_FALSE(player.wants_playing());
+    REQUIRE(player.play().has_value());
+    CHECK(player.wants_playing());
+    REQUIRE(wait_for([&] { return player.state() == mpvx::PlaybackState::Playing; }));
+    REQUIRE(player.stop().has_value());
+    CHECK_FALSE(player.wants_playing());
+    // Pausing with nothing loaded leaves nothing to play, and the next file starts playing.
+    REQUIRE(player.pause().has_value());
+    CHECK_FALSE(player.wants_playing());
+    REQUIRE(player.load_file("av://lavfi:testsrc=duration=60:size=160x120:rate=15").has_value());
+    CHECK(player.wants_playing());
+    REQUIRE(wait_for([&] { return player.state() == mpvx::PlaybackState::Playing; }));
+    player.shutdown();
+}
+
+// Android frees the render context with the surface (app hidden, screen locked) and switches the
+// video track off first, then back on with a new context (docs/android-port-spec.md §5.3.4).
+// A file without audio must survive that, paused or playing, where it was.
+TEST_CASE("A video without audio stays open while its video track is off", "[player][state]") {
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_handle* mpv = player.handle();
+    mpv_set_property_string(mpv, "vo", "null");
+    mpv_set_property_string(mpv, "ao", "null");
+    std::atomic<int> errors{0};
+    mpvx::PlayerCallbacks cbs;
+    cbs.on_error = [&](const std::string&) { errors.fetch_add(1); };
+    player.set_callbacks(std::move(cbs));
+
+    REQUIRE(player.load_file("av://lavfi:testsrc=duration=60:size=160x120:rate=15").has_value());
+    REQUIRE(wait_for([&] { return player.state() == mpvx::PlaybackState::Playing && player.time_pos() > 0.3; }));
+    REQUIRE(wait_mpv_prop_equals(mpv, "vid", "1"));
+
+    // Paused: stays loaded and paused, and comes back at the same position.
+    REQUIRE(player.pause().has_value());
+    REQUIRE(wait_for([&] { return player.state() == mpvx::PlaybackState::Paused; }));
+    const double paused_at = player.time_pos();
+    REQUIRE(mpv_set_property_string(mpv, "vid", "no") >= 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    CHECK(player.is_file_loaded());
+    CHECK(player.state() == mpvx::PlaybackState::Paused);
+    CHECK(errors.load() == 0);
+    REQUIRE(mpv_set_property_string(mpv, "vid", "auto") >= 0);
+    REQUIRE(wait_mpv_prop_equals(mpv, "vid", "1"));
+    CHECK(player.time_pos() == Catch::Approx(paused_at).margin(0.1));
+
+    // Playing: stays loaded with the track off, and plays on with it back.
+    REQUIRE(player.play().has_value());
+    REQUIRE(wait_for([&] { return player.state() == mpvx::PlaybackState::Playing; }));
+    REQUIRE(mpv_set_property_string(mpv, "vid", "no") >= 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    CHECK(player.is_file_loaded());
+    CHECK(errors.load() == 0);
+    REQUIRE(mpv_set_property_string(mpv, "vid", "auto") >= 0);
+    REQUIRE(wait_mpv_prop_equals(mpv, "vid", "1"));
+    const double resumed_at = player.time_pos();
+    CHECK(wait_for([&] { return player.time_pos() > resumed_at + 0.3; }));
+    CHECK(player.state() == mpvx::PlaybackState::Playing);
+    CHECK(errors.load() == 0);
+    player.shutdown();
+}

@@ -21,6 +21,7 @@ void EndHudController::on_eof() {
     MPVX_ASSERT_GUI_THREAD();
     ended_ = true;
     dismissed_ = false;
+    held_ = false;
     const EofInputs in{
         hooks_.autoplay && hooks_.autoplay(),
         hooks_.autoplay_delay_s ? std::clamp(hooks_.autoplay_delay_s(), 0, 10) : 0,
@@ -62,7 +63,7 @@ void EndHudController::on_autoplay_changed(bool on) {
 void EndHudController::on_queue_changed() {
     MPVX_ASSERT_GUI_THREAD();
     if (!ended_) return;
-    if (!counting_ && hooks_.has_next && hooks_.has_next() && hooks_.autoplay && hooks_.autoplay()) {
+    if (!counting_ && !held_ && hooks_.has_next && hooks_.has_next() && hooks_.autoplay && hooks_.autoplay()) {
         on_eof();  // the list arrived after the end: Autoplay now has somewhere to go
         return;
     }
@@ -74,6 +75,7 @@ void EndHudController::reset() {
     MPVX_ASSERT_GUI_THREAD();
     ended_ = false;
     dismissed_ = false;
+    held_ = false;
     stop_countdown();
     publish();
 }
@@ -90,6 +92,14 @@ void EndHudController::play_next_now() {
     const bool has_next = hooks_.has_next && hooks_.has_next();
     reset();
     if (has_next && hooks_.play_next) hooks_.play_next();
+}
+
+void EndHudController::cancel_countdown() {
+    MPVX_ASSERT_GUI_THREAD();
+    if (!counting_) return;
+    held_ = true;
+    stop_countdown();
+    publish();
 }
 
 void EndHudController::start_countdown() {
