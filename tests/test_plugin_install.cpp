@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -442,6 +443,7 @@ struct Program {
 Program exec(const HostOptions& options, const std::string& id, const std::vector<std::string>& args, std::string_view input, int kill_with = 0) {
     int in[2], out[2], err[2];
     REQUIRE((::pipe2(in, O_CLOEXEC) == 0 && ::pipe2(out, O_CLOEXEC) == 0 && ::pipe2(err, O_CLOEXEC) == 0));
+    (void)std::fflush(stdout);  // or the child has a copy of what Catch2 hasn't written yet
     const pid_t child = ::fork();
     if (child == 0) {
         ::dup2(in[0], 0);

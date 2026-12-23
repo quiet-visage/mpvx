@@ -19,6 +19,7 @@
 #include <deque>
 #include <filesystem>
 #include <format>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -154,6 +155,18 @@ struct FakeApp {
         bridge.open_url = [=](std::string url) { log("browser " + url); };
         bridge.queue_clear = [this, log](AppBridge::Answer a) { log("clear"); a(queue_answer); };
     }
+    ~FakeApp() { loop.stop(); }  // sign_in ends its timers without it
+    FakeApp(const FakeApp&) = delete;
+    FakeApp& operator=(const FakeApp&) = delete;
+    // As in mpvx: sign_in uses the loop's timers, which belong to its thread.
+    void on_loop(const std::function<void()>& f) {
+        std::promise<void> ran;
+        loop.post([&] {
+            f();
+            ran.set_value();
+        });
+        ran.get_future().wait();
+    }
     void open_file(std::uint64_t load) {
         media.load = load;
         media.path = "/videos/a.mkv";
@@ -170,8 +183,10 @@ struct FakeApp {
         }
     }
     void send(std::vector<Result<Json>>& replies, std::string_view method, Json params, const std::vector<Permission>& may) {
-        dispatch(context, method, {may, std::move(params), [&](Result<Json> r) { replies.push_back(std::move(r)); }, [this](bool on) { done.push_back(on ? "autostart" : "no autostart"); },
-                                   "foo", "Foo", usage, unread, commanding, &manifest, RequestId{++requests}});
+        on_loop([&] {
+            dispatch(context, method, {may, std::move(params), [&](Result<Json> r) { replies.push_back(std::move(r)); }, [this](bool on) { done.push_back(on ? "autostart" : "no autostart"); },
+                                       "foo", "Foo", usage, unread, commanding, &manifest, RequestId{++requests}});
+        });
     }
     void run_posted() {
         for (;;) {
@@ -724,9 +739,9 @@ TEST_CASE("API: a sign-in needs a command, and shows that it waits", "[plugin][a
     REQUIRE(app.done[0].starts_with("browser https://accounts.example.com/auth?"));
     REQUIRE(app.dialogs.list().at(0).kind == Prompt::Kind::SignIn);
     const std::uint64_t ticket = app.dialogs.list()[0].ticket;
-    app.dialogs.answer(ticket, {.accepted = true});  // only the browser can finish it
+    app.on_loop([&] { app.dialogs.answer(ticket, {.accepted = true}); });  // only the browser can finish it
     REQUIRE(replies.empty());
-    app.dialogs.answer(ticket, {});
+    app.on_loop([&] { app.dialogs.answer(ticket, {}); });
     REQUIRE(replies.at(0).error().code == ErrorCode::Cancelled);
     REQUIRE(app.dialogs.list().empty());
     REQUIRE(app.ask("auth.begin"));  // the first one is over
