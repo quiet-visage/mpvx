@@ -1450,6 +1450,8 @@ Measured on 2026-12-23 with the hidden test `[.speed]` (debug build, `fake_googl
 | Start of the plugin host, without / with an unused Drive plugin | 0.24 ms | 0.24 ms |
 | The GUI thread's calls to the host, idle / during a 100 000-item sync | 0.131 ms | 0.137 ms |
 
+The numbers depend on the computer's power profile. In the low-power profile the first frame takes 10.9 ms, 11.6 ms with the plugin, and 59.7 ms if it must start first: 48.8 ms more, just within the limit.
+
 Frame times of a real window haven't been measured.
 
 ---
