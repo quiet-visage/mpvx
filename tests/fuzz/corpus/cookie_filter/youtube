@@ -1,0 +1,8 @@
+https://youtu.be/x
+# Netscape HTTP Cookie File
+
+.youtube.com	TRUE	/	TRUE	0	A	v
+#HttpOnly_accounts.youtube.com	TRUE	/	TRUE	0	B	v
+.google.com	TRUE	/	TRUE	0	C	v
+notyoutube.com	TRUE	/	TRUE	0	D	v
+youtube.com.evil.org	TRUE	/	TRUE	0	E	v
