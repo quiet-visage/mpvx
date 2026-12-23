@@ -2,6 +2,7 @@
 
 #include "mpvx/core.hpp"
 #include "mpvx/file_dialog.hpp"
+#include "mpvx/library_query.hpp"
 #include "mpvx/library_source.hpp"
 #include "mpvx/media_meta.hpp"
 #include "mpvx/platform/paths.hpp"
@@ -17,6 +18,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <expected>
 #include <filesystem>
 #include <functional>
 #include <list>
@@ -386,6 +388,9 @@ struct LibraryServiceCallbacks {
     std::function<void()> on_schedule_ui_flush;
     // Hero still ready (worker thread). Carries the cache key it was requested for.
     std::function<void(uint64_t cache_key, slint::SharedPixelBuffer<slint::Rgba8Pixel>)> on_hero_still;
+    // Folders were added, removed or synced, or videos were watched. On the thread that called
+    // set_roots() or request_refresh().
+    std::function<void()> on_changed{};
 };
 
 class LibraryService {
@@ -422,6 +427,11 @@ public:
     // there (wrap it in slint::invoke_from_event_loop). Not cancelled by navigation: the
     // caller checks its queue generation (§3.1.1).
     void resolve_queue(QueueQuery query, std::function<void(QueueResolution)> done);
+    // The same videos and folders as the picker's lists, for plugins. Reads disks: not for the
+    // GUI thread.
+    [[nodiscard]] LibraryPage query(const LibraryQuery& q) const;
+    // Random access to a file named by its playback URI. Not for the GUI thread.
+    [[nodiscard]] std::expected<std::unique_ptr<RangeReader>, OpenRangeError> open_range(std::string_view playback_uri) const;
     // Source of playlist views (LibraryNavKind::Playlist). Set before initialize().
     void set_playlist_reader(std::shared_ptr<const PlaylistReader> reader);
 

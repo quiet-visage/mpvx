@@ -1955,3 +1955,112 @@ TEST_CASE("Document picker MIME types follow the first filter (Android SAF, andr
     REQUIRE(mpvx::picker_mime_types(DialogRequest{.title = "", .directory = true, .start_dir = {}, .filters = {}}) ==
             std::vector<std::string>{"*/*"});
 }
+
+// ------------------------------------------------------------ what plugins ask for (plugin spec §5.6)
+
+namespace {
+
+std::vector<std::string> titles_of(const mpvx::LibraryPage& page) {
+    std::vector<std::string> out;
+    for (const auto& e : page.entries) out.push_back((e.is_folder ? "/" : "") + e.title);
+    return out;
+}
+using Kind = mpvx::LibraryQuery::Kind;
+
+} // namespace
+
+TEST_CASE("Query: a folder's list, in pages", "[library][query]") {
+    QueueLib lib("query_list");
+    for (const char* f : {"b.mkv", "a.mkv", "Show/Show S01E02.mkv", "Show/Show S01E01.mkv", ".hidden/x.mkv", "notes.txt", "Show/Extras/e.mkv"}) write_dummy_file(lib.root / f);
+    lib.start();
+    const auto top = lib.svc.query({Kind::List, {}, {}, 0, 50});
+    REQUIRE(titles_of(top) == std::vector<std::string>{"/Show", "a", "b"});
+    REQUIRE_FALSE(top.more);
+    REQUIRE(top.entries[0].path == (lib.root / "Show").string());
+    REQUIRE(top.entries[1].path == (lib.root / "a.mkv").string());
+    REQUIRE(top.entries[1].folder == lib.root.string());
+
+    const auto show = lib.svc.query({Kind::List, {}, top.entries[0].path, 0, 2});
+    REQUIRE(titles_of(show) == std::vector<std::string>{"/Extras", "Show · S01E01"});
+    REQUIRE(show.more);
+    const auto rest = lib.svc.query({Kind::List, {}, top.entries[0].path, 2, 2});
+    REQUIRE(titles_of(rest) == std::vector<std::string>{"Show · S01E02"});
+    REQUIRE_FALSE(rest.more);
+    REQUIRE(lib.svc.query({Kind::List, {}, {}, 99, 2}).entries.empty());  // E-32
+    REQUIRE(lib.svc.query({Kind::List, {}, "/usr", 0, 50}).entries.empty());  // not in the library
+
+    // Several roots: they are the top.
+    std::filesystem::create_directories(lib.tmp.path / "second");
+    lib.svc.set_roots({lib.root.string(), (lib.tmp.path / "second").string()});
+    const auto roots = lib.svc.query({Kind::List, {}, {}, 0, 50});
+    REQUIRE(titles_of(roots) == std::vector<std::string>{"/root", "/second"});
+    REQUIRE(roots.entries[0].folder.empty());
+}
+
+TEST_CASE("Query: search finds videos and folders, the best first", "[library][query]") {
+    QueueLib lib("query_search");
+    for (const char* f : {"Frieren/Season 1/ep1.mkv", "Movies/Frieren the Movie.mkv", "Movies/Other.mkv"}) write_dummy_file(lib.root / f);
+    lib.start();
+    const auto found = lib.svc.query({Kind::Search, "frieren", {}, 0, 50});
+    auto titles = titles_of(found);
+    std::ranges::sort(titles);
+    REQUIRE(titles == std::vector<std::string>{"/Frieren", "Frieren the Movie"});
+    for (const auto& e : found.entries) {
+        REQUIRE(e.folder == (e.is_folder ? lib.root : lib.root / "Movies").string());
+    }
+    const auto one = lib.svc.query({Kind::Search, "frieren", {}, 0, 1});
+    REQUIRE(one.entries.size() == 1);
+    REQUIRE(one.more);
+    REQUIRE(one.entries[0].title == found.entries[0].title);
+    REQUIRE(lib.svc.query({Kind::Search, "", {}, 0, 50}).entries.empty());  // E-33
+    REQUIRE(lib.svc.query({Kind::Search, "nothing like it", {}, 0, 50}).entries.empty());
+    // What is on screen didn't change.
+    REQUIRE(lib.sink.wait([](const auto& s) { return s.shelves_complete && s.search_query.length == 0; }));
+}
+
+TEST_CASE("Query: continue watching, newest first, without web addresses", "[library][query]") {
+    QueueLib lib("query_continue");
+    for (const char* f : {"a.mkv", "b.mkv", "done.mkv"}) write_dummy_file(lib.root / f);
+    write_dummy_file(lib.tmp.path / "outside.mkv");
+    lib.start();
+    const auto watch = [&](const std::string& path, double at) {
+        lib.svc.record_playback_progress(path, at, 1000.0, true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));  // the history counts seconds
+    };
+    watch((lib.root / "a.mkv").string(), 300);
+    watch("https://user:secret@example.com/v.mkv", 300);
+    watch((lib.tmp.path / "outside.mkv").string(), 400);
+    lib.svc.mark_watched((lib.root / "done.mkv").string(), true);
+    watch((lib.root / "b.mkv").string(), 500);
+    const auto page = lib.svc.query({Kind::ContinueWatching, {}, {}, 0, 50});
+    REQUIRE(titles_of(page) == std::vector<std::string>{"b", "outside", "a"});
+    REQUIRE(page.entries[0].position == Catch::Approx(500));
+    REQUIRE(page.entries[0].duration == Catch::Approx(1000));
+    REQUIRE(page.entries[0].folder == lib.root.string());
+    REQUIRE(page.entries[1].folder.empty());
+    const auto first = lib.svc.query({Kind::ContinueWatching, {}, {}, 0, 2});
+    REQUIRE(titles_of(first) == std::vector<std::string>{"b", "outside"});
+    REQUIRE(first.more);
+}
+
+TEST_CASE("Query: the player's file as bytes, and changes of the library", "[library][query]") {
+    QueueLib lib("query_range");
+    write_dummy_file(lib.root / "a.mkv");
+    std::atomic<int> changes{0};
+    std::filesystem::create_directories(lib.root);
+    mpvx::LibraryServiceCallbacks callbacks;
+    callbacks.on_changed = [&] { ++changes; };
+    lib.svc.initialize(std::move(callbacks), {lib.root.string()}, lib.tmp.path / "state", lib.tmp.path / "cache", false);
+    REQUIRE(changes == 0);
+    lib.svc.request_refresh();
+    lib.svc.set_roots({lib.root.string()});
+    REQUIRE(changes == 2);
+
+    const auto file = lib.svc.open_range((lib.root / "a.mkv").string());
+    REQUIRE(file);
+    REQUIRE((*file)->size() == std::filesystem::file_size(lib.root / "a.mkv"));
+    REQUIRE(lib.svc.open_range((lib.root / "gone.mkv").string()).error() == mpvx::OpenRangeError::Unavailable);
+    REQUIRE(lib.svc.open_range(lib.root.string()).error() == mpvx::OpenRangeError::Unavailable);
+    REQUIRE(lib.svc.open_range("https://example.com/v").error() == mpvx::OpenRangeError::NotAFile);
+    REQUIRE(lib.svc.open_range("gdrive://1/file/abc").error() == mpvx::OpenRangeError::Unavailable);  // no such account
+}

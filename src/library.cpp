@@ -2379,6 +2379,7 @@ void LibraryService::set_roots(std::vector<std::string> roots) {
         pending_rescan_ = true;
     }
     cmd_cv_.notify_one();
+    if (callbacks_.on_changed) callbacks_.on_changed();
 }
 
 void LibraryService::set_thumbnails_enabled(bool enabled) {
@@ -2649,6 +2650,7 @@ void LibraryService::request_refresh() {
         pending_rescan_ = true;
     }
     cmd_cv_.notify_one();
+    if (callbacks_.on_changed) callbacks_.on_changed();
 }
 
 void LibraryService::request_thumbnail(std::string_view cache_key_hex, std::string_view path) {
@@ -3178,6 +3180,98 @@ void sort_video_items_ranked(std::vector<ScannedVideoItem>& items, const StringA
                      [](const ScannedVideoItem& a, const ScannedVideoItem& b) { return a.match_score > b.match_score; });
 }
 
+// Scores of the best `cap` results so far (min-heap): one that can't make the cut needn't be
+// built at all.
+class BestScores {
+public:
+    explicit BestScores(std::size_t cap) : cap_(cap) {}
+    [[nodiscard]] bool take(int score) {
+        if (scores_.size() >= cap_ && (cap_ == 0 || score <= scores_.top())) return false;
+        scores_.push(score);
+        if (scores_.size() > cap_) scores_.pop();
+        return true;
+    }
+
+private:
+    std::size_t cap_;
+    std::priority_queue<int, std::vector<int>, std::greater<>> scores_;
+};
+
+struct SearchFolder {
+    std::shared_ptr<LibrarySource> src;
+    std::string folder;
+    std::string rel;      // '/'-joined folder names below the search root (match context)
+    std::string display;  // " › "-joined, with the root's name on a multi-root Home
+};
+
+// Visits everything under `folders`, shallow folders first and bounded by kSearchTraversalBudget.
+// `on_folder(name, parent, folder)`, `on_video(entry, folder)`. False if `go_on()` ended it.
+template <class GoOn, class OnFolder, class OnVideo>
+bool walk_for_search(std::deque<SearchFolder> folders, GoOn go_on, OnFolder on_folder, OnVideo on_video) {
+    std::size_t visited = 0;
+    bool aborted = false;
+    while (!folders.empty() && !aborted && visited < kSearchTraversalBudget) {
+        const SearchFolder folder = std::move(folders.front());
+        folders.pop_front();
+        folder.src->list(folder.folder, [&](SourceEntry& e) {
+            if (++visited > kSearchTraversalBudget) return false;
+            if ((visited & 63u) == 0 && !go_on()) {
+                aborted = true;
+                return false;
+            }
+            const std::string_view name = e.name;
+            if (e.is_dir) {
+                if (name.empty() || name.front() == '.') return true;
+                SearchFolder below{folder.src, folder.src->folder_of(e),
+                                   folder.rel.empty() ? std::string(name) : std::format("{}/{}", folder.rel, name),
+                                   folder.display.empty() ? std::string(name) : std::format("{} › {}", folder.display, name)};
+                on_folder(name, folder, below);
+                folders.push_back(std::move(below));
+            } else if (is_listable_video(e)) {
+                on_video(e, folder);
+            }
+            return true;
+        });
+    }
+    return !aborted;
+}
+
+// The entries of the watch history that `keep` accepts, the newest `limit` of them first.
+template <class Keep>
+std::vector<const WatchHistoryMap::value_type*> newest_history(const WatchHistoryMap& history, std::size_t limit, Keep keep) {
+    std::vector<const WatchHistoryMap::value_type*> out;
+    for (const auto& kv : history) {
+        if (keep(kv.second)) out.push_back(&kv);
+    }
+    const auto end = out.begin() + static_cast<std::ptrdiff_t>(std::min(out.size(), limit));
+    std::partial_sort(out.begin(), end, out.end(), [](const auto* a, const auto* b) {
+        return a->second.last_watched_at != b->second.last_watched_at ? a->second.last_watched_at > b->second.last_watched_at
+                                                                      : a->first < b->first;
+    });
+    out.erase(end, out.end());
+    return out;
+}
+
+// Visits the file a history key names: `visit(source, entry, in_library)`. A local file can be
+// outside the library. False if the file is gone or the key is a web address.
+template <class Visit>
+bool visit_history_file(std::span<const std::shared_ptr<LibrarySource>> sources, const std::string& key, Visit visit) {
+    for (const auto& src : sources) {
+        if (src->visit_history_key(key, [&](SourceEntry& e) {
+                visit(*src, e, true);
+                return true;
+            })) {
+            return true;
+        }
+    }
+    if (key.empty() || key.front() != '/') return false;
+    LocalSource outside(std::filesystem::path(key).parent_path());
+    return outside.visit_file(key, [&](SourceEntry& e) {
+        visit(outside, e, false);
+        return true;
+    });
+}
+
 } // namespace
 
 void LibraryService::run_scan(uint64_t epoch) {
@@ -3230,23 +3324,11 @@ void LibraryService::run_scan(uint64_t epoch) {
     auto resolve_history_item = [&](const std::string& key, const WatchHistoryEntry& w,
                                     bool allow_missing_local, StringArena& arena) -> std::optional<ScannedVideoItem> {
         std::optional<ScannedVideoItem> result;
-        for (const auto& src : sources) {
-            if (src->visit_history_key(key, [&](SourceEntry& e) {
-                    result = make_video_item(*src, e, arena);
-                    return true;
-                })) {
-                return result;
-            }
+        if (visit_history_file(sources, key, [&](LibrarySource& src, SourceEntry& e, bool) { result = make_video_item(src, e, arena); })) {
+            return result;
         }
         if (!key.empty() && key.front() == '/') {
             const std::filesystem::path p(key);
-            LocalSource ext_src(p.parent_path());
-            if (ext_src.visit_file(key, [&](SourceEntry& e) {
-                    result = make_video_item(ext_src, e, arena);
-                    return true;
-                })) {
-                return result;
-            }
             if (!allow_missing_local) return result;
             const std::string fname = p.filename().string();
             const std::string title = normalize_video_title(fname.empty() ? key : fname);
@@ -3306,25 +3388,8 @@ void LibraryService::run_scan(uint64_t epoch) {
 
     // In-progress videos, most recently watched first, read straight from the watch history.
     auto continue_watching_items = [&](StringArena& arena, std::size_t limit) -> std::optional<std::vector<ScannedVideoItem>> {
-        std::vector<const WatchHistoryMap::value_type*> recent;
-        recent.reserve(hist_copy.size());
-        for (const auto& kv : hist_copy) {
-            if (kv.second.is_in_progress(hist_cfg.policy)) {
-                recent.push_back(&kv);
-            }
-        }
-        auto by_recent = [](const auto* a, const auto* b) {
-            return a->second.last_watched_at != b->second.last_watched_at
-                ? a->second.last_watched_at > b->second.last_watched_at
-                : a->first < b->first;
-        };
-        const std::size_t sort_cap = std::min(recent.size(), std::max(limit * 4, kHistoryViewLimit));
-        if (sort_cap < recent.size()) {
-            std::partial_sort(recent.begin(), recent.begin() + static_cast<std::ptrdiff_t>(sort_cap), recent.end(), by_recent);
-            recent.resize(sort_cap);
-        } else {
-            std::sort(recent.begin(), recent.end(), by_recent);
-        }
+        const auto recent = newest_history(hist_copy, std::max(limit * 4, kHistoryViewLimit),
+                                           [&](const WatchHistoryEntry& w) { return w.is_in_progress(hist_cfg.policy); });
 
         std::vector<ScannedVideoItem> out;
         out.reserve(std::min(limit, recent.size()));
@@ -3345,25 +3410,8 @@ void LibraryService::run_scan(uint64_t epoch) {
 
     // Watch History view (spec §6.1): all watched + in-progress items, bounded to kHistoryViewLimit.
     auto history_items = [&](StringArena& arena, std::size_t limit) -> std::optional<std::vector<ScannedVideoItem>> {
-        std::vector<const WatchHistoryMap::value_type*> entries;
-        entries.reserve(hist_copy.size());
-        for (const auto& kv : hist_copy) {
-            if (kv.second.watched || kv.second.is_in_progress(hist_cfg.policy)) {
-                entries.push_back(&kv);
-            }
-        }
-        auto by_recent = [](const auto* a, const auto* b) {
-            return a->second.last_watched_at != b->second.last_watched_at
-                ? a->second.last_watched_at > b->second.last_watched_at
-                : a->first < b->first;
-        };
-        const std::size_t bounded = std::min(entries.size(), limit);
-        if (bounded < entries.size()) {
-            std::partial_sort(entries.begin(), entries.begin() + static_cast<std::ptrdiff_t>(bounded), entries.end(), by_recent);
-            entries.resize(bounded);
-        } else {
-            std::sort(entries.begin(), entries.end(), by_recent);
-        }
+        const auto entries = newest_history(
+            hist_copy, limit, [&](const WatchHistoryEntry& w) { return w.watched || w.is_in_progress(hist_cfg.policy); });
 
         std::vector<ScannedVideoItem> out;
         out.reserve(entries.size());
@@ -3576,65 +3624,38 @@ void LibraryService::run_scan(uint64_t epoch) {
         // under the current folder (every root on a multi-root Home), shallow folders first and
         // bounded by kSearchTraversalBudget. Videos whose own names match form the grid, best
         // first; folders whose names match become shelves, each showing its whole contents.
-        struct Frame {
-            std::shared_ptr<LibrarySource> src;
-            std::string folder;
-            std::string rel;      // '/'-joined folder names below the search root (match context)
-            std::string display;  // shelf title prefix: " › "-joined, with the root name on multi-root Home
-        };
         struct FolderHit {
             std::shared_ptr<LibrarySource> src;
             std::string folder;
             std::string title;
             int score;
-            std::size_t depth;
+            std::ptrdiff_t depth;
         };
-        std::deque<Frame> frames;
+        std::deque<SearchFolder> folders;
         if (folder_view) {
-            if (cur_src) frames.push_back({cur_src, cur_folder, {}, {}});
+            if (cur_src) folders.push_back({cur_src, cur_folder, {}, {}});
         } else {
-            for (const auto& src : sources) frames.push_back({src, src->root_uri(), {}, src->display_name()});
+            for (const auto& src : sources) folders.push_back({src, src->root_uri(), {}, src->display_name()});
         }
         std::vector<FolderHit> hits;
-        // Scores of the best kSearchVideoCap videos so far (min-heap): an entry that can't make
-        // the cut isn't built into a card at all.
-        std::priority_queue<int, std::vector<int>, std::greater<>> top;
-        std::size_t visited = 0;
-        bool aborted = false;
-        while (!frames.empty() && !aborted && visited < kSearchTraversalBudget) {
-            Frame frame = std::move(frames.front());
-            frames.pop_front();
-            const std::size_t depth = frame.rel.empty() ? 0 : 1 + static_cast<std::size_t>(std::ranges::count(frame.rel, '/'));
-            frame.src->list(frame.folder, [&](SourceEntry& e) {
-                if (++visited > kSearchTraversalBudget) return false;
-                if ((visited & 63u) == 0 && !still_current()) {
-                    aborted = true;
-                    return false;
+        BestScores best(kSearchVideoCap);
+        const bool finished = walk_for_search(
+            std::move(folders), still_current,
+            [&](std::string_view name, const SearchFolder& parent, const SearchFolder& folder) {
+                if (auto sc = fq.match({name}, parent.rel)) {
+                    hits.push_back({folder.src, folder.folder, folder.display, *sc, std::ranges::count(folder.rel, '/')});
                 }
-                const std::string_view name = e.name;
-                if (e.is_dir) {
-                    if (name.empty() || name.front() == '.') return true;
-                    std::string rel = frame.rel.empty() ? std::string(name) : std::format("{}/{}", frame.rel, name);
-                    std::string display = frame.display.empty() ? std::string(name) : std::format("{} › {}", frame.display, name);
-                    std::string folder = frame.src->folder_of(e);
-                    if (auto sc = fq.match({name}, frame.rel)) hits.push_back({frame.src, folder, display, *sc, depth + 1});
-                    frames.push_back({frame.src, std::move(folder), std::move(rel), std::move(display)});
-                    return true;
-                }
-                if (!is_listable_video(e)) return true;
-                const ParsedTitle parsed = parse_media_title(name);
-                const auto sc = video_match_score(fq, name, parsed, episode_line(parsed), frame.rel);
-                if (!sc || (top.size() >= kSearchVideoCap && *sc <= top.top())) return true;
-                if (auto item = build_video_item(unfiltered, *frame.src, e, stage1->arena)) {
+            },
+            [&](SourceEntry& e, const SearchFolder& folder) {
+                const ParsedTitle parsed = parse_media_title(e.name);
+                const auto sc = video_match_score(fq, e.name, parsed, episode_line(parsed), folder.rel);
+                if (!sc || !best.take(*sc)) return;
+                if (auto item = build_video_item(unfiltered, *folder.src, e, stage1->arena)) {
                     item->match_score = *sc;
                     stage1->direct_videos.push_back(std::move(*item));
-                    top.push(*sc);
-                    if (top.size() > kSearchVideoCap) top.pop();
                 }
-                return true;
             });
-        }
-        if (aborted || !still_current()) return;
+        if (!finished || !still_current()) return;
         sort_video_items_ranked(stage1->direct_videos, stage1->arena, sort_mode);
         if (stage1->direct_videos.size() > kSearchVideoCap) stage1->direct_videos.resize(kSearchVideoCap);
 
@@ -3922,6 +3943,130 @@ QueueResolution LibraryService::run_queue_job(const QueueQuery& query) const {
                                       video_display_title(arena.view(v.title), arena.view(v.episode_code))});
     }
     return out;
+}
+
+LibraryPage LibraryService::query(const LibraryQuery& q) const {
+    using Kind = LibraryQuery::Kind;
+    LibraryPage page;
+    SourceList sources;
+    {
+        std::lock_guard lock(cmd_mutex_);
+        sources = sources_;
+    }
+    const std::shared_ptr<const WatchHistoryMap> history = history_store_.snapshot();
+    const WatchHistoryConfig config = history_store_.config();
+    std::unordered_map<uint64_t, MediaIndexRecord> index;
+    {
+        std::lock_guard lock(state_mutex_);
+        index = media_index_;
+    }
+    const ScanInputs inputs{*history, index, config, kNoQuery, LibrarySortMode::Name};
+    StringArena arena;
+    const auto as_entry = [&](const ScannedVideoItem& v, std::string folder) {
+        LibraryEntry e;
+        e.path = arena.view(v.path);
+        e.title = video_display_title(arena.view(v.title), arena.view(v.episode_code));
+        e.folder = std::move(folder);
+        e.duration = v.duration_sec;
+        e.position = v.position_sec;
+        e.watched = v.watched;
+        return e;
+    };
+    const auto folder_entry = [](std::string path, std::string_view name, std::string_view parent) {
+        LibraryEntry e;
+        e.path = std::move(path);
+        e.title = name;
+        e.folder = parent;
+        e.is_folder = true;
+        return e;
+    };
+
+    if (q.kind == Kind::List) {
+        const bool roots = q.folder.empty() && sources.size() > 1;
+        if (roots) {
+            for (const auto& src : sources) page.entries.push_back(folder_entry(src->root_uri(), src->display_name(), {}));
+        } else if (!sources.empty()) {
+            const std::string folder = q.folder.empty() ? sources.front()->root_uri() : q.folder;
+            const auto src = source_for(sources, folder);
+            if (!std::ranges::contains(sources, src)) return page;  // it was removed from the library
+            std::vector<ScannedVideoItem> videos;
+            src->list(folder, [&](SourceEntry& e) {
+                if (e.is_dir) {
+                    if (!e.name.empty() && e.name.front() != '.') page.entries.push_back(folder_entry(src->folder_of(e), e.name, folder));
+                } else if (auto item = build_video_item(inputs, *src, e, arena)) {
+                    videos.push_back(std::move(*item));
+                }
+                return true;
+            });
+            std::ranges::sort(page.entries, [](const LibraryEntry& a, const LibraryEntry& b) { return natural_icase_less(a.title, b.title); });
+            sort_video_items(videos, arena, LibrarySortMode::Name);
+            for (const ScannedVideoItem& v : videos) page.entries.push_back(as_entry(v, folder));
+        }
+    } else if (q.kind == Kind::Search) {
+        const FuzzyQuery wanted(q.text);
+        if (wanted.empty()) return page;
+        struct Hit {
+            int score;
+            LibraryEntry entry;
+        };
+        std::vector<Hit> hits;
+        BestScores best(q.offset + q.limit + 1);
+        std::deque<SearchFolder> folders;
+        for (const auto& src : sources) folders.push_back({src, src->root_uri(), {}, {}});
+        (void)walk_for_search(
+            std::move(folders), [] { return true; },
+            [&](std::string_view name, const SearchFolder& parent, const SearchFolder& folder) {
+                const auto score = wanted.match({name}, parent.rel);
+                if (score && best.take(*score)) hits.push_back({*score, folder_entry(folder.folder, name, parent.folder)});
+            },
+            [&](SourceEntry& e, const SearchFolder& folder) {
+                const ParsedTitle parsed = parse_media_title(e.name);
+                const auto score = video_match_score(wanted, e.name, parsed, episode_line(parsed), folder.rel);
+                if (!score || !best.take(*score)) return;
+                if (const auto item = build_video_item(inputs, *folder.src, e, arena)) hits.push_back({*score, as_entry(*item, folder.folder)});
+            });
+        std::ranges::stable_sort(hits, [](const Hit& a, const Hit& b) {
+            return a.score != b.score ? a.score > b.score : natural_icase_less(a.entry.title, b.entry.title);
+        });
+        for (Hit& h : hits) page.entries.push_back(std::move(h.entry));
+    } else {
+        const std::size_t enough = q.offset + q.limit + 1;
+        const auto in_progress = [&](const WatchHistoryEntry& w) { return w.is_in_progress(config.policy); };
+        for (const auto* const kv : newest_history(*history, std::max(enough * 4, kHistoryViewLimit), in_progress)) {
+            if (page.entries.size() >= enough) break;
+            // Web addresses are left out: one can contain a password, and has no other title.
+            (void)visit_history_file(sources, kv->first, [&](LibrarySource& src, SourceEntry& e, bool in_library) {
+                const auto item = build_video_item(inputs, src, e, arena);
+                if (!item) return;
+                WatchHistoryEntry w = kv->second;
+                if (w.duration_sec <= 0.0) w.duration_sec = item->duration_sec;
+                if (!in_progress(w)) return;
+                page.entries.push_back(as_entry(*item, in_library ? src.parent_of_file(arena.view(item->path)).value_or("") : ""));
+            });
+        }
+    }
+
+    const std::size_t first = std::min(q.offset, page.entries.size());
+    page.entries.erase(page.entries.begin(), page.entries.begin() + static_cast<std::ptrdiff_t>(first));
+    page.more = page.entries.size() > q.limit;
+    if (page.more) page.entries.resize(q.limit);
+    return page;
+}
+
+std::expected<std::unique_ptr<RangeReader>, OpenRangeError> LibraryService::open_range(std::string_view playback_uri) const {
+    std::expected<std::unique_ptr<RangeReader>, OpenRangeError> file = std::unexpected(OpenRangeError::NotAFile);
+    if (playback_uri.starts_with('/')) {
+        file = FileRangeReader::open(std::filesystem::path(playback_uri));
+    } else if (is_remote_uri(playback_uri)) {
+        const auto src = remote_source_for(playback_uri);
+        if (src && src->remote_ready() && !src->allow_frame_grab()) {
+            file = std::unexpected(OpenRangeError::Metered);
+        } else {
+            file = src ? src->open_range(playback_uri) : nullptr;
+        }
+    }
+    if (file && !*file) file = std::unexpected(OpenRangeError::Unavailable);
+    return file;
 }
 
 namespace {
