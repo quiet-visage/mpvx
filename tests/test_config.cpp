@@ -824,3 +824,50 @@ TEST_CASE("Plugin tables: a switch that isn't true or false is reported and drop
     REQUIRE(store.plugin_switches().empty());
     REQUIRE_FALSE(store.take_serialized().contains("enabled"));
 }
+
+TEST_CASE("Plugin tables: values survive saving, and lists stay as they are", "[config][plugin]") {
+    using Values = mpvx::ConfigStore::PluginValues;
+    mpvx::ConfigStore store(mpvx::parse_config("[plugin-foo]\nenabled = true\nn = 3\nlist = [\"a\"]\n"), "/nonexistent/config.toml");
+    REQUIRE(store.plugin_values().at("foo") == Values{{"n", 3.0}});  // no switch, no list
+
+    const Values wanted{{"n", 0.1}, {"big", 1e300}, {"on", true}, {"text", std::string("a \"b\" \\ \n\t é")}, {"empty", std::string()}};
+    for (const auto& [key, value] : wanted) store.set_plugin_value("foo", key, value);
+    REQUIRE(store.dirty());
+    const std::string saved = store.take_serialized();
+    REQUIRE(saved.contains("enabled = true\n"));
+    REQUIRE(saved.contains("list = [\"a\"]\n"));
+    auto again = mpvx::parse_config(saved);
+    REQUIRE(again.problems.empty());
+    mpvx::ConfigStore reread(std::move(again), "/nonexistent/config.toml");
+    REQUIRE(reread.plugin_values().at("foo") == wanted);
+
+    reread.set_plugin_value("foo", "n", 0.1);  // no change
+    REQUIRE_FALSE(reread.dirty());
+    reread.set_plugin_value("foo", "n", std::nullopt);
+    REQUIRE(reread.dirty());
+    REQUIRE_FALSE(reread.plugin_values().at("foo").contains("n"));
+}
+
+TEST_CASE("Plugin shortcuts: kept without the plugin, and checked like the others", "[config][plugin][keybinds]") {
+    const auto chord = [](std::string_view text) { return mpvx::parse_chord(text).value(); };
+    auto loaded = mpvx::parse_config("[keybinds]\nplugin-foo_go = [\"Ctrl+Shift+Z\", \"nonsense+\"]\nplugin-foo_off = []\nplugin-foo_bad = 3\n");
+    REQUIRE(loaded.problems.size() == 2);
+    REQUIRE(loaded.problems[0].key == "keybinds.plugin-foo_go");
+    REQUIRE(loaded.problems[1].key == "keybinds.plugin-foo_bad");
+    mpvx::ConfigStore store(std::move(loaded), "/nonexistent/config.toml");
+    REQUIRE(store.plugin_keybind("plugin-foo_go") == mpvx::Bindings{chord("Ctrl+Shift+Z")});
+    REQUIRE(store.plugin_keybind("plugin-foo_off") == mpvx::Bindings{});  // no shortcut, on purpose
+    REQUIRE(store.plugin_keybind("plugin-foo_bad") == std::nullopt);
+    REQUIRE(store.plugin_keybind("plugin-foo_other") == std::nullopt);
+
+    int changes = 0;
+    store.on_keymap_changed = [&] { ++changes; };
+    store.set_plugin_keybind("plugin-foo_off", mpvx::Bindings{});
+    REQUIRE(changes == 0);
+    store.set_plugin_keybind("plugin-foo_off", mpvx::Bindings{chord("Ctrl+B")});
+    store.set_plugin_keybind("plugin-foo_go", std::nullopt);
+    REQUIRE(changes == 2);
+    mpvx::ConfigStore reread(mpvx::parse_config(store.take_serialized()), "/nonexistent/config.toml");
+    REQUIRE(reread.plugin_keybind("plugin-foo_off") == mpvx::Bindings{chord("Ctrl+B")});
+    REQUIRE(reread.plugin_keybind("plugin-foo_go") == std::nullopt);
+}

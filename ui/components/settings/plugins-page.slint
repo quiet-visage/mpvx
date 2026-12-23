@@ -1,12 +1,16 @@
 import { Theme } from "../../theme.slint";
-import { PluginUi, PluginRow } from "../../plugins.slint";
+import { PluginUi, PluginRow, AvailablePlugin } from "../../plugins.slint";
+import { CloudTextField } from "../cloud-widgets.slint";
+import { PermissionList } from "../plugin-consent.slint";
+import { RowList } from "row-list.slint";
 import { GlassSurface, GlassLevel } from "../glass-surface.slint";
-import { SecondaryButton } from "buttons.slint";
+import { SecondaryButton, ConfirmButton } from "buttons.slint";
 import { ToggleSwitch } from "toggle-switch.slint";
 import { Banner } from "banner.slint";
 
 // Settings › Plugins (docs/plugin-system-spec.md §12.1): each installed plugin with its switch,
-// its state, and what to do when it can't run.
+// its state and what to do when it can't run; a page for each; and the plugins that can be
+// installed.
 
 component ReadOnlyText inherits Rectangle {
     in property <string> text;
@@ -48,6 +52,7 @@ component ReadOnlyText inherits Rectangle {
 
 component PluginCard inherits Rectangle {
     in property <PluginRow> plugin;
+    in property <bool> on-own-page: false;
     property <bool> log-open: PluginUi.log-id == root.plugin.id;
 
     height: inner.preferred-height + 2 * Theme.card-pad + 12px;
@@ -134,6 +139,20 @@ component PluginCard inherits Rectangle {
         HorizontalLayout {
             alignment: start;
             spacing: 8px;
+            if root.plugin.needs-approval : SecondaryButton {
+                text: "Review permissions…";
+                enabled: !root.plugin.busy;
+                clicked => { PluginUi.review(root.plugin.id); }
+            }
+            if root.plugin.update != "" : SecondaryButton {
+                text: root.plugin.busy ? "Updating…" : "Update to " + root.plugin.update;
+                enabled: !root.plugin.busy;
+                clicked => { PluginUi.install(root.plugin.id); }
+            }
+            if !root.on-own-page : SecondaryButton {
+                text: "Settings…";
+                clicked => { PluginUi.open-page(root.plugin.id); }
+            }
             if root.plugin.can-restart : SecondaryButton {
                 text: root.plugin.problem ? "Try again" : "Restart";
                 clicked => { PluginUi.restart(root.plugin.id); }
@@ -151,11 +170,152 @@ component PluginCard inherits Rectangle {
     }
 }
 
-export component PluginsPage inherits VerticalLayout {
-    spacing: 12px;
-    for note in PluginUi.notes : Banner {
-        text: note;
+component SectionTitle inherits Text {
+    font-size: 12px;
+    font-weight: 600;
+    color: Theme.text-secondary;
+}
+
+component StoreCard inherits Rectangle {
+    in property <AvailablePlugin> plugin;
+    height: inner.preferred-height + 2 * Theme.card-pad + 8px;
+    accessible-role: groupbox;
+    accessible-label: root.plugin.name;
+    GlassSurface {
+        width: 100%;
+        height: 100%;
+        level: GlassLevel.Card;
+        radius: Theme.card-radius-outer;
     }
+    inner := HorizontalLayout {
+        x: Theme.card-pad + 6px;
+        y: Theme.card-pad + 4px;
+        width: parent.width - 2 * Theme.card-pad - 12px;
+        height: self.preferred-height;
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text {
+                text: root.plugin.name + (root.plugin.official ? "  ·  Official" : "");
+                font-size: 13px;
+                font-weight: 500;
+                color: Theme.text-primary;
+                overflow: elide;
+            }
+            Text {
+                text: root.plugin.description;
+                font-size: 12px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.plugin.detail;
+                font-size: 11px;
+                color: Theme.text-muted;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            SecondaryButton {
+                text: root.plugin.busy ? "Installing…" : "Install";
+                enabled: !root.plugin.busy;
+                clicked => { PluginUi.install(root.plugin.id); }
+            }
+        }
+    }
+}
+
+// One plugin: its settings, then what it may do and what can be done with it.
+component PluginPage inherits VerticalLayout {
+    spacing: 14px;
+    HorizontalLayout {
+        alignment: start;
+        SecondaryButton {
+            text: "← All plugins";
+            clicked => { PluginUi.open-page(""); }
+        }
+    }
+    for plugin in PluginUi.plugins : VerticalLayout {
+        if plugin.id == PluginUi.details.id : PluginCard {
+            plugin: plugin;
+            on-own-page: true;
+        }
+    }
+    if PluginUi.details.description != "" : Text {
+        text: PluginUi.details.description;
+        font-size: 12px;
+        color: Theme.text-primary;
+        wrap: word-wrap;
+    }
+    Text {
+        text: PluginUi.details.about;
+        font-size: 11px;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+    RowList {
+        rows: PluginUi.details.settings;
+        bool-changed(row, v) => { PluginUi.setting-bool(row, v); }
+        number-changed(row, v) => { PluginUi.setting-number(row, v); }
+        choice-changed(row, i) => { PluginUi.setting-choice(row, i); }
+        text-committed(row, t) => { PluginUi.setting-text(row, t); }
+        reset(row) => { PluginUi.setting-reset(row); }
+        action(row) => { PluginUi.setting-action(row); }
+    }
+    SectionTitle { text: "Permissions"; }
+    if PluginUi.details.permissions.length == 0 : Text {
+        text: "None.";
+        font-size: 12px;
+        color: Theme.text-muted;
+    }
+    PermissionList { permissions: PluginUi.details.permissions; }
+    if PluginUi.details.can-allow : VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: PluginUi.details.allowed
+                ? PluginUi.details.name + " may run without isolation. It can read and change all your files, like any other program you run."
+                : "Without isolation, " + PluginUi.details.name + " will be able to read and change all your files, like any other program you run.";
+            font-size: 12px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            if PluginUi.details.allowed : SecondaryButton {
+                text: "Isolate it again";
+                clicked => { PluginUi.allow-without-isolation(PluginUi.details.id, false); }
+            }
+            if !PluginUi.details.allowed : ConfirmButton {
+                text: "Run without isolation…";
+                confirm-text: "Run without isolation";
+                confirmed => { PluginUi.allow-without-isolation(PluginUi.details.id, true); }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        if PluginUi.details.homepage != "" : SecondaryButton {
+            text: "Homepage";
+            clicked => { PluginUi.open-homepage(PluginUi.details.id); }
+        }
+        if PluginUi.details.removable : ConfirmButton {
+            text: "Remove…";
+            confirm-text: "Remove, keep its data";
+            confirmed => { PluginUi.remove(PluginUi.details.id, false); }
+        }
+        if PluginUi.details.removable : ConfirmButton {
+            text: "Remove with its data…";
+            confirm-text: "Remove and delete its data";
+            confirmed => { PluginUi.remove(PluginUi.details.id, true); }
+        }
+    }
+}
+
+component PluginList inherits VerticalLayout {
+    spacing: 12px;
     if PluginUi.plugins.length == 0 : Text {
         text: "No plugins are installed.";
         font-size: 12px;
@@ -164,4 +324,45 @@ export component PluginsPage inherits VerticalLayout {
     for plugin in PluginUi.plugins : PluginCard {
         plugin: plugin;
     }
+    if PluginUi.store.length > 0 || PluginUi.store-status != "" : SectionTitle { text: "Available"; }
+    if PluginUi.store-status != "" : Text {
+        text: PluginUi.store-status;
+        font-size: 12px;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+    for plugin in PluginUi.store : StoreCard {
+        plugin: plugin;
+    }
+    SectionTitle { text: "Install from GitHub"; }
+    HorizontalLayout {
+        spacing: 8px;
+        repo := CloudTextField {
+            horizontal-stretch: 1;
+            placeholder: "owner/repository";
+            label: "Repository on GitHub";
+            accepted(text) => { PluginUi.install-from(text); }
+        }
+        SecondaryButton {
+            text: PluginUi.repo-busy ? "Installing…" : "Install…";
+            enabled: repo.text != "" && !PluginUi.repo-busy;
+            clicked => { PluginUi.install-from(repo.text); }
+        }
+    }
+}
+
+export component PluginsPage inherits VerticalLayout {
+    spacing: 12px;
+    for note in PluginUi.notes : Banner {
+        text: note;
+    }
+    if PluginUi.error != "" : Text {
+        text: PluginUi.error;
+        font-size: 12px;
+        color: Theme.danger;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
+    if PluginUi.details.id == "" : PluginList { }
+    if PluginUi.details.id != "" : PluginPage { }
 }

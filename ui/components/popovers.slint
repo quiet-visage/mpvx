@@ -1,4 +1,5 @@
 import { CloudUi } from "../cloud.slint";
+import { PluginUi } from "../plugins.slint";
 import { PopoverSurface, PopoverOrigin } from "popover-surface.slint";
 import { Theme, ActivePopover, TrackItem, ChapterItem, SettingsCategory, KeybindRow } from "../theme.slint";
 import { SettingsPill } from "settings-pill.slint";
@@ -555,7 +556,7 @@ export component PopoverLayer inherits Rectangle {
         origin: PopoverOrigin.Bottom;
         anchor-x: self.width - 22px;
         width: 300px;
-        height: CloudUi.can-save-current ? 334px : 292px;
+        height: 292px + (CloudUi.can-save-current ? 42px : 0px) + PluginUi.player-commands.length * 42px;
         x: max(16px, parent.width - self.width - 36px);
         y: parent.height - Theme.bottom-gradient-height - self.height + 12px + self.drift;
 
@@ -573,6 +574,13 @@ export component PopoverLayer inherits Rectangle {
                 clicked => {
                     root.active-popover = ActivePopover.None;
                     CloudUi.save-current();
+                }
+            }
+            for item in PluginUi.player-commands : PopoverMenuItem {
+                label: item.label;
+                clicked => {
+                    root.active-popover = ActivePopover.None;
+                    PluginUi.run-in-player(item.plugin, item.command);
                 }
             }
 

@@ -1,0 +1,109 @@
+import { Theme } from "../theme.slint";
+import { PluginUi, PluginPermission } from "../plugins.slint";
+import { ModalCard, PrimaryButton } from "cloud-widgets.slint";
+import { SecondaryButton } from "settings/buttons.slint";
+
+export component PermissionList inherits VerticalLayout {
+    in property <[PluginPermission]> permissions;
+    spacing: 6px;
+    accessible-role: list;
+    for permission in root.permissions : HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: "•";
+            font-size: 12px;
+            color: Theme.text-muted;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: permission.text + (permission.added ? "  (new)" : "");
+            font-size: 12px;
+            font-weight: permission.emphasized || permission.added ? 600 : 400;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+            accessible-role: list-item;
+            accessible-label: self.text;
+        }
+    }
+}
+
+// Asked before a plugin is installed, or may run again (docs/plugin-system-spec.md §12.2). Cancel
+// has the focus.
+export component PluginConsentDialog inherits ModalCard {
+    property <bool> danger: PluginUi.consent.unlisted;
+    property <string> verb: PluginUi.consent.installed ? "Allow" : PluginUi.consent.replaces != "" ? "Update" : "Install";
+    card-width: 460px;
+    card-height: body.preferred-height;
+    title: root.verb + " " + PluginUi.consent.name;
+    dismissed => { PluginUi.answer-consent(false); }
+
+    init => { cancel.take-focus(); }
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                PluginUi.answer-consent(false);
+                return accept;
+            }
+            return reject;
+        }
+        body := VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 3px;
+                Text {
+                    text: root.title + "?";
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: PluginUi.consent.detail;
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+            if PluginUi.consent.unlisted : Text {
+                text: "mpvx's developers haven't reviewed this plugin. Only continue if you trust its author.";
+                font-size: 12px;
+                color: Theme.danger;
+                wrap: word-wrap;
+            }
+            if PluginUi.consent.old-list : Text {
+                text: "mpvx couldn't update its list of plugins for a long time, so it may not know about problems with this version.";
+                font-size: 12px;
+                color: Theme.danger;
+                wrap: word-wrap;
+            }
+            Text {
+                text: PluginUi.consent.permissions.length == 0 ? "It asks for nothing special."
+                    : PluginUi.consent.replaces != "" ? "The new version can:" : "It can:";
+                font-size: 12px;
+                color: Theme.text-secondary;
+            }
+            PermissionList {
+                permissions: PluginUi.consent.permissions;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                cancel := SecondaryButton {
+                    text: "Cancel";
+                    clicked => { PluginUi.answer-consent(false); }
+                }
+                if root.danger : SecondaryButton {
+                    text: root.verb;
+                    danger: true;
+                    clicked => { PluginUi.answer-consent(true); }
+                }
+                if !root.danger : PrimaryButton {
+                    text: root.verb;
+                    clicked => { PluginUi.answer-consent(true); }
+                }
+            }
+        }
+    }
+}

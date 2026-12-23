@@ -1,19 +1,9 @@
 // Plugins in the app: the queue, Settings › Plugins and the command line
 // (docs/plugin-system-spec.md §5.6, §12.1, §16, E-34, E-35).
-#include "support/slint_testing.hpp"
-#include "app-window.h"
-#include "app/config_bridge.hpp"
 #include "app/plugin_bridge.hpp"
-#include "app/plugin_controller.hpp"
-#include "app/settings_controller.hpp"
 #include "platform/linux/plugin_args.hpp"
+#include "support/plugin_ui.hpp"
 #include "support/test_util.hpp"
-
-#include <private/slint_testing_internal.h>
-#ifndef SLINT_FEATURE_EXPERIMENTAL
-#    define SLINT_FEATURE_EXPERIMENTAL
-#endif
-#include <slint-testing.h>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -26,76 +16,13 @@
 #include <vector>
 
 using namespace mpvx;
+using test::PluginsHarness;
+using test::view;
 using plugin::BlockReason;
 using plugin::ErrorCode;
 using plugin::PluginOrigin;
 using plugin::PluginState;
 using plugin::PluginView;
-
-namespace {
-
-struct FakeHost : plugin::PluginHost {
-    std::vector<PluginView> views;
-    std::vector<std::string> system_notes, calls;
-    std::function<void()> on_changed;
-
-    void app_ready() override {}
-    void media_changed() override {}
-    void begin_shutdown() override {}
-    void shutdown() override {}
-    std::vector<PluginView> plugins() const override { return views; }
-    std::vector<std::string> notes() const override { return system_notes; }
-    std::vector<std::string> log(std::string_view id) const override { return {std::string(id) + ": started", "hello"}; }
-    void set_on_changed(std::function<void()> fn) override { on_changed = std::move(fn); }
-    void set_enabled(std::string_view id, bool on) override { calls.push_back(std::string(on ? "on " : "off ") + std::string(id)); }
-    void restart(std::string_view id) override { calls.push_back("restart " + std::string(id)); }
-};
-
-PluginView view(std::string id, PluginState state, bool enabled = true) {
-    PluginView v;
-    v.id = id;
-    v.name = "Plugin " + id;
-    v.version = "1.0.0";
-    v.state = state;
-    v.enabled = enabled;
-    return v;
-}
-
-struct PluginsHarness {
-    slint::ComponentHandle<MainWindow> ui = (ensure_slint_testing_backend(), MainWindow::create());
-    std::shared_ptr<ConfigStore> store = std::make_shared<ConfigStore>(parse_config(""), "/nonexistent-mpvx-test/config.toml");
-    std::shared_ptr<LibraryService> library = std::make_shared<LibraryService>();
-    std::shared_ptr<app::ConfigPersistence> persistence = std::make_shared<app::ConfigPersistence>(store, library);
-    std::shared_ptr<FakeHost> host = std::make_shared<FakeHost>();
-    std::shared_ptr<app::PluginController> ctrl;
-    std::shared_ptr<app::SettingsController> settings;
-
-    explicit PluginsHarness(std::vector<PluginView> views) {
-        ui->window().set_size(slint::LogicalSize({1280.f, 2800.f}));
-        host->views = std::move(views);
-        ctrl = app::PluginController::install(ui, host, store);
-        app::SettingsRuntime rt;
-        rt.plugins_summary = [this] { return ctrl->summary(); };
-        rt.config_replaced = [this] { ctrl->apply_config(); };
-        settings = app::SettingsController::install(ui, store, persistence, std::move(rt));
-        settings->open(SettingsPage::Plugins);
-    }
-    // Runs what was posted to the event loop.
-    void pump() {
-        slint::invoke_from_event_loop([] { slint::quit_event_loop(); });
-        slint::run_event_loop(slint::EventLoopMode::RunUntilQuit);
-    }
-    auto find(std::string_view label) { return slint::testing::ElementHandle::find_by_accessible_label(ui, label); }
-    bool shows(std::string_view label) { return !find(label).empty(); }
-    void press(std::string_view label, slint::language::AccessibleRole role = slint::language::AccessibleRole::Button) {
-        for (const auto& e : find(label)) {
-            if (e.accessible_role() == role) return e.invoke_accessible_default_action();
-        }
-        FAIL("no such control: " << label);
-    }
-};
-
-} // namespace
 
 // --- Settings › Plugins -------------------------------------------------------------------------
 

@@ -1,4 +1,3 @@
-import { GlassSurface, GlassLevel } from "../glass-surface.slint";
 import {
     Theme,
     SettingsCategory,
@@ -13,66 +12,19 @@ import {
 import { Breadcrumbs } from "../breadcrumbs.slint";
 import { SettingsRail } from "settings-rail.slint";
 import { OverviewPage } from "overview-page.slint";
-import { SettingRowView } from "setting-row.slint";
 import { Banner } from "banner.slint";
 import { SecondaryButton, ConfirmButton } from "buttons.slint";
 import { PageHeader } from "page-header.slint";
 import { KeybindsPage } from "keybinds-page.slint";
 import { CloudPage } from "cloud-page.slint";
 import { PluginsPage } from "plugins-page.slint";
+import { PluginUi } from "../../plugins.slint";
+import { RowList } from "row-list.slint";
 import { ThemePicker } from "theme-picker.slint";
 
 // Settings layer root (docs/configuration-ui-spec.md §3, §5): rail + breadcrumbs + page
 // switch, and the FocusScope that owns Settings' fixed keys (§3.9). Instantiated only while
 // Settings is open (`if root.settings-open`), so it costs nothing when closed.
-
-// A group of settings rows on a glass card, the same surface as the library cards
-// (docs/glass-visual-language-ui-spec.md §5, one surface system). Rows hover at radius 8,
-// concentric with the card (14) at 6px padding.
-component RowList inherits Rectangle {
-    in property <[SettingRow]> rows;
-    in property <bool> show-category: false;
-    in property <int> flash-id: -1;
-    in property <int> flash-serial: 0;
-    callback bool-changed(int, bool);
-    callback number-changed(int, float);
-    callback choice-changed(int, int);
-    callback text-committed(int, string);
-    callback reset(int);
-    callback action(int);
-    callback reveal(int);
-    callback item-action(int, string, int);
-
-    height: root.rows.length > 0 ? list.preferred-height + 2 * Theme.card-pad : 0px;
-
-    if root.rows.length > 0 : GlassSurface {
-        width: 100%;
-        height: 100%;
-        level: GlassLevel.Card;
-        radius: Theme.card-radius-outer;
-    }
-
-    list := VerticalLayout {
-        x: Theme.card-pad;
-        y: Theme.card-pad;
-        width: parent.width - 2 * Theme.card-pad;
-        height: self.preferred-height;
-        spacing: 2px;
-        for row in root.rows : SettingRowView {
-            model: row;
-            show-category: root.show-category;
-            flash-serial: row.id == root.flash-id ? root.flash-serial : 0;
-            bool-changed(v) => { root.bool-changed(row.id, v); }
-            number-changed(v) => { root.number-changed(row.id, v); }
-            choice-changed(i) => { root.choice-changed(row.id, i); }
-            text-committed(t) => { root.text-committed(row.id, t); }
-            reset => { root.reset(row.id); }
-            action => { root.action(row.id); }
-            reveal => { root.reveal(row.id); }
-            item-action(verb, i) => { root.item-action(row.id, verb, i); }
-        }
-    }
-}
 
 export component SettingsView inherits Rectangle {
     in property <SettingsCategory> category: SettingsCategory.General;
@@ -477,7 +429,8 @@ export component SettingsView inherits Rectangle {
                                 }
                                 if root.category == SettingsCategory.Cloud : CloudPage { }
                                 if root.category == SettingsCategory.Plugins : PluginsPage { }
-                                RowList {
+                                // A plugin's own page has only that plugin's settings.
+                                if root.category != SettingsCategory.Plugins || PluginUi.details.id == "" : RowList {
                                     rows: root.rows;
                                     flash-id: root.flash-id;
                                     flash-serial: root.flash-serial;

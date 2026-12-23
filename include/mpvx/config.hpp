@@ -27,7 +27,7 @@ namespace mpvx {
 inline constexpr int64_t kConfigSchemaVersion = 1;
 
 // Settings categories that hold fields (the rail also has Overview, Keybinds and About).
-enum class Category : uint8_t { General, Playback, Video, Audio, Subtitles, Library, Cloud, MiniPlayer };
+enum class Category : uint8_t { General, Playback, Video, Audio, Subtitles, Library, Cloud, Plugins, MiniPlayer };
 
 enum class SettingKind : uint8_t { Toggle, Segmented, Dropdown, Slider, LanguageList, Folder, Button, Text, RootList };
 
@@ -343,6 +343,12 @@ struct CloudConfig {
     friend bool operator==(const CloudConfig&, const CloudConfig&) = default;
 };
 
+struct PluginsConfig {
+    [[=cfg::label("Check for updates"), =cfg::help("Once a day, and when you open this page. Updates are only installed when you click them.")]]
+    bool check_updates = true;
+    friend bool operator==(const PluginsConfig&, const PluginsConfig&) = default;
+};
+
 struct MiniConfig {
     [[=cfg::label("Frame rate"), =cfg::help("Cap the mini player at 30 fps to save power. The player popover changes it for the current session only.")]]
     FpsCap fps_cap = FpsCap::FullRate;
@@ -364,6 +370,7 @@ struct Config {
     [[=cfg::label("Subtitles"), =Category::Subtitles]]   SubtitlesConfig subtitles;
     [[=cfg::label("Library"), =Category::Library]]       LibraryConfig library;
     [[=cfg::label("Cloud"), =Category::Cloud]]           CloudConfig cloud;
+    [[=cfg::label("Plugins"), =Category::Plugins]]       PluginsConfig plugins;
     [[=cfg::label("Mini Player"), =Category::MiniPlayer]] MiniConfig mini;
     [[=cfg::custom{}]]                                    Keymap keybinds;  // [keybinds], own codec (§7.2, §8)
 
@@ -553,6 +560,14 @@ public:
     // part of Config: replace() and reset_all() leave them alone.
     [[nodiscard]] std::map<std::string, bool> plugin_switches() const;
     void set_plugin_enabled(std::string_view id, bool on);
+    // The other values in them, by plugin ID and key. Lists are left out: no setting has one.
+    using PluginValue = std::variant<bool, double, std::string>;
+    using PluginValues = std::map<std::string, PluginValue>;
+    [[nodiscard]] std::map<std::string, PluginValues> plugin_values() const;
+    void set_plugin_value(std::string_view id, std::string_view key, const std::optional<PluginValue>& value);  // nullopt removes it
+    // Shortcuts of plugins' commands, in [keybinds] as "plugin-<id>_<command>". nullopt = not set.
+    [[nodiscard]] std::optional<Bindings> plugin_keybind(std::string_view key) const;
+    void set_plugin_keybind(std::string_view key, const std::optional<Bindings>& chords);
     // Replace the whole config (Undo, Reload from disk). Notifies on_changed for every field.
     void replace(Config next);
     void reload(LoadResult loaded);
@@ -570,6 +585,7 @@ public:
 
 private:
     void mark_dirty();
+    void set_raw(std::string_view section, std::string_view key, std::optional<std::string> raw);
 
     Config config_;
     std::filesystem::path path_;

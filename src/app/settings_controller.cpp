@@ -52,8 +52,7 @@ std::string page_label(SettingsPage p) {
 }
 
 bool is_field_page(SettingsPage p) {
-    return p != SettingsPage::Overview && p != SettingsPage::Plugins && p != SettingsPage::Keybinds &&
-           p != SettingsPage::About;
+    return p != SettingsPage::Overview && p != SettingsPage::Keybinds && p != SettingsPage::About;
 }
 
 std::vector<std::string> split_languages(std::string_view text) {
@@ -203,9 +202,7 @@ void SettingsController::wire(MainWindow& ui) {
         if (action >= 0 && static_cast<std::size_t>(action) < kActionCount) s.open_for_capture(static_cast<Action>(action));
     }));
     ui.on_keybind_capture_started(with([](SettingsController& s, int action, int slot) {
-        if (action >= 0 && static_cast<std::size_t>(action) < kActionCount) {
-            s.keybinds_->start_capture(static_cast<Action>(action), slot);
-        }
+        if (action >= 0 && action < s.keybinds_->row_count()) s.keybinds_->start_capture(action, slot);
     }));
     ui.on_keybind_capture_input([weak](const KeyInput& in) {
         auto s = weak.lock();
@@ -214,10 +211,10 @@ void SettingsController::wire(MainWindow& ui) {
     ui.on_keybind_capture_cancelled(with([](SettingsController& s) { s.keybinds_->cancel_capture(); }));
     ui.on_keybind_conflict_resolved(with([](SettingsController& s, bool replace) { s.keybinds_->resolve_conflict(replace); }));
     ui.on_keybind_removed(with([](SettingsController& s, int action, int slot) {
-        if (action >= 0 && static_cast<std::size_t>(action) < kActionCount) s.keybinds_->remove(static_cast<Action>(action), slot);
+        if (action >= 0 && action < s.keybinds_->row_count()) s.keybinds_->remove(action, slot);
     }));
     ui.on_keybind_reset(with([](SettingsController& s, int action) {
-        if (action >= 0 && static_cast<std::size_t>(action) < kActionCount) s.keybinds_->reset(static_cast<Action>(action));
+        if (action >= 0 && action < s.keybinds_->row_count()) s.keybinds_->reset(action);
     }));
     ui.on_keybinds_reset_all(with([](SettingsController& s) { s.reset_all_keybinds(); }));
     // "Search by pressing a key" (§3.5.5): the next chord filters the list to its action(s).
@@ -295,6 +292,7 @@ void SettingsController::navigate(SettingsPage page) {
             }
         });
     }
+    if (page == SettingsPage::Plugins && rt_.plugins_opened) rt_.plugins_opened();
     rebuild_rows();
     rebuild_breadcrumbs();
     if (page == SettingsPage::Overview) rebuild_cards();
@@ -457,6 +455,7 @@ void SettingsController::rebuild_rows() {
     } else if (!search_.empty()) {
         const std::string q = lower(search_);
         for (const FieldMeta& f : config_fields()) {
+            if (f.category == Category::Plugins && !rt_.plugins_summary) continue;  // built without plugins
             if (contains_ci(f.label, q) || contains_ci(f.help, q) || contains_ci(f.section_label, q) ||
                 contains_ci(f.key, q)) {
                 rows.push_back(make_row(f.id));
@@ -537,7 +536,10 @@ void SettingsController::rebuild_cards() {
         cards.push_back({enum_cast<SettingsCategory>(page), slint::SharedString(page_label(page)),
                          slint::SharedString(summary), changed});
         if (page == SettingsPage::Cloud && rt_.plugins_summary) {
-            cards.push_back({SettingsCategory::Plugins, "Plugins", slint::SharedString(rt_.plugins_summary()), 0});
+            const auto differs = std::ranges::count_if(config_fields(), [&](const FieldMeta& f) {
+                return f.category == Category::Plugins && !field_is_default(cfg, f.id);
+            });
+            cards.push_back({SettingsCategory::Plugins, "Plugins", slint::SharedString(rt_.plugins_summary()), static_cast<int>(differs)});
         }
     }
     int keybinds_changed = 0;
@@ -634,7 +636,7 @@ void SettingsController::open_for_capture(Action action) {
         (*ui)->set_keybind_scroll_row(keybinds_->row_index(action));
         (*ui)->set_keybind_scroll_row_serial(++scroll_row_serial_);
     }
-    keybinds_->start_capture(action, 0);
+    keybinds_->start_capture(static_cast<int>(std::to_underlying(action)), 0);
 }
 
 void SettingsController::apply(FieldId id, const Config& prev, const Config& cur, MainWindow& ui) {
@@ -915,10 +917,13 @@ void SettingsController::reset_all_settings() {
 
 void SettingsController::reset_all_keybinds() {
     const Config snapshot = store_->config();
-    if (snapshot.keybinds == Keymap::defaults()) return;
+    const auto commands = keybinds_->custom_commands();
+    if (snapshot.keybinds == Keymap::defaults() && commands.empty()) return;
     keybinds_->cancel_capture();
     store_->set_keymap(Keymap::defaults());
+    keybinds_->set_custom_commands({});
     undo_ = snapshot;
+    undo_commands_ = commands;
     show_toast("Keybinds reset.", "Undo", ToastKind::UndoKeybinds);
 }
 
@@ -967,6 +972,7 @@ void SettingsController::on_toast_action() {
             if (undo_) {
                 applying_undo_ = true;
                 store_->replace(*undo_);
+                if (kind == ToastKind::UndoKeybinds) keybinds_->set_custom_commands(undo_commands_);
                 applying_undo_ = false;
                 undo_.reset();
             }

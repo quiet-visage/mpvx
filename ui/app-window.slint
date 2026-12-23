@@ -47,6 +47,7 @@ import { CloudUi, CloudAccountRow, CloudClientRow, BrowserFolderRow, BrowserPlac
 import { PluginUi, PluginRow } from "plugins.slint";
 import { DriveBrowser } from "components/drive-browser.slint";
 import { SaveDialog } from "components/save-dialog.slint";
+import { PluginConsentDialog } from "components/plugin-consent.slint";
 import { TransfersPopover } from "components/transfers-popover.slint";
 import { SecondaryButton } from "components/settings/buttons.slint";
 import { EndOfVideoHud } from "components/end-hud.slint";
@@ -616,6 +617,7 @@ export component MainWindow inherits Window {
     property <bool> modal-owns-focus: root.settings-open
         || CloudUi.save-open
         || CloudUi.browser-open
+        || PluginUi.consent.open
         || root.active-popover == ActivePopover.OpenUrlModal
         || root.active-popover == ActivePopover.AddToPlaylist
         || root.active-popover == ActivePopover.Queue;
@@ -626,7 +628,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    property <bool> cloud-modal-open: CloudUi.save-open || CloudUi.browser-open;
+    property <bool> cloud-modal-open: CloudUi.save-open || CloudUi.browser-open || PluginUi.consent.open;
     changed cloud-modal-open => {
         if (!root.modal-owns-focus) {
             key-scope.focus();
@@ -1471,6 +1473,12 @@ export component MainWindow inherits Window {
             y: Theme.rail-bottom + 6px;
         }
         if CloudUi.browser-open : DriveBrowser {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+        }
+        if PluginUi.consent.open : PluginConsentDialog {
             x: 0px;
             y: 0px;
             width: parent.width;

@@ -1,4 +1,6 @@
-// Plugins (docs/plugin-system-spec.md §12.1). Set from C++ (src/app/plugin_controller.cpp).
+import { SettingRow } from "theme.slint";
+
+// Plugins (docs/plugin-system-spec.md §12.1, §12.2). Set from C++ (src/app/plugin_controller.cpp).
 
 export struct PluginRow {
     id: string,
@@ -8,9 +10,59 @@ export struct PluginRow {
     origin: string,          // "" unless it isn't an installed plugin
     message: string,         // what is wrong and how to fix it
     commands: string,        // for the user to run once; "" = none
+    update: string,          // the version that can be installed; "" = none
     enabled: bool,
     problem: bool,           // it can't run, or stopped after errors
     can-restart: bool,
+    needs-approval: bool,
+    busy: bool,              // being installed or updated
+}
+
+export struct PluginPermission {
+    text: string,
+    emphasized: bool,
+    added: bool,             // an update asks for it
+}
+
+// The plugin whose page is open.
+export struct PluginDetails {
+    id: string,              // "" = none
+    name: string,
+    about: string,           // "1.0.0 · by mpvx · github.com/owner/repo"
+    description: string,
+    homepage: string,
+    permissions: [PluginPermission],
+    settings: [SettingRow],  // SettingRow.id is the index
+    removable: bool,
+    can-allow: bool,         // to run without isolation
+    allowed: bool,
+}
+
+export struct AvailablePlugin {
+    id: string,
+    name: string,
+    description: string,
+    detail: string,          // "1.0.0 · github.com/owner/repo"
+    official: bool,
+    busy: bool,
+}
+
+export struct PluginConsent {
+    open: bool,
+    name: string,
+    detail: string,          // "1.0.0 · by mpvx · github.com/owner/repo"
+    replaces: string,        // the installed version; "" = a new plugin
+    installed: bool,         // it only needs approval again
+    unlisted: bool,          // mpvx's developers haven't looked at it
+    old-list: bool,
+    permissions: [PluginPermission],
+}
+
+// A command in a menu (docs/plugin-system-spec.md §10.4).
+export struct PluginMenuItem {
+    plugin: string,
+    command: string,
+    label: string,
 }
 
 export global PluginUi {
@@ -20,8 +72,34 @@ export global PluginUi {
     in property <string> log-id;           // whose log is open; "" = none
     in property <string> log-name;
     in property <string> log;
+    in property <PluginDetails> details;
+    in property <[AvailablePlugin]> store;
+    in property <string> store-status;     // "Loading…", or why there is no list
+    in property <PluginConsent> consent;
+    in property <string> error;            // the last thing that didn't work
+    in property <bool> repo-busy;
 
     callback set-enabled(id: string, on: bool);
     callback restart(id: string);
     callback show-log(id: string);         // "" closes it
+    callback open-page(id: string);        // "" goes back to the list
+    callback install(id: string);          // from the list; also an update
+    callback install-from(repo: string);
+    callback review(id: string);
+    callback answer-consent(yes: bool);
+    callback remove(id: string, with-data: bool);
+    callback allow-without-isolation(id: string, on: bool);
+    callback open-homepage(id: string);
+
+    in property <[PluginMenuItem]> player-commands;
+    in property <[PluginMenuItem]> item-commands;
+    callback run-in-player(plugin: string, command: string);
+    callback run-on-item(plugin: string, command: string, path: string);
+
+    callback setting-bool(row: int, on: bool);
+    callback setting-number(row: int, value: float);
+    callback setting-choice(row: int, index: int);
+    callback setting-text(row: int, text: string);
+    callback setting-reset(row: int);
+    callback setting-action(row: int);
 }

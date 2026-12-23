@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <format>
+#include <string_view>
 #include <utility>
 
 namespace mpvx::app {
@@ -64,6 +65,11 @@ std::string join_chords(std::span<const KeyChord> chords) {
 
 std::string first_chord(const Bindings& b) { return b.empty() ? std::string() : format_chord(b.front()); }
 
+std::string_view context_name(Ctx ctx) {
+    const auto it = std::ranges::find(kActions, ctx, &ActionMeta::ctx);
+    return it == std::end(kActions) ? std::string_view() : std::string_view(it->ctx_label);
+}
+
 // The modifier a modifier-key event itself stands for (the flags may not include it yet).
 Mods modifier_of_key(char32_t code) {
     switch (code) {
@@ -93,57 +99,157 @@ void KeybindsController::install(MainWindow& ui) {
 
 // --- Rows ---------------------------------------------------------------------------------------
 
-KeybindRow KeybindsController::make_row(const ActionMeta& m, const Keymap& km) const {
+const CommandKey* KeybindsController::command(int row) const {
+    const std::size_t i = static_cast<std::size_t>(row);
+    return i < kActionCount ? nullptr : &commands_[i - kActionCount];
+}
+
+const Bindings& KeybindsController::bindings(int row) const {
+    const CommandKey* const c = command(row);
+    return c ? c->chords : store_->config().keybinds[static_cast<Action>(row)];
+}
+
+Ctx KeybindsController::context(int row) const {
+    const CommandKey* const c = command(row);
+    return c ? c->ctx : action_meta(static_cast<Action>(row)).ctx;
+}
+
+KeybindRow KeybindsController::make_row(int row) const {
     KeybindRow r{};
     r.is_header = false;
-    r.group = slint::SharedString(m.group_label);
-    r.action = static_cast<int>(std::to_underlying(m.action));
-    r.label = slint::SharedString(m.label);
+    r.action = row;
+    const CommandKey* const c = command(row);
+    if (c) {
+        r.group = slint::SharedString(c->plugin);
+        r.label = slint::SharedString(c->label);
+        r.modified = c->chords != c->defaults;
+        r.default_text = slint::SharedString(join_chords(c->defaults));
+        r.ctx_label = slint::SharedString(context_name(c->ctx));
+    } else {
+        const ActionMeta& m = action_meta(static_cast<Action>(row));
+        r.group = slint::SharedString(m.group_label);
+        r.label = slint::SharedString(m.label);
+        r.modified = bindings(row) != Keymap::defaults()[m.action];
+        r.default_text = slint::SharedString(join_chords(m.defaults));
+        r.ctx_label = slint::SharedString(m.ctx_label);
+    }
     std::vector<ChordView> chords;
-    for (KeyChord c : km[m.action]) chords.push_back(chord_view(c));
+    for (KeyChord chord : bindings(row)) chords.push_back(chord_view(chord));
     r.chords = std::make_shared<slint::VectorModel<ChordView>>(std::move(chords));
-    r.modified = km[m.action] != Keymap::defaults()[m.action];
-    r.default_text = slint::SharedString(join_chords(m.defaults));
-    r.ctx_label = slint::SharedString(m.ctx_label);
     return r;
 }
 
-bool KeybindsController::matches(const ActionMeta& m, const Keymap& km) const {
-    if (key_filter_) {
-        return std::ranges::find(km[m.action], *key_filter_) != km[m.action].end();
-    }
+bool KeybindsController::matches(int row) const {
+    const Bindings& b = bindings(row);
+    if (key_filter_) return std::ranges::find(b, *key_filter_) != b.end();
     if (text_filter_.empty()) return true;
-    if (lower(m.label).find(text_filter_) != std::string::npos) return true;
-    return std::ranges::any_of(km[m.action], [&](KeyChord c) {
-        return chord_search_text(c).find(text_filter_) != std::string::npos;
-    });
+    const CommandKey* const c = command(row);
+    if (lower(c ? std::string_view(c->label) : std::string_view(action_meta(static_cast<Action>(row)).label)).contains(text_filter_)) return true;
+    if (c && lower(c->plugin).contains(text_filter_)) return true;
+    return std::ranges::any_of(b, [&](KeyChord chord) { return chord_search_text(chord).find(text_filter_) != std::string::npos; });
 }
 
 void KeybindsController::rebuild_rows() {
-    const Keymap& km = store_->config().keybinds;
     std::vector<KeybindRow> rows;
-    std::vector<int> actions;
-    std::optional<Group> group;
-    for (const ActionMeta& m : kActions) {
-        if (!matches(m, km)) continue;
+    std::vector<int> numbers;
+    std::string group;  // of the row before; a plugin can have the name of a built-in group
+    for (int row = 0; row < row_count(); ++row) {
+        if (!matches(row)) continue;
+        const CommandKey* const c = command(row);
+        const std::string label = c ? c->plugin : std::string(action_meta(static_cast<Action>(row)).group_label);
         // Group headers stay visible above their matching rows; empty groups are hidden.
-        if (group != m.group) {
-            group = m.group;
+        if (const std::string id = c ? "plugin " + c->plugin_id : label; group != id) {
+            group = id;
             KeybindRow h{};
             h.is_header = true;
-            h.group = slint::SharedString(m.group_label);
+            h.group = slint::SharedString(label);
             h.action = -1;
-            h.label = slint::SharedString(upper(m.group_label));
+            h.label = slint::SharedString(upper(label));
             h.chords = std::make_shared<slint::VectorModel<ChordView>>();
             rows.push_back(std::move(h));
-            actions.push_back(-1);
+            numbers.push_back(-1);
         }
-        rows.push_back(make_row(m, km));
-        actions.push_back(static_cast<int>(std::to_underlying(m.action)));
+        rows.push_back(make_row(row));
+        numbers.push_back(row);
     }
     rows_->set_vector(std::move(rows));
-    row_actions_ = std::move(actions);
-    shown_ = km;
+    row_actions_ = std::move(numbers);
+    shown_ = store_->config().keybinds;
+}
+
+// --- Commands of plugins ------------------------------------------------------------------------
+
+// Built-in actions come first, then what the user chose, then the defaults of plugins. A chord that
+// is taken is left out (docs/plugin-system-spec.md §10.4).
+void KeybindsController::resolve_commands() {
+    const Keymap& km = store_->config().keybinds;
+    for (CommandKey& c : commands_) c.chords.clear();
+    for (const bool chosen : {true, false}) {
+        for (CommandKey& c : commands_) {
+            const std::optional<Bindings> custom = store_->plugin_keybind(c.key());
+            if (custom.has_value() != chosen) continue;
+            for (const KeyChord chord : custom ? *custom : c.defaults) {
+                const bool taken = km.conflict(chord, c.ctx) || std::ranges::any_of(commands_, [&](const CommandKey& o) {
+                    return contexts_overlap(o.ctx, c.ctx) && std::ranges::find(o.chords, chord) != o.chords.end();
+                });
+                if (!taken) c.chords.push_back(chord);
+            }
+        }
+    }
+}
+
+void KeybindsController::set_commands(std::vector<CommandKey> commands) {
+    const std::vector<CommandKey> old = std::exchange(commands_, std::move(commands));
+    resolve_commands();
+    if (commands_ == old) return;
+    if (capture_ && capture_->row >= static_cast<int>(kActionCount)) cancel_capture();  // its row may be another one now
+    rebuild_rows();
+    if (on_commands_changed) on_commands_changed(commands_);
+}
+
+std::map<std::string, Bindings> KeybindsController::custom_commands() const {
+    std::map<std::string, Bindings> out;
+    for (const CommandKey& c : commands_) {
+        if (const auto custom = store_->plugin_keybind(c.key())) out[c.key()] = *custom;
+    }
+    return out;
+}
+
+void KeybindsController::set_custom_commands(const std::map<std::string, Bindings>& custom) {
+    cancel_capture();
+    std::vector<std::string> keys;
+    for (const CommandKey& c : commands_) keys.push_back(c.key());
+    for (const std::string& key : keys) {
+        const auto it = custom.find(key);
+        store_->set_plugin_keybind(key, it == custom.end() ? std::nullopt : std::optional(it->second));
+    }
+}
+
+std::optional<int> KeybindsController::conflict(KeyChord chord, int row) const {
+    const Ctx ctx = context(row);
+    std::optional<Action> self;
+    if (!command(row)) self = static_cast<Action>(row);
+    if (const auto other = store_->config().keybinds.conflict(chord, ctx, self)) return static_cast<int>(std::to_underlying(*other));
+    for (int other = static_cast<int>(kActionCount); other < row_count(); ++other) {
+        const Bindings& b = bindings(other);
+        if (other != row && contexts_overlap(context(other), ctx) && std::ranges::find(b, chord) != b.end()) return other;
+    }
+    return std::nullopt;
+}
+
+void KeybindsController::store(const std::map<int, Bindings>& changes) {
+    Keymap next = store_->config().keybinds;
+    std::map<std::string, std::optional<Bindings>> commands;
+    for (const auto& [row, b] : changes) {
+        if (const CommandKey* const c = command(row)) {
+            commands[c->key()] = b == c->defaults ? std::nullopt : std::optional(b);
+        } else {
+            next[static_cast<Action>(row)] = b;
+        }
+    }
+    // Either can change commands_.
+    store_->set_keymap(next);
+    for (const auto& [key, b] : commands) store_->set_plugin_keybind(key, b);
 }
 
 void KeybindsController::set_text_filter(std::string_view query) {
@@ -172,19 +278,24 @@ void KeybindsController::on_keymap_changed() {
     // Update changed rows in place, so the list does not jump. A row that no longer matches a
     // filter stays until the filter changes (removing it under the pointer would be jarring).
     const Keymap& km = store_->config().keybinds;
+    const std::vector<CommandKey> old = commands_;
+    resolve_commands();
     for (std::size_t i = 0; i < row_actions_.size(); ++i) {
-        if (row_actions_[i] < 0) continue;
-        const auto a = static_cast<Action>(row_actions_[i]);
-        if (km[a] != shown_[a]) rows_->set_row_data(i, make_row(action_meta(a), km));
+        const int row = row_actions_[i];
+        if (row < 0) continue;
+        const std::size_t n = static_cast<std::size_t>(row);
+        const bool changed = command(row) ? commands_[n - kActionCount] != old[n - kActionCount] : bindings(row) != shown_[static_cast<Action>(row)];
+        if (changed) rows_->set_row_data(i, make_row(row));
     }
     shown_ = km;
     refresh_surfaces();
+    if (commands_ != old && on_commands_changed) on_commands_changed(commands_);
 }
 
 void KeybindsController::refresh_surfaces() {
     const Keymap& km = store_->config().keybinds;
     std::vector<KeybindRow> featured;
-    for (Action a : kFeatured) featured.push_back(make_row(action_meta(a), km));
+    for (Action a : kFeatured) featured.push_back(make_row(static_cast<int>(std::to_underlying(a))));
     app_menu_->set_vector(std::move(featured));
 
     if (auto ui = ui_.lock()) {
@@ -211,7 +322,7 @@ void KeybindsController::publish_capture() {
         v.state = CaptureState::Idle;
         v.preview = empty_view();
     } else {
-        v.action = static_cast<int>(std::to_underlying(capture_->action));
+        v.action = capture_->row;
         v.slot = capture_->slot;
         v.state = capture_->state;
         v.preview = capture_->pending ? chord_view(*capture_->pending)
@@ -222,11 +333,11 @@ void KeybindsController::publish_capture() {
     (*ui)->set_keybind_capture(v);
 }
 
-void KeybindsController::start_capture(Action a, int slot) {
-    const int bound = static_cast<int>(store_->config().keybinds[a].size());
+void KeybindsController::start_capture(int row, int slot) {
+    const int bound = static_cast<int>(bindings(row).size());
     reject_timer_.stop();
     Capture c{};
-    c.action = a;
+    c.row = row;
     c.slot = std::clamp(slot, 0, std::min(bound, static_cast<int>(kMaxBindings) - 1));
     capture_ = std::move(c);
     publish_capture();
@@ -300,14 +411,13 @@ bool KeybindsController::capture_input(const KeyInput& in) {
     const auto chord = normalize_key(text, in.ctrl, in.alt, in.shift, in.meta);
     if (!chord) return true;  // unusable key: keep listening
 
-    const Keymap& km = store_->config().keybinds;
-    const ActionMeta& meta = action_meta(capture_->action);
-    if (std::ranges::find(km[capture_->action], *chord) != km[capture_->action].end()) {
+    const Bindings& own = bindings(capture_->row);
+    if (std::ranges::find(own, *chord) != own.end()) {
         cancel_capture();  // already bound to this action: nothing to change
         return true;
     }
-    if (const auto other = km.conflict(*chord, meta.ctx, capture_->action)) {
-        const ActionMeta& om = action_meta(*other);
+    if (const auto other = conflict(*chord, capture_->row)) {
+        const KeybindRow holder = make_row(*other);
         std::string caps;
         for (const KeyCapText& cap : format_chord_caps(*chord)) caps += (caps.empty() ? "" : " ") + cap.label;
         reject_timer_.stop();
@@ -315,7 +425,8 @@ bool KeybindsController::capture_input(const KeyInput& in) {
         capture_->held = Mods::None;
         capture_->pending = *chord;
         capture_->conflict_with = *other;
-        capture_->message = std::format("{} is used by \"{}\" ({}).", caps, om.label, om.ctx_label);
+        capture_->message = std::format("{} is used by \"{}\" ({}).", caps, std::string_view(holder.label),
+                                        std::string_view(command(*other) ? holder.group : holder.ctx_label));
         publish_capture();
         return true;
     }
@@ -332,14 +443,15 @@ void KeybindsController::resolve_conflict(bool replace) {
     commit(*capture_->pending, capture_->conflict_with);
 }
 
-void KeybindsController::commit(KeyChord chord, std::optional<Action> take_from) {
-    Keymap next = store_->config().keybinds;
+void KeybindsController::commit(KeyChord chord, std::optional<int> take_from) {
+    std::map<int, Bindings> changes;
     if (take_from) {
         // Replace: the other action loses the chord (and shows SET if that was its last).
-        Bindings& other = next[*take_from];
+        Bindings other = bindings(*take_from);
         erase(other, chord); // std::erase or compat::erase, found by ADL
+        changes[*take_from] = other;
     }
-    Bindings& b = next[capture_->action];
+    Bindings b = bindings(capture_->row);
     const auto slot = static_cast<std::size_t>(capture_->slot);
     if (slot < b.size()) {
         b[slot] = chord;
@@ -348,32 +460,36 @@ void KeybindsController::commit(KeyChord chord, std::optional<Action> take_from)
     } else {
         b.back() = chord;
     }
+    changes[capture_->row] = b;
     reject_timer_.stop();
     capture_.reset();
     publish_capture();
-    store_->set_keymap(next);
+    store(changes);
 }
 
-void KeybindsController::remove(Action a, int slot) {
+void KeybindsController::remove(int row, int slot) {
     cancel_capture();
-    Keymap next = store_->config().keybinds;
-    Bindings& b = next[a];
+    Bindings b = bindings(row);
     if (slot < 0 || static_cast<std::size_t>(slot) >= b.size()) return;
     b.erase(b.begin() + slot);
-    store_->set_keymap(next);
+    store({{row, b}});
 }
 
-void KeybindsController::reset(Action a) {
+void KeybindsController::reset(int row) {
     cancel_capture();
-    Keymap next = store_->config().keybinds;
-    next[a] = Keymap::defaults()[a];
+    const CommandKey* const c = command(row);
+    const Bindings defaults = c ? c->defaults : Keymap::defaults()[static_cast<Action>(row)];
+    std::map<int, Bindings> changes{{row, defaults}};
     // A default chord may have been given to another action since; take it back, as Replace
     // does, so the keymap stays conflict-free.
-    const Ctx ctx = action_meta(a).ctx;
-    for (KeyChord c : next[a]) {
-        while (const auto other = next.conflict(c, ctx, a)) erase(next[*other], c); // std:: or compat::erase via ADL
+    const Ctx ctx = context(row);
+    for (int other = 0; other < row_count(); ++other) {
+        if (other == row || !contexts_overlap(context(other), ctx)) continue;
+        Bindings b = bindings(other);
+        for (KeyChord chord : defaults) erase(b, chord); // std:: or compat::erase via ADL
+        if (b != bindings(other)) changes[other] = b;
     }
-    store_->set_keymap(next);
+    store(changes);
 }
 
 } // namespace mpvx::app

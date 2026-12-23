@@ -7,6 +7,7 @@ export component SecondaryButton inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
     out property <bool> focused: focus.has-focus;
+    public function take-focus() { focus.focus(); }
 
     width: label.preferred-width + 24px;
     height: 28px;

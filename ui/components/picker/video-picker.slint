@@ -8,6 +8,7 @@ import {
     VideoGridRow,
     SidebarPlaylist,
 } from "../../theme.slint";
+import { PluginUi } from "../../plugins.slint";
 import { PickerSidebar } from "sidebar.slint";
 import { VideoCard } from "video-card.slint";
 import { ShelfRow } from "shelf-row.slint";
@@ -716,7 +717,8 @@ export component VideoPicker inherits Rectangle {
     property <int> context-item-count: 5
         + (root.context-show-mark-watched ? 1 : 0)
         + (root.context-show-reset ? 1 : 0)
-        + (root.context-in-playlist ? 4 : 0);
+        + (root.context-in-playlist ? 4 : 0)
+        + PluginUi.item-commands.length;
     if root.context-menu-open || root.context-menu-held : PopoverSurface {
         open: root.context-menu-open;
         // Unfolds from the click point (its top-left corner, unless clamped to the edge).
@@ -807,6 +809,13 @@ export component VideoPicker inherits Rectangle {
                 clicked => {
                     root.context-menu-open = false;
                     root.playlist-entry-action(root.context-entry.entry-id, "top");
+                }
+            }
+            for item in PluginUi.item-commands : ContextItem {
+                label: item.label;
+                clicked => {
+                    root.context-menu-open = false;
+                    PluginUi.run-on-item(item.plugin, item.command, root.context-entry.path);
                 }
             }
         }

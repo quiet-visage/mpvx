@@ -83,7 +83,12 @@ bool KeyController::handle(const KeyInput& input, const KeyContext& ctx) {
             if (auto ui = ui_.lock()) (*ui)->set_settings_rail_override(!(*ui)->get_settings_rail_override());
             return true;
         }
-        return false;
+        const auto command = std::ranges::find_if(commands_, [&](const CommandKey& c) {
+            return (active & ctx_bit(c.ctx)) != 0 && std::ranges::find(c.chords, *chord) != c.chords.end();
+        });
+        if (command == commands_.end() || !hooks_.run_command) return false;
+        if (!input.repeat) hooks_.run_command(*command);
+        return true;
     }
     // Auto-repeat of an action without Repeat::Allow is swallowed (holding F must not
     // flicker fullscreen).

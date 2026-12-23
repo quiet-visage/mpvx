@@ -79,7 +79,8 @@ struct Harness {
              .toggle_autoplay = {},
              .dismiss_end_hud = {},
              .add_to_playlist = {},
-             .toggle_queue = {}});
+             .toggle_queue = {},
+             .run_command = {}});
         store->on_keymap_changed = [this] {
             keys->set_keymap(store->config().keybinds);
             settings->on_keymap_changed();

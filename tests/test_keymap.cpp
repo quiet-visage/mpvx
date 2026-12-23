@@ -289,7 +289,7 @@ TEST_CASE("Text-field rule", "[keymap][ui]") {
     auto keys = mpvx::app::KeyController::install(ui, mpvx::Keymap::defaults(),
                                                   {.default_speed = {}, .open_settings = [&] { ++settings; }, .back_in_settings = {},
                                                    .toggle_autoplay = {}, .dismiss_end_hud = {},
-                                                   .add_to_playlist = {}, .toggle_queue = {}});
+                                                   .add_to_playlist = {}, .toggle_queue = {}, .run_command = {}});
     ui->on_picker_navigate_up([&] { ++focus; });
     KeyContext ctx{AppViewMode::Picker, MiniState::Hidden, false, true, false};
     REQUIRE_FALSE(keys->handle({"/", false, false, false, false, false}, ctx));
@@ -400,7 +400,7 @@ TEST_CASE("R9: On the End HUD, Space and Enter act on it and Esc dismisses it fi
                  return true;
              },
          .add_to_playlist = {},
-         .toggle_queue = {}});
+         .toggle_queue = {}, .run_command = {}});
     ui->set_view_mode(AppViewMode::Player);
     ui->set_end_hud_active(true);
     ui->set_end_hud_has_next(true);

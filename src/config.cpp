@@ -139,7 +139,9 @@ struct ConfigCodec {
         }
         if (e.section != "keybinds") return schema::CustomResult::NotMine;
         const auto action = action_from_key(e.key);
-        if (!action) return schema::CustomResult::Unknown;
+        // Of a plugin's command: only checked here, because the plugin may not be installed.
+        const bool of_plugin = e.key.starts_with(kPluginTable) && e.key.contains('_');
+        if (!action && !of_plugin) return schema::CustomResult::Unknown;
         const auto* list = std::get_if<toml_subset::StrList>(&e.value);
         if (!list) {
             report(problems, e.pos, e.key, Severity::Error,
@@ -170,6 +172,7 @@ struct ConfigCodec {
             }
             chords.push_back(*c);
         }
+        if (of_plugin) return schema::CustomResult::Keep;
         std::erase_if(entries, [&](const Explicit& x) { return x.action == *action; });
         entries.push_back({*action, chords, e.pos});
         return schema::CustomResult::Handled;
@@ -238,6 +241,25 @@ struct ConfigCodec {
     }
 };
 
+// ["Ctrl+B", "F2"]
+std::string chord_list(const Bindings& b) {
+    std::string out = "[";
+    for (std::size_t i = 0; i < b.size(); ++i) {
+        if (i) out += ", ";
+        toml_subset::append_basic_string(out, format_chord(b[i]));
+    }
+    return out + "]";
+}
+
+// Gives `fn` the value that a kept entry's source text stands for.
+template <typename Fn>
+void read_raw(std::string_view raw, Fn&& fn) {
+    toml_subset::Scratch scratch;
+    std::vector<ConfigProblem> ignored;
+    const std::string line = std::format("v = {}\n", raw);
+    toml_subset::parse(line, scratch, [&](const toml_subset::Entry& e) { fn(e.value, scratch); }, ignored);
+}
+
 struct KeybindsWriter {
     void operator()(const Config& c, std::string_view section, std::string& lines) const {
         if (section != "keybinds") return;
@@ -245,13 +267,7 @@ struct KeybindsWriter {
         for (const ActionMeta& m : kActions) {
             const Bindings& b = c.keybinds[m.action];
             if (b == defaults[m.action]) continue;
-            lines += m.key;
-            lines += " = [";
-            for (std::size_t i = 0; i < b.size(); ++i) {
-                if (i) lines += ", ";
-                toml_subset::append_basic_string(lines, format_chord(b[i]));
-            }
-            lines += "]\n";
+            lines += std::format("{} = {}\n", m.key, chord_list(b));
         }
     }
 };
@@ -534,14 +550,67 @@ std::map<std::string, bool> ConfigStore::plugin_switches() const {
 }
 
 void ConfigStore::set_plugin_enabled(std::string_view id, bool on) {
-    const std::string section = std::format("{}{}", kPluginTable, id);
-    const std::string_view raw = on ? "true" : "false";
-    const auto it = std::ranges::find_if(
-        passthrough_, [&](const PassthroughEntry& e) { return e.section == section && e.key == kPluginEnabled; });
+    set_raw(std::format("{}{}", kPluginTable, id), kPluginEnabled, on ? "true" : "false");
+}
+
+std::map<std::string, ConfigStore::PluginValues> ConfigStore::plugin_values() const {
+    std::map<std::string, PluginValues> out;
+    for (const PassthroughEntry& e : passthrough_) {
+        if (!e.section.starts_with(kPluginTable) || e.key == kPluginEnabled) continue;
+        read_raw(e.raw, [&](const toml_subset::Value& v, const toml_subset::Scratch& sc) {
+            std::optional<PluginValue> value;
+            if (const auto* b = std::get_if<bool>(&v)) value = *b;
+            if (const auto* i = std::get_if<int64_t>(&v)) value = static_cast<double>(*i);
+            if (const auto* d = std::get_if<double>(&v)) value = *d;
+            if (const auto* t = std::get_if<toml_subset::StrRef>(&v)) value = std::string(sc.str(*t));
+            if (value) out[e.section.substr(kPluginTable.size())].insert_or_assign(e.key, std::move(*value));
+        });
+    }
+    return out;
+}
+
+void ConfigStore::set_plugin_value(std::string_view id, std::string_view key, const std::optional<PluginValue>& value) {
+    std::optional<std::string> raw;
+    if (value) {
+        raw.emplace();
+        if (const auto* b = std::get_if<bool>(&*value)) *raw = *b ? "true" : "false";
+        if (const auto* d = std::get_if<double>(&*value)) *raw = std::format("{}", *d);
+        if (const auto* t = std::get_if<std::string>(&*value)) toml_subset::append_basic_string(*raw, *t);
+    }
+    set_raw(std::format("{}{}", kPluginTable, id), key, std::move(raw));
+}
+
+std::optional<Bindings> ConfigStore::plugin_keybind(std::string_view key) const {
+    const auto it = std::ranges::find_if(passthrough_, [&](const PassthroughEntry& e) { return e.section == "keybinds" && e.key == key; });
+    std::optional<Bindings> out;
+    if (it == passthrough_.end()) return out;
+    read_raw(it->raw, [&](const toml_subset::Value& v, const toml_subset::Scratch& sc) {
+        const auto* const list = std::get_if<toml_subset::StrList>(&v);
+        if (!list) return;
+        out.emplace();
+        for (uint32_t i = 0; i < list->count && out->size() < kMaxBindings; ++i) {
+            const auto chord = parse_chord(sc.item(*list, i));
+            if (chord && std::ranges::find(*out, *chord) == out->end()) out->push_back(*chord);
+        }
+    });
+    return out;
+}
+
+void ConfigStore::set_plugin_keybind(std::string_view key, const std::optional<Bindings>& chords) {
+    if (chords == plugin_keybind(key)) return;
+    set_raw("keybinds", key, chords ? std::optional(chord_list(*chords)) : std::nullopt);
+    if (on_keymap_changed) on_keymap_changed();
+}
+
+void ConfigStore::set_raw(std::string_view section, std::string_view key, std::optional<std::string> raw) {
+    const auto it = std::ranges::find_if(passthrough_, [&](const PassthroughEntry& e) { return e.section == section && e.key == key; });
     if (it == passthrough_.end()) {
-        passthrough_.push_back({section, std::string(kPluginEnabled), std::string(raw)});
-    } else if (it->raw != raw) {
-        it->raw = raw;
+        if (!raw) return;
+        passthrough_.push_back({std::string(section), std::string(key), std::move(*raw)});
+    } else if (!raw) {
+        passthrough_.erase(it);
+    } else if (it->raw != *raw) {
+        it->raw = std::move(*raw);
     } else {
         return;
     }

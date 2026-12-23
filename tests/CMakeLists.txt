@@ -80,6 +80,7 @@ if(MPVX_ENABLE_PLUGINS)
         test_plugin_registry.cpp
         test_plugin_sandbox.cpp
         test_plugin_supervisor.cpp
+        test_plugin_ui.cpp
         test_plugin_wire.cpp
     )
     target_link_libraries(mpvx_tests PRIVATE mpvx_glaze)

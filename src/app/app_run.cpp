@@ -353,6 +353,9 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         .plugins_summary = ports.plugins ? std::function<std::string()>([plugins_ui]() {
             return *plugins_ui ? (*plugins_ui)->summary() : std::string();
         }) : nullptr,
+        .plugins_opened = [plugins_ui]() {
+            if (*plugins_ui) (*plugins_ui)->page_opened();
+        },
         .config_replaced = [plugins_ui]() {
             if (*plugins_ui) (*plugins_ui)->apply_config();
         },
@@ -464,7 +467,15 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
              [queue_ui, ui_weak](bool mini) {
                  if (auto ui = ui_weak.lock()) (*ui)->set_queue_anchor_kind(mini ? 1 : 0);
                  if (auto q = *queue_ui) q->toggle();
-             }});
+             },
+#if MPVX_HAS_PLUGINS
+         .run_command =
+             [plugins_ui](const mpvx::app::CommandKey& command) {
+                 if (*plugins_ui) (*plugins_ui)->run_shortcut(command);
+             },
+#endif
+        });
+    settings->keybinds().on_commands_changed = [keys](const std::vector<mpvx::app::CommandKey>& commands) { keys->set_commands(commands); };
     // The playlist empty state names the user's Add-to-playlist key (§5.6).
     // Weak: both callbacks below are owned by the store itself.
     auto refresh_playlist_hint = [ui_weak, store_weak = std::weak_ptr(config_store)]() {
@@ -1364,7 +1375,11 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         start_playback(target, StartOptions{.resume = true, .queue = mpvx::app::sibling_queue(target, {})});
     };
 
-    main_window->on_open_url_submitted([start_playback, cloud_controller, settings_weak](slint::SharedString url) {
+    std::function<bool(const std::string&)> open_plugin_link;
+#if MPVX_HAS_PLUGINS
+    open_plugin_link = [plugins_ui](const std::string& url) { return *plugins_ui && (*plugins_ui)->open_link(url); };
+#endif
+    main_window->on_open_url_submitted([start_playback, cloud_controller, settings_weak, open_plugin_link](slint::SharedString url) {
         std::string target(url);
         while (!target.empty() && (target.back() == ' ' || target.back() == '\n')) target.pop_back();
         while (!target.empty() && target.front() == ' ') target.erase(0, 1);
@@ -1375,6 +1390,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             })) {
             return;
         }
+        if (open_plugin_link && open_plugin_link(target)) return;
         start_playback(target, StartOptions{.resume = true, .queue = mpvx::app::lone_queue(target, {})});
     });
 
@@ -1597,6 +1613,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             return entry ? mpvx::plugin::WatchInfo{entry->duration_sec, entry->position_sec, entry->watched}
                          : mpvx::plugin::WatchInfo{};
         };
+        bridge.open_url = [library](const std::string& url) { library->open_path(url); };
         bridge.notice = [settings_weak, plugin_host](mpvx::plugin::PluginNotice notice) {
             slint::invoke_from_event_loop([settings_weak, plugin_host, notice = std::move(notice)]() {
                 auto s = settings_weak.lock();
@@ -1611,10 +1628,32 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         options.state_dir = dirs.state;
         options.cache_dir = dirs.cache;
         options.data_dir = dirs.data;
+        options.config_dir = config_store->path().parent_path();
         options.enabled = config_store->plugin_switches();
+        options.settings = config_store->plugin_values();
+        options.check_updates = config_store->config().plugins.check_updates;
         *plugin_host = mpvx::plugin::PluginHost::create(std::move(options), std::move(bridge));
         player->set_media_observer([host = *plugin_host]() { host->media_changed(); });
-        *plugins_ui = mpvx::app::PluginController::install(main_window, *plugin_host, config_store);
+        *plugins_ui = mpvx::app::PluginController::install(
+            main_window, *plugin_host, config_store,
+            {.pick =
+                 [library](bool folder, std::function<void(mpvx::DialogResult)> done) {
+                     auto on_gui = [done = std::move(done)](mpvx::DialogResult result) {
+                         slint::invoke_from_event_loop([done, result = std::move(result)]() { done(result); });
+                     };
+                     if (folder) return library->open_external_folder_dialog(std::move(on_gui));
+                     library->open_media_file_dialog({.title = "Choose a Program", .directory = false, .start_dir = "/usr/bin", .filters = {}}, std::move(on_gui));
+                 },
+             .open_url = [library](const std::string& url) { library->open_path(url); },
+             .notice =
+                 [settings_weak](const std::string& text) {
+                     if (auto s = settings_weak.lock()) s->show_notice(text);
+                 },
+             .current_path = [active_media_path]() { return *active_media_path; },
+             .commands_changed =
+                 [settings_weak](std::vector<mpvx::app::CommandKey> commands) {
+                     if (auto s = settings_weak.lock()) s->keybinds().set_commands(std::move(commands));
+                 }});
     }
 #endif
 

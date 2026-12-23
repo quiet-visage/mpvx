@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -40,6 +41,7 @@ struct SettingsRuntime {
     std::function<std::string()> cloud_summary;
     // Overview card line for Plugins ("2 plugins"); unset = built without plugins, no card.
     std::function<std::string()> plugins_summary;
+    std::function<void()> plugins_opened;  // the page is shown
     // The whole config was replaced (Undo, Reload), so what isn't a field may have changed too.
     std::function<void()> config_replaced;
     std::function<void(bool)> set_thumbnails_enabled;
@@ -151,6 +153,7 @@ private:
     int scroll_row_serial_{0};
     Config applied_;                                    // config as last applied to the app
     std::unordered_map<FieldId, std::string> errors_;  // inline validation messages
+    std::map<std::string, Bindings> undo_commands_;  // shortcuts of plugins
     std::optional<Config> undo_;
     bool applying_undo_{false};
     ToastKind toast_{ToastKind::None};
