@@ -276,7 +276,8 @@ TEST_CASE("Multi-root scan: roots as shelves, sidebar nodes and breadcrumbs", "[
 
 TEST_CASE("Watch-history keys for Drive files drop the account", "[library][history][roots]") {
     REQUIRE(mpvx::LibraryService::history_key_for("gdrive://0123/file/AbC") == "gdrive:AbC");
-    REQUIRE(mpvx::LibraryService::history_key_for("/home/u/a.mkv") == "/home/u/a.mkv");
+    // Not /home/…: that is a link to /var/home on Fedora Silverblue, and keys are canonical paths.
+    REQUIRE(mpvx::LibraryService::history_key_for("/no-such-dir/a.mkv") == "/no-such-dir/a.mkv");
     REQUIRE(mpvx::LibraryService::history_key_for("https://x/y") == "https://x/y");
     REQUIRE(mpvx::LibraryService::history_key_for("gdrive://0123/root") == "gdrive://0123/root");
 }
