@@ -1,6 +1,6 @@
 # Plugin System (Out-of-Process JSON-RPC): Supervisor, Sandbox, Distribution & Google Drive Extraction — Technical Specification
 
-> **Document Status:** `IN IMPLEMENTATION` (hardened 2026-12-22). Phases 0 to 3 are implemented on the branch `plugin-system`; what was found and changed on the way is in §30, tagged **[I-n]**. Decisions marked **(owner)** in §1.3 are settled; the rest are proposals to review. Open questions are in §21 and §29. Amendments from hardening are tagged **[H-n]** and listed in §23.  
+> **Document Status:** `IN IMPLEMENTATION` (hardened 2026-12-22). Phases 0 to 4 are implemented on the branch `plugin-system`, except for the checks with a real Google account; what was found and changed on the way is in §30, tagged **[I-n]**. Decisions marked **(owner)** in §1.3 are settled; the rest are proposals to review. Open questions are in §21 and §29. Amendments from hardening are tagged **[H-n]** and listed in §23.  
 > **Related Specs:** [Google Drive Spec](google-drive-spec.md) · [Android Port Spec](android-port-spec.md) · [Configuration UI Spec](configuration-ui-spec.md) · [Video Picker UI Spec](video-picker-ui-spec.md) · [Playlists & Queue Spec](playlists-queue-spec.md)  
 > **Target Toolchain & Dependencies:** C++26 with static reflection (GCC `16.2.1`; clang-p2996 for Android), Slint `1.19.0`, `libmpv` 2.5, libcurl ≥ 8, OpenSSL, glaze 9.1.0 (all already used by `mpvx_cloud`). **New, runtime, Linux only:** `bubblewrap`, a required dependency of mpvx packages **[H-48]** (§16); 0.12.0 or later is recommended **[H-1]** (§7.1).
 
@@ -452,6 +452,7 @@ Items carry an opaque `item` ID: a hash of the history key with a random per-ins
 | | Method |
 | :--- | :--- |
 | ← | `source.roots {roots}` |
+| → | `library.folders {folders}`, a notification **[I-36]** |
 | → | `library.sync {space, cursor}` |
 | ← | `library.page {space, reset?, upsert, remove, cursor?, done}` |
 | → | `source.open`, `source.renew`, `source.thumbnail`, `source.sidecars`, `source.resolve_link`, `source.browse`, `source.create_folder` |
@@ -1439,6 +1440,18 @@ Plugins page states, permissions dialog (default focus on **Cancel**), missing-p
 | Startup time of mpvx with Drive enabled but never used | No change |
 | GUI frame times during a 100 000-item sync | No change |
 
+Measured on 2026-12-23 with the hidden test `[.speed]` (debug build, `fake_google`, medians). The first three rows are from an idle computer; the others from one that was running a game at the same time.
+
+| Measure | Built in | Plugin |
+| :--- | :--- | :--- |
+| First frame, plugin running | 6.4 ms | 6.8 ms |
+| First frame, plugin must start first | 6.4 ms | 28.8 ms |
+| Seek to a part that isn't loaded | 6.0 ms | 6.1 ms |
+| Start of the plugin host, without / with an unused Drive plugin | 0.24 ms | 0.24 ms |
+| The GUI thread's calls to the host, idle / during a 100 000-item sync | 0.131 ms | 0.137 ms |
+
+Frame times of a real window haven't been measured.
+
 ---
 
 ## 20. Phased Implementation Plan
@@ -2377,5 +2390,28 @@ Where the code differs from the text above, this section is right.
 | I-32 | §14.1 | The bridge connects when the first tool is used, not when it starts, and looks for a window again after its window was closed. The toast therefore appears at the first use. | MCP clients start all their servers at once, whether they use them or not. |
 | I-33 | §14.2 | One more tool, `list_folder`. | Without it, the folders that `search_library` finds would be of no use. |
 | I-34 | §14.3 | The plugin passes on only the 15 methods that its tools need, whoever connects to its socket. | |
+| I-35 | §8, §9 | The parts of `mpvx_plugin` for videos: `remote_stream`, `remote_index`, `remote_provider`, `remote_hub` and `remote_sync`. Folders are synced when they are first needed, when the library view is entered, and on **Refresh**. | `remote_source.cpp` of §3.2 would have had four tasks. The view is a better moment than the focus of the window. |
+| I-36 | §5.4, §9.1 | `initialize` has `folders`: the user's library folders of this plugin. `library.folders {folders}` is sent when they change. | A folder can be added with a link, in Settings, or by hand in `config.toml`. The plugin has to describe it, or mpvx can't show it. |
+| I-37 | §9.2 | A sync is repeated after its last page if the user has added a folder of this space meanwhile, and started at once if it was over. If no folder of a space is `ready` or `connecting` any more, its sync is given up. | What a plugin lists depends on the folders. Without the second rule, an account that goes offline would hold a sync open for 120 s. |
+| I-38 | §10.4 | Dialogs, `auth.begin`, `auth.open` and `forget` need a command that is still unanswered. A form has only switches, choices, numbers, texts and checklists. | A plugin could otherwise ask at any time. A folder or program chosen in a form would be a grant (§7.3), which belongs in Settings. |
+| I-39 | §10.2 | mpvx shows a dialog with **Cancel** while the browser is open. The page that ends the sign-in names the plugin. | The user may close the browser without signing in. |
+| I-40 | §10.1 | Without a keyring, passwords are in `$XDG_STATE_HOME/mpvx/plugin-secrets.json`, readable only by the user. The page of the plugin says so. | Not in the file of the built-in Drive: an older mpvx would delete entries that it doesn't know. |
+| I-41 | §10.4, §10.5 | The page and the jobs of a plugin are forgotten when it stops. Unfinished jobs show "Continues when … starts again". Until Phase 5, the built-in Drive has its own list of transfers. | The buttons on them would do nothing. |
+| I-42 | §10.4 | Icons of a row: `account`, `cloud`, `folder`, `video`, `link`, `info`, `warning`, `check`, `clock`, `settings`. An unknown name shows none. | §10.4 left the names open. |
+| I-43 | §10.4 | A plugin with a page or settings appears in the list at the side of Settings, at most 6 of them. The others are on the Plugins page. | |
+| I-44 | §12.3 | The banner over the library shows the first folder that needs something, with **Not now**. | |
+| I-45 | §10.9 | Plugins started with `--plugin-dev` can't use the browser's sign-ins either. Removing a site removes it for every browser. | They are not reviewed. |
+| I-46 | §9.4 | `frame_thumbnails` in a plugin's settings also switches the pictures that mpvx takes from its videos. | It is the same traffic, and the setting had this meaning in `[cloud]`. |
+| I-47 | §9.3 | `source.create_folder` answers with an entry as in `source.browse`. | The dialog shows the new folder at once and can choose it. |
+| I-48 | §3.2, §16 | The structs of the messages are in `sdk/cpp/include/sdk/wire/`. New in the SDK: `client.hpp` (a plugin's side of the connection), `transport.hpp`, `files.hpp`. | The Drive plugin uses the same structs as mpvx. |
+| I-49 | §13.5 | `HostOptions::linked`: a plugin inside mpvx gets one end of a socket pair instead of two queues. Its thread can't be killed, only cut off, so it must end soon after the connection does. | mpvx's side is the same code as for a process. |
+| I-50 | §13.1 | `plugins/gdrive/src/cloud/` has Google's API, accounts, yt-dlp and transfers. The built-in Drive uses the same files until Phase 5. `src/gdrive/` is the plugin. `MPVX_GDRIVE_PLUGIN=ON` puts the plugin in place of the built-in Drive; both are always built and tested. | One copy of the code. |
+| I-51 | §13.2 | Folders with special IDs: `root` (My Drive), `shared-with-me`, and `mpvx-folder` in dialogs, the folder for saved videos before it exists. A list has one position per shared drive, so the cursor is a small JSON object. | Google has no ID for "Shared with me". |
+| I-52 | §13.2 | Pictures of accounts aren't shown any more. | A page has no pictures, and a server would have been needed in `stream_hosts` only for them. |
+| I-53 | §13.2 | New settings of the plugin: `subtitle_languages`, which came from mpvx's own subtitle setting, and `js_runtime`. | A plugin can't see mpvx's settings. |
+| I-54 | §13.2 | `console.cloud.google.com` is in `auth_hosts`, for the buttons of the setup steps. | `open_url` needs a listed host. |
+| I-55 | §13.2 | **Reconnect** tries without the browser first if the keyring was locked. | It may be open by now, and then the user has nothing to do. |
+| I-56 | §9.2 | No sync starts before the saved list has been read. | It would have listed everything, which costs quota, and reading the file would have ended it. |
+| I-57 | §9.2 | The library's search looks at the first 20 000 entries (`kSearchTraversalBudget`), also in plugin folders. | The limit is older than plugins and the same for the built-in Drive. In a larger Drive, a search can miss videos that the folder shows. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.
