@@ -4,10 +4,11 @@
 // download command, progress parsing, and plan_transfer.
 
 #include "cloud/wire/ytdlp.hpp"
-#include "mpvx/cloud.hpp"
+#include "cloud/types.hpp"
 #include "sdk/process.hpp"
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -48,9 +49,26 @@ struct TransferPlan {
 [[nodiscard]] Result<wire::ytdlp::Playlist> parse_playlist_json(std::string_view json);  // -J --flat-playlist
 
 // --- Command lines (always "--" before the URL, §7.6) ---
+// The cookies of one site, for yt-dlp's --cookies. Only in memory, never on the disk.
+class CookieFile {
+public:
+    explicit CookieFile(std::string_view netscape);
+    ~CookieFile();
+    CookieFile(const CookieFile&) = delete;
+    CookieFile& operator=(const CookieFile&) = delete;
+    [[nodiscard]] int fd() const noexcept { return fd_; }  // -1 = it couldn't be made
+
+private:
+    int fd_{-1};
+};
+
 struct YtdlpConfig {
     std::string binary{"yt-dlp"};
-    std::string cookies_from_browser;
+    std::string cookies_from_browser{};            // a browser, or "" = none
+    std::shared_ptr<const CookieFile> cookies{};   // or the cookies themselves
+    std::string js_runtime{};                      // yt-dlp's --js-runtimes, "" = only what it finds
+    // What to do about "Sign in to confirm …"
+    std::string sign_in_hint{"This video needs a sign-in: set Settings › Cloud › Browser cookies."};
 };
 [[nodiscard]] std::vector<std::string> resolve_argv(const YtdlpConfig& c, std::string_view url, std::string_view format,
                                                     bool flat_playlist);
@@ -65,6 +83,8 @@ struct YtdlpConfig {
 using sdk::find_executable;
 using sdk::ProcessResult;
 using sdk::run_process;
+// With `c.cookies`, if any.
+[[nodiscard]] Result<ProcessResult> run_ytdlp(const YtdlpConfig& c, const std::vector<std::string>& argv, sdk::ProcessOptions options);
 [[nodiscard]] std::string probe_ytdlp_version(const std::string& binary);
 
 // --- Names (§7.8) ---

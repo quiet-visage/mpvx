@@ -4,6 +4,12 @@
 
 namespace mpvx::cloud {
 
+namespace {
+
+constexpr std::chrono::seconds kEarly{300};  // a token is replaced this long before it ends
+
+} // namespace
+
 TokenProvider::TokenProvider(Refresher refresher, Clock clock, double backoff_scale)
     : refresher_(std::move(refresher))
     , clock_(clock ? std::move(clock) : Clock([] { return std::chrono::steady_clock::now(); }))
@@ -12,7 +18,7 @@ TokenProvider::TokenProvider(Refresher refresher, Clock clock, double backoff_sc
 void TokenProvider::set_token(std::string token, int64_t expires_in) {
     std::lock_guard lock(mu_);
     token_ = std::move(token);
-    expires_at_ = clock_() + std::chrono::seconds(expires_in) - std::chrono::seconds(300);
+    expires_at_ = clock_() + std::chrono::seconds(expires_in) - kEarly;
     last_error_.reset();
     failures_ = 0;
 }
@@ -21,6 +27,12 @@ void TokenProvider::invalidate() {
     std::lock_guard lock(mu_);
     token_.clear();
     expires_at_ = {};
+}
+
+std::chrono::seconds TokenProvider::valid_for() const {
+    std::lock_guard lock(mu_);
+    const auto left = expires_at_ + kEarly - clock_();
+    return token_.empty() || left.count() < 0 ? std::chrono::seconds(0) : std::chrono::duration_cast<std::chrono::seconds>(left);
 }
 
 int TokenProvider::refresh_count() const {
@@ -61,7 +73,7 @@ Result<std::string> TokenProvider::access_token() {
         std::lock_guard lock(mu_);
         if (r) {
             token_ = r->first;
-            expires_at_ = clock_() + std::chrono::seconds(r->second) - std::chrono::seconds(300);
+            expires_at_ = clock_() + std::chrono::seconds(r->second) - kEarly;
             recovered = last_error_.has_value();
             last_error_.reset();
             failures_ = 0;

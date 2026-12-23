@@ -291,6 +291,14 @@ if(MPVX_ENABLE_CLOUD OR MPVX_ENABLE_PLUGINS)
 endif()
 
 # ==============================================================================
+# Google Drive's own code, shared by the plugin and the built-in version
+# ==============================================================================
+if(MPVX_ENABLE_CLOUD)
+    # mpvx looks for bundled plugins in <build>/plugins, so its intermediate files go elsewhere.
+    add_subdirectory(plugins/gdrive ${CMAKE_BINARY_DIR}/plugin-build/gdrive)
+endif()
+
+# ==============================================================================
 # mpvx_plugin Library (docs/plugin-system-spec.md §16)
 # ==============================================================================
 # The app talks to it through include/mpvx/plugin.hpp.
@@ -367,22 +375,15 @@ endif()
 # Only this library sees glaze and curl; the app talks to it through include/mpvx/cloud.hpp.
 if(MPVX_ENABLE_CLOUD)
     add_library(mpvx_cloud STATIC
-        src/cloud/json.cpp
-        src/cloud/oauth.cpp
-        src/cloud/token_provider.cpp
-        src/cloud/accounts.cpp
-        src/cloud/drive_api.cpp
-        src/cloud/drive_stream.cpp
         src/cloud/drive_index.cpp
         src/cloud/drive_source.cpp
-        src/cloud/links.cpp
-        src/cloud/ytdlp.cpp
-        src/cloud/transfer_queue.cpp
+        src/cloud/drive_stream.cpp
+        src/cloud/loopback.cpp
         src/cloud/service.cpp
     )
     target_include_directories(mpvx_cloud PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(mpvx_cloud
-        PUBLIC mpvx_core mpvx_secrets mpvx::plugin_sdk
+        PUBLIC mpvx_core mpvx_secrets mpvx_gdrive_core mpvx::plugin_sdk
         PRIVATE CURL::libcurl OpenSSL::Crypto mpvx_warnings
     )
     if(TARGET PkgConfig::SYSTEMD)
@@ -574,6 +575,8 @@ find_program(CLANG_FORMAT_EXE NAMES clang-format)
 if(CLANG_FORMAT_EXE)
     file(GLOB_RECURSE ALL_SOURCE_FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/plugins/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/plugins/*.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/sdk/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/sdk/*.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp

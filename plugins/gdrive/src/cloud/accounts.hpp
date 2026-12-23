@@ -3,7 +3,7 @@
 // OAuth clients + accounts registry (docs/google-drive-spec.md §4.1, §4.2, §4.5).
 // Persisted (without secrets) to $XDG_STATE_HOME/mpvx/cloud-accounts.json.
 
-#include "mpvx/cloud.hpp"
+#include "cloud/types.hpp"
 
 #include <filesystem>
 #include <optional>

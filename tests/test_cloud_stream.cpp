@@ -1,6 +1,7 @@
 // gdrive:// streaming (docs/google-drive-spec.md §5, §12.1 "DriveStream", §12.2 libmpv integration).
 #include "cloud/drive_stream.hpp"
 #include "cloud/oauth.hpp"
+#include "mpvx/cloud.hpp"
 #include "mpvx/library.hpp"
 #include "mpvx/player.hpp"
 #include "mpvx/renderer.hpp"

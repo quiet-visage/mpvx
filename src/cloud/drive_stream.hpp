@@ -12,6 +12,7 @@
 // - Transient failures retry for up to 30 s while mpv's cache drains.
 
 #include "cloud/drive_api.hpp"
+#include "mpvx/library_source.hpp"
 
 #include <atomic>
 #include <condition_variable>

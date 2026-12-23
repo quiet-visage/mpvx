@@ -2,8 +2,8 @@
 
 #include "cloud/json.hpp"
 #include "cloud/wire/oauth.hpp"
-#include "mpvx/config.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
@@ -56,6 +56,13 @@ bool valid_client_id(std::string_view id) {
     if (!id.ends_with(kSuffix) || id.size() == kSuffix.size() || id.size() > 256) return false;
     return std::ranges::all_of(id, [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_';
+    });
+}
+
+bool has_control_chars(std::string_view s) {
+    return std::ranges::any_of(s, [](char ch) {
+        const auto c = static_cast<unsigned char>(ch);
+        return c < 0x20 || c == 0x7f;
     });
 }
 

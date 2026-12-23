@@ -1,5 +1,6 @@
 // Fuzz target: the raw HTTP request bytes the OAuth loopback listener receives
 // (docs/google-drive-spec.md §4.3, §10.4, §12.4).
+#include "cloud/loopback.hpp"
 #include "cloud/oauth.hpp"
 #include "fuzz_support.hpp"
 

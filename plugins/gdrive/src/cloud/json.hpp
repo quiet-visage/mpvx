@@ -3,7 +3,7 @@
 // JSON through glaze (docs/google-drive-spec.md §9.2), from the plugin SDK. Included only by
 // src/cloud/*.cpp, never by another header, because glaze is slow to compile.
 
-#include "mpvx/cloud.hpp"
+#include "cloud/types.hpp"
 #include "sdk/json.hpp"
 
 namespace mpvx::cloud {

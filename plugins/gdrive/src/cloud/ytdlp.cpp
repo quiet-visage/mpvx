@@ -2,6 +2,9 @@
 
 #include "cloud/json.hpp"
 
+#include <sys/mman.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
@@ -109,6 +112,16 @@ std::string effective_format(std::string_view configured, bool have_ffmpeg) {
     return configured.empty() ? std::string("bv*+ba/b") : std::string(configured);
 }
 
+namespace {
+
+void add_access(const YtdlpConfig& c, std::vector<std::string>& argv) {
+    if (!c.cookies_from_browser.empty()) argv.insert(argv.end(), {"--cookies-from-browser", c.cookies_from_browser});
+    if (c.cookies && c.cookies->fd() >= 0) argv.insert(argv.end(), {"--cookies", std::format("/proc/self/fd/{}", sdk::kPassedFd)});
+    if (!c.js_runtime.empty()) argv.insert(argv.end(), {"--js-runtimes", c.js_runtime});
+}
+
+} // namespace
+
 std::vector<std::string> resolve_argv(const YtdlpConfig& c, std::string_view url, std::string_view format,
                                       bool flat_playlist) {
     std::vector<std::string> a{c.binary, "-J", "--no-warnings"};
@@ -121,10 +134,7 @@ std::vector<std::string> resolve_argv(const YtdlpConfig& c, std::string_view url
             a.emplace_back(format);
         }
     }
-    if (!c.cookies_from_browser.empty()) {
-        a.emplace_back("--cookies-from-browser");
-        a.emplace_back(c.cookies_from_browser);
-    }
+    add_access(c, a);
     a.emplace_back("--");
     a.emplace_back(url);
     return a;
@@ -162,13 +172,26 @@ std::vector<std::string> download_argv(const YtdlpConfig& c, std::string_view ur
         a.insert(a.end(), {"--embed-subs", "--sub-langs", langs.empty() ? std::string("en.*,en") : langs,
                            "--convert-subs", "srt"});
     }
-    if (!c.cookies_from_browser.empty()) a.insert(a.end(), {"--cookies-from-browser", c.cookies_from_browser});
+    add_access(c, a);
     a.emplace_back("--");
     a.emplace_back(url);
     return a;
 }
 
 // --- Processes -------------------------------------------------------------------------------
+
+CookieFile::CookieFile(std::string_view netscape) : fd_(::memfd_create("cookies", MFD_CLOEXEC)) {
+    if (fd_ >= 0 && ::write(fd_, netscape.data(), netscape.size()) != static_cast<ssize_t>(netscape.size())) ::close(std::exchange(fd_, -1));
+}
+
+CookieFile::~CookieFile() {
+    if (fd_ >= 0) ::close(fd_);
+}
+
+Result<ProcessResult> run_ytdlp(const YtdlpConfig& c, const std::vector<std::string>& argv, sdk::ProcessOptions options) {
+    if (c.cookies) options.pass_fd = c.cookies->fd();
+    return run_process(argv, options);
+}
 
 std::string probe_ytdlp_version(const std::string& binary) {
     std::string v;

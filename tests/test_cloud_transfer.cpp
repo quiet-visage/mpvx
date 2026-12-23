@@ -69,7 +69,7 @@ struct QueueHarness {
             return prefs;
         };
         deps.ensure_mpvx_folder = [](const std::string&) { return cloud::Result<std::string>(std::string("MPVXF")); };
-        deps.ytdlp = [] { return YtdlpConfig{fake_ytdlp(), ""}; };
+        deps.ytdlp = [](const std::string&) { return YtdlpConfig{fake_ytdlp(), ""}; };
         deps.have_ffmpeg = [] { return true; };
         deps.on_finished = [this](const TransferView& v) {
             std::lock_guard lock(mu);
@@ -376,6 +376,42 @@ TEST_CASE("Transfer queue: a transfer interrupted by a normal quit resumes at th
     QueueHarness next(g, tmp.path, /*workers=*/false);
     REQUIRE(next.view(running)->state == TransferState::Queued);
     REQUIRE(next.view(paused)->state == TransferState::Paused);  // the user's own pause stays
+}
+
+TEST_CASE("Transfer queue: resuming a transfer before its pause has taken effect", "[cloud][transfer][regression]") {
+    test::TempDir tmp("tq_resume");
+    test::FakeGoogle g;
+    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
+    ::setenv("FAKE_YTDLP_SLEEP", "30", 1);
+    QueueHarness h(g, tmp.path);
+    wire::TransferRecord rec;
+    rec.account = "acct";
+    rec.folder_id = "T";
+    rec.page_url = "https://www.youtube.com/watch?v=x";
+    const std::string id = h.q->add(rec);
+    for (int i = 0; i < 5; ++i) {
+        REQUIRE(test::wait_until([&] { return h.view(id)->state == TransferState::Downloading; }));
+        h.q->pause(id);
+        h.q->resume(id);  // yt-dlp still runs
+    }
+    REQUIRE(test::wait_until([&] { return h.view(id)->state == TransferState::Downloading; }));
+    ::unsetenv("FAKE_YTDLP_SLEEP");
+    h.q->pause(id);
+    h.q->resume(id);
+    h.q->pause(id);  // the last one counts
+    REQUIRE(h.view(id)->state == TransferState::Paused);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    REQUIRE(h.view(id)->state == TransferState::Paused);
+    h.q->resume(id);
+    REQUIRE(test::wait_until([&] { return h.view(id)->state == TransferState::Done; }));
+
+    // One that waits for its turn is paused and resumed as well.
+    ::setenv("FAKE_YTDLP_SLEEP", "1", 1);
+    const std::string first = h.q->add(rec), second = h.q->add(rec);
+    h.q->pause(second);
+    h.q->resume(second);
+    REQUIRE(test::wait_until([&] { return h.view(first)->state == TransferState::Done && h.view(second)->state == TransferState::Done; }));
+    ::unsetenv("FAKE_YTDLP_SLEEP");
 }
 
 TEST_CASE("Transfer queue: an unreadable prepared video fails instead of uploading wrong bytes", "[cloud][transfer][regression]") {

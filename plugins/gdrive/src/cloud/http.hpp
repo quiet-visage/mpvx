@@ -2,7 +2,7 @@
 
 // The HTTP client is part of the plugin SDK now; this brings it into mpvx::cloud.
 
-#include "mpvx/cloud.hpp"
+#include "cloud/types.hpp"
 #include "sdk/http.hpp"
 
 namespace mpvx::cloud {

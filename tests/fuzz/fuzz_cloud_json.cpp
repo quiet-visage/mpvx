@@ -31,7 +31,7 @@ void check(std::string_view in) {
     FUZZ_ASSERT(json::write(*back) == out);
     if constexpr (std::is_same_v<T, wire::FileList>) {
         for (const auto& f : r->files) {
-            if (auto n = node_from_wire(f)) FUZZ_ASSERT(mpvx::is_drive_id(n->id));
+            if (auto n = node_from_wire(f)) FUZZ_ASSERT(is_drive_id(n->id));
         }
     } else if constexpr (std::is_same_v<T, wire::ytdlp::InfoDict>) {
         if (auto p = plan_transfer(*r); p && p->kind == TransferKind::Direct) FUZZ_ASSERT(!p->media_url.empty());

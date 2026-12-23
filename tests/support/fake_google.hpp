@@ -5,7 +5,7 @@
 // Range), files.copy/create, drives.list, changes.*, resumable and multipart uploads, revoke, and
 // injectable faults. One connection per request ("Connection: close").
 
-#include "mpvx/cloud.hpp"
+#include "cloud/types.hpp"
 
 #include <atomic>
 #include <cstdint>

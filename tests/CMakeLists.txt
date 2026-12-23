@@ -52,7 +52,7 @@ if(MPVX_ENABLE_CLOUD)
         test_cloud_transfer.cpp
         test_cloud_ui.cpp
     )
-    target_link_libraries(mpvx_tests PRIVATE CURL::libcurl mpvx_glaze)
+    target_link_libraries(mpvx_tests PRIVATE mpvx_cloud CURL::libcurl mpvx_glaze)
     if(TARGET PkgConfig::SYSTEMD)
         target_link_libraries(mpvx_tests PRIVATE PkgConfig::SYSTEMD)
         target_compile_definitions(mpvx_tests PRIVATE MPVX_HAVE_SDBUS=1)

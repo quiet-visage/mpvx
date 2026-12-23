@@ -6,6 +6,7 @@
 
 #include "cloud/drive_api.hpp"
 #include "cloud/drive_index.hpp"
+#include "mpvx/cloud_uri.hpp"
 #include "mpvx/library_source.hpp"
 
 #include <atomic>

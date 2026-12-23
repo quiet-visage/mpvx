@@ -65,7 +65,7 @@ public:
         std::function<std::optional<Account>(const std::string& account)> account;
         std::function<CloudPrefs()> prefs;
         std::function<Result<std::string>(const std::string& account)> ensure_mpvx_folder;
-        std::function<YtdlpConfig()> ytdlp;
+        std::function<YtdlpConfig(const std::string& url)> ytdlp;
         std::function<bool()> have_ffmpeg;
         std::function<void()> on_changed;
         std::function<void(const TransferView&)> on_finished;
@@ -100,8 +100,10 @@ public:
 
 private:
     struct Runtime {
-        std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
-        std::string stop_state;  // "paused" | "cancelled" when the user stopped it
+        std::shared_ptr<std::atomic<bool>> cancel;  // null unless a worker is running it
+        // What the user made of it while it was running, which it becomes when the worker has
+        // stopped: "paused", "cancelled", or "queued" if it was resumed before that.
+        std::string stop_state;
         uint64_t downloaded{0};
         uint64_t download_total{0};
         double speed{0};

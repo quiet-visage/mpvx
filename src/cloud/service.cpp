@@ -11,6 +11,7 @@
 #include "cloud/drive_source.hpp"
 #include "cloud/drive_stream.hpp"
 #include "cloud/links.hpp"
+#include "cloud/loopback.hpp"
 #include "cloud/oauth.hpp"
 #include "cloud/recent_cache.hpp"
 #include "cloud/secret_store.hpp"
@@ -170,7 +171,7 @@ public:
         d.account = [this](const std::string& acct) { return account(acct); };
         d.prefs = [this] { return prefs(); };
         d.ensure_mpvx_folder = [this](const std::string& acct) { return ensure_mpvx_folder(acct); };
-        d.ytdlp = [this] { return ytdlp_config(); };
+        d.ytdlp = [this](const std::string&) { return ytdlp_config(); };
         d.have_ffmpeg = [this] { return ffmpeg_.load(); };
         d.on_changed = [this] { notify_changed(); };
         d.on_finished = [this](const TransferView& v) {

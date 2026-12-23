@@ -1,6 +1,6 @@
 #include "cloud/links.hpp"
 
-#include "mpvx/cloud_uri.hpp"
+#include "cloud/types.hpp"
 
 namespace mpvx::cloud {
 

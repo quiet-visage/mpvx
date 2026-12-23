@@ -1,4 +1,5 @@
 // OAuth: PKCE, loopback listener, authorization URL (docs/google-drive-spec.md §4.3, §12.1).
+#include "cloud/loopback.hpp"
 #include "cloud/oauth.hpp"
 
 #include <arpa/inet.h>

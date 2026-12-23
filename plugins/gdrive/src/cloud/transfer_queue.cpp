@@ -2,7 +2,7 @@
 
 #include "cloud/json.hpp"
 #include "cloud/oauth.hpp"
-#include "fs_util.hpp"
+#include "sdk/files.hpp"
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -102,7 +102,7 @@ void TransferQueue::save_locked(bool force) {
     }
     std::error_code ec;
     std::filesystem::create_directories(d_.state_dir, ec);
-    (void)write_file_atomic(d_.state_dir / "transfers.json", json::write(f));
+    (void)sdk::write_private_file(d_.state_dir / "transfers.json", json::write(f));
 }
 
 void TransferQueue::open() {
@@ -215,12 +215,14 @@ void TransferQueue::pause(const std::string& id) {
 }
 
 void TransferQueue::resume(const std::string& id) {
-    update(id, [](wire::TransferRecord& r) {
-        if (transfer_state_from(r.state) == TransferState::Paused) {
-            r.state = "queued";
-            r.error_code.clear();
-            r.not_before = 0;
-        }
+    update(id, [this](wire::TransferRecord& r) {
+        const auto rt = runtime_.find(r.id);
+        const bool ending = rt != runtime_.end() && rt->second.cancel && rt->second.stop_state == "paused";
+        if (!ending && transfer_state_from(r.state) != TransferState::Paused) return;
+        r.state = "queued";
+        r.error_code.clear();
+        r.not_before = 0;
+        if (ending) rt->second.stop_state = "queued";
     });
     cv_.notify_all();
 }
@@ -329,6 +331,11 @@ std::vector<TransferView> TransferQueue::views() const {
 }
 
 void TransferQueue::worker(std::stop_token st) {
+    const auto waits = [this](const wire::TransferRecord& r, int64_t now) {
+        if (r.state != "queued" || r.not_before > now) return false;
+        const auto rt = runtime_.find(r.id);
+        return rt == runtime_.end() || !rt->second.cancel;  // its last run may still be ending
+    };
     while (!st.stop_requested()) {
         std::string id;
         std::shared_ptr<std::atomic<bool>> cancel;
@@ -337,8 +344,7 @@ void TransferQueue::worker(std::stop_token st) {
             cv_.wait_for(lock, st, std::chrono::seconds(5), [&] {
                 const int64_t now = now_s();
                 for (const auto& r : records_) {
-                    if (r.state != "queued" || r.not_before > now) continue;
-                    if (runtime_.contains(r.id) && runtime_[r.id].cancel && !runtime_[r.id].stop_state.empty()) continue;
+                    if (!waits(r, now)) continue;
                     const auto a = d_.account ? d_.account(r.account) : std::nullopt;
                     if (a && a->state == AccountState::Connected) return true;
                 }
@@ -347,7 +353,7 @@ void TransferQueue::worker(std::stop_token st) {
             if (st.stop_requested()) return;
             const int64_t now = now_s();
             for (auto& r : records_) {
-                if (r.state != "queued" || r.not_before > now) continue;
+                if (!waits(r, now)) continue;
                 const auto a = d_.account ? d_.account(r.account) : std::nullopt;
                 if (!a) continue;
                 if (a->state == AccountState::NeedsSignIn) {
@@ -390,7 +396,8 @@ void TransferQueue::run(const std::string& id, std::shared_ptr<std::atomic<bool>
         const std::string current_state = it->state;
         *it = std::move(*rec);
         if (!stop_state.empty()) {
-            it->state = stop_state;  // paused / cancelled by the user
+            it->state = stop_state;  // chosen by the user
+            if (stop_state == "queued") it->not_before = 0;
         } else if (r) {
             it->state = "done";
             it->error_code.clear();
@@ -535,11 +542,14 @@ Result<void> TransferQueue::execute(wire::TransferRecord& rec, const std::atomic
         if (auto rt = runtime_.find(rec.id); rt != runtime_.end()) info_json = std::exchange(rt->second.info_json, {});
     }
     if (info_json.empty()) {
-        const YtdlpConfig yc = d_.ytdlp ? d_.ytdlp() : YtdlpConfig{};
+        const YtdlpConfig yc = d_.ytdlp ? d_.ytdlp(rec.page_url) : YtdlpConfig{};
         std::string fmt;
         for (std::size_t i = 0; i < rec.format_ids.size(); ++i) fmt += (i ? "+" : "") + rec.format_ids[i];
         if (fmt.empty()) fmt = rec.format;
-        auto pr = run_process(resolve_argv(yc, rec.page_url, fmt, false), true, {}, &cancel);
+        sdk::ProcessOptions po;
+        po.capture_stdout = true;
+        po.cancel = &cancel;
+        auto pr = run_ytdlp(yc, resolve_argv(yc, rec.page_url, fmt, false), po);
         if (!pr) return std::unexpected(pr.error());
         if (pr->exit_code != 0) {
             std::string line;
@@ -861,7 +871,8 @@ Result<void> TransferQueue::run_staged(wire::TransferRecord& rec, const Transfer
             std::lock_guard lock(mu_);
             runtime_[rec.id].preparing = true;
         }
-        const YtdlpConfig yc = d_.ytdlp ? d_.ytdlp() : YtdlpConfig{};
+        const std::string url = plan.webpage_url.empty() ? rec.page_url : plan.webpage_url;
+        const YtdlpConfig yc = d_.ytdlp ? d_.ytdlp(url) : YtdlpConfig{};
         std::atomic<bool> stop{false};
         bool low_space = false;
         auto last_check = std::chrono::steady_clock::now();
@@ -871,34 +882,35 @@ Result<void> TransferQueue::run_staged(wire::TransferRecord& rec, const Transfer
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
         });
-        auto pr = run_process(
-            download_argv(yc, plan.webpage_url.empty() ? rec.page_url : plan.webpage_url, plan.format_ids, prefs.mp4_container,
-                          dir.string(), prefs.save_subtitles, prefs.subtitle_languages, d_.have_ffmpeg && d_.have_ffmpeg()),
-            false,
-            [&](std::string_view line) {
-                if (auto p = parse_progress_line(line)) {
-                    std::lock_guard lock(mu_);
-                    auto& rt = runtime_[rec.id];
-                    rt.downloaded = p->downloaded;
-                    if (p->total) rt.download_total = p->total;
-                    rt.speed = p->speed;
-                    rt.eta = p->eta;
-                } else {
-                    std::lock_guard lock(mu_);
-                    auto& tail = runtime_[rec.id].tail;
-                    tail.emplace_back(line.substr(0, 400));
-                    if (tail.size() > 40) tail.erase(tail.begin());
+        sdk::ProcessOptions po;
+        po.cancel = &stop;
+        po.on_line = [&](std::string_view line) {
+            if (auto p = parse_progress_line(line)) {
+                std::lock_guard lock(mu_);
+                auto& rt = runtime_[rec.id];
+                rt.downloaded = p->downloaded;
+                if (p->total) rt.download_total = p->total;
+                rt.speed = p->speed;
+                rt.eta = p->eta;
+            } else {
+                std::lock_guard lock(mu_);
+                auto& tail = runtime_[rec.id].tail;
+                tail.emplace_back(line.substr(0, 400));
+                if (tail.size() > 40) tail.erase(tail.begin());
+            }
+            if (std::chrono::steady_clock::now() - last_check > std::chrono::seconds(5)) {
+                last_check = std::chrono::steady_clock::now();
+                if (free_bytes(dir) < (512u << 20)) {
+                    low_space = true;
+                    stop.store(true);
                 }
-                if (std::chrono::steady_clock::now() - last_check > std::chrono::seconds(5)) {
-                    last_check = std::chrono::steady_clock::now();
-                    if (free_bytes(dir) < (512u << 20)) {
-                        low_space = true;
-                        stop.store(true);
-                    }
-                }
-                if (d_.on_changed) d_.on_changed();
-            },
-            &stop);
+            }
+            if (d_.on_changed) d_.on_changed();
+        };
+        auto pr = run_ytdlp(yc,
+                            download_argv(yc, url, plan.format_ids, prefs.mp4_container, dir.string(), prefs.save_subtitles,
+                                          prefs.subtitle_languages, d_.have_ffmpeg && d_.have_ffmpeg()),
+                            po);
         stop.store(true);
         forward.request_stop();
         if (low_space) {
@@ -914,7 +926,7 @@ Result<void> TransferQueue::run_staged(wire::TransferRecord& rec, const Transfer
             std::string hint = "Updating yt-dlp often fixes this.";
             if (line.find("Sign in") != std::string::npos || line.find("login") != std::string::npos ||
                 line.find("cookies") != std::string::npos) {
-                hint = "This video needs a sign-in: set Settings › Cloud › Browser cookies.";
+                hint = yc.sign_in_hint;
             }
             std::lock_guard lock(mu_);
             runtime_[rec.id].tail = pr->tail;
