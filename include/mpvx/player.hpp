@@ -2,6 +2,7 @@
 
 #include "mpvx/core.hpp"
 #include "mpvx/events.hpp"
+#include "mpvx/media_state.hpp"
 
 #include <atomic>
 #include <memory>
@@ -162,6 +163,13 @@ public:
 
     void set_callbacks(PlayerCallbacks callbacks);
 
+    // Everything about the open file in one piece. `load` stays 0 until the title, duration, tracks
+    // and chapters of a new file are known, so they never belong to the one before. Any thread.
+    [[nodiscard]] MediaState media_state() const;
+    // One observer besides the callbacks above. Called on the mpv event thread when something in
+    // media_state() may have changed, except for the position alone. It must not block.
+    void set_media_observer(std::function<void()> observer);
+
     [[nodiscard]] mpv_handle* handle() const noexcept { return mpv_; }
 
 private:
@@ -178,6 +186,12 @@ private:
     void clear_start_option_after_resume();  // event thread (§4.3)
     void sync_effective_playlist_item(std::string_view item_path);  // event thread (§4.4)
     void maybe_report_eof();  // event thread
+    // For media_state(): asks mpv for the details of the file that just loaded, and takes the
+    // answers (event thread).
+    void request_media_details();
+    void on_media_reply(const void* event_ptr);
+    void count_media_end(MediaEnd reason);  // only the first one of each file counts
+    void notify_media_observer();
     // Sets paused_ and sends `pause` to mpv, counted until mpv replies.
     Result<void> request_pause(bool paused);
     void on_pause_reply();                 // event thread
@@ -258,6 +272,15 @@ private:
     std::string media_title_;
     std::string ytdl_json_;    // guarded by mutex_
     std::string ytdl_format_;  // guarded by mutex_
+
+    // media_state(), guarded by mutex_
+    std::function<void()> media_observer_;
+    uint64_t described_gen_{0};  // the load request whose details are known; 0 = none
+    uint64_t media_seeks_{0};
+    uint64_t media_ends_{0};
+    MediaEnd media_end_{MediaEnd::Stopped};
+    bool media_ended_{true};     // the file that started last has been counted in media_ends_
+    int details_missing_{0};     // event thread only
 };
 
 } // namespace mpvx

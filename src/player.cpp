@@ -137,7 +137,8 @@ std::vector<Chapter> parse_chapter_list_node(const mpv_node& root) {
             }
         }
 
-        if (ch.title.empty()) {
+        ch.named = !ch.title.empty();
+        if (!ch.named) {
             ch.title = std::format("Chapter {}", i + 1);
         }
         result.push_back(std::move(ch));
@@ -422,6 +423,7 @@ Result<void> Player::stop() {
     resume_in_flight_.store(false, std::memory_order_release);
     core_idle_.store(false);
     paused_for_cache_.store(false);
+    count_media_end(MediaEnd::Stopped);
     {
         std::lock_guard lock(mutex_);
         current_path_.clear();
@@ -630,6 +632,7 @@ void Player::maybe_report_eof() {
     if (eof_notified_ || !eof_observed_ || !pause_observed_) return;
     if (!file_loaded_.load(std::memory_order_acquire) || load_requests_.load() != started_request_) return;
     eof_notified_ = true;
+    count_media_end(MediaEnd::Eof);
     std::function<void()> cb;
     {
         std::lock_guard lock(mutex_);
@@ -1039,6 +1042,13 @@ void Player::event_loop() {
 
 namespace {
 constexpr uint64_t kYtdlJsonReply = 0x7974646a;    // "ytdj"
+
+// Replies for media_state(): the marker, the load request they belong to, and which one it is.
+enum class MediaReply : uint64_t { Title, Duration, Tracks, Chapters, Chapter, Position };
+constexpr uint64_t kMediaReply = 0x6d73'0000'0000'0000;  // "ms"
+constexpr uint64_t media_reply_id(uint64_t request, MediaReply which) noexcept {
+    return kMediaReply | ((request & 0xffff'ffff) << 8) | std::to_underlying(which);
+}
 constexpr uint64_t kYtdlFormatReply = 0x79746466;  // "ytdf"
 } // namespace
 
@@ -1372,6 +1382,8 @@ void Player::handle_mpv_event(void* event_ptr) {
                 std::lock_guard lock(mutex_);
                 ytdl_json_.clear();
                 ytdl_format_.clear();
+                described_gen_ = 0;
+                media_ended_ = false;
                 if (snap_load_gen_ == started_request_) {
                     snap_started_gen_ = started_request_;
                     snap_file_loaded_ = false;
@@ -1433,6 +1445,7 @@ void Player::handle_mpv_event(void* event_ptr) {
             // Read asynchronously: the ytdl hook's result and the format choice (§7.2, §7.3).
             mpv_get_property_async(mpv_, kYtdlJsonReply, "user-data/mpv/ytdl/json-subprocess-result", MPV_FORMAT_NODE);
             mpv_get_property_async(mpv_, kYtdlFormatReply, "ytdl-format", MPV_FORMAT_STRING);
+            request_media_details();
             break;
         }
 
@@ -1442,6 +1455,10 @@ void Player::handle_mpv_event(void* event_ptr) {
         }
 
         case MPV_EVENT_GET_PROPERTY_REPLY: {
+            if ((event->reply_userdata & kReplyMask) == kMediaReply) {
+                on_media_reply(event);
+                break;
+            }
             auto* prop = static_cast<mpv_event_property*>(event->data);
             if (event->error < 0 || !prop || !prop->data) break;
             if (event->reply_userdata == kPauseGetReply && prop->format == MPV_FORMAT_FLAG) {
@@ -1492,6 +1509,8 @@ void Player::handle_mpv_event(void* event_ptr) {
             if (cleared_resume) {
                 clear_start_option_after_resume();  // spec §4.3, B8
             }
+            // The observed time-pos may still be the one from before the seek.
+            mpv_get_property_async(mpv_, media_reply_id(started_request_, MediaReply::Position), "time-pos", MPV_FORMAT_DOUBLE);
             recompute_buffering_state();
             break;
         }
@@ -1499,6 +1518,16 @@ void Player::handle_mpv_event(void* event_ptr) {
         case MPV_EVENT_END_FILE: {
             // Replaced by a newer load_file(): that file is opening now (load_file set opening_).
             const bool superseded = load_requests_.load(std::memory_order_acquire) != started_request_;
+            {
+                const auto* ef = static_cast<const mpv_event_end_file*>(event->data);
+                const auto reason = ef ? ef->reason : MPV_END_FILE_REASON_STOP;
+                count_media_end(superseded                               ? MediaEnd::Replaced
+                                : reason == MPV_END_FILE_REASON_EOF      ? MediaEnd::Eof
+                                : reason == MPV_END_FILE_REASON_ERROR    ? MediaEnd::Error
+                                                                         : MediaEnd::Stopped);
+                std::lock_guard lock(mutex_);
+                described_gen_ = 0;
+            }
             file_loaded_.store(false, std::memory_order_release);
             eof_reached_.store(false, std::memory_order_release);
             if (!superseded) {
@@ -1549,6 +1578,117 @@ void Player::handle_mpv_event(void* event_ptr) {
         default:
             break;
     }
+
+    // Observers compare states themselves, so this only leaves out what changes all the time or
+    // isn't in media_state().
+    if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
+        const auto* prop = static_cast<const mpv_event_property*>(event->data);
+        static constexpr std::string_view kNames[] = {"duration", "pause", "eof-reached", "volume", "mute", "media-title", "paused-for-cache",
+                                                      "seeking", "core-idle", "track-list", "chapter-list", "chapter", "speed", "path"};
+        if (prop && prop->name && std::ranges::contains(kNames, std::string_view(prop->name))) notify_media_observer();
+    } else if (event->event_id == MPV_EVENT_END_FILE) {
+        notify_media_observer();
+    }
+}
+
+// --- media_state() ---------------------------------------------------------------------------
+
+void Player::set_media_observer(std::function<void()> observer) {
+    std::lock_guard lock(mutex_);
+    media_observer_ = std::move(observer);
+}
+
+void Player::notify_media_observer() {
+    std::function<void()> observer;
+    {
+        std::lock_guard lock(mutex_);
+        observer = media_observer_;
+    }
+    if (observer) observer();
+}
+
+// The observed values aren't enough: mpv doesn't report a property again if the next file has the
+// same value, so what is stored could be of either file.
+void Player::request_media_details() {
+    const auto ask = [this](MediaReply which, const char* name, mpv_format format) {
+        if (mpv_get_property_async(mpv_, media_reply_id(started_request_, which), name, format) >= 0) ++details_missing_;
+    };
+    details_missing_ = 0;
+    ask(MediaReply::Title, "media-title", MPV_FORMAT_STRING);
+    ask(MediaReply::Duration, "duration", MPV_FORMAT_DOUBLE);
+    ask(MediaReply::Tracks, "track-list", MPV_FORMAT_NODE);
+    ask(MediaReply::Chapters, "chapter-list", MPV_FORMAT_NODE);
+    ask(MediaReply::Chapter, "chapter", MPV_FORMAT_INT64);
+}
+
+void Player::on_media_reply(const void* event_ptr) {
+    const auto* event = static_cast<const mpv_event*>(event_ptr);
+    if (((event->reply_userdata & ~kReplyMask) >> 8) != (started_request_ & 0xffff'ffff) ||
+        load_requests_.load(std::memory_order_acquire) != started_request_) {
+        return;  // of an earlier file
+    }
+    const auto* prop = static_cast<const mpv_event_property*>(event->data);
+    // Without a value the property isn't available: no duration, no chapters.
+    const void* data = event->error >= 0 && prop && prop->format != MPV_FORMAT_NONE ? prop->data : nullptr;
+    const auto which = static_cast<MediaReply>(event->reply_userdata & 0xff);
+    {
+        std::lock_guard lock(mutex_);
+        if (which == MediaReply::Title) {
+            if (data) media_title_ = *static_cast<char* const*>(data);
+        } else if (which == MediaReply::Duration) {
+            snap_duration_ = data ? *static_cast<const double*>(data) : 0.0;
+        } else if (which == MediaReply::Tracks) {
+            tracks_ = data ? parse_track_list_node(*static_cast<const mpv_node*>(data)) : std::vector<MediaTrack>{};
+        } else if (which == MediaReply::Chapters) {
+            chapters_ = data ? parse_chapter_list_node(*static_cast<const mpv_node*>(data)) : std::vector<Chapter>{};
+        } else if (which == MediaReply::Chapter) {
+            current_chapter_.store(data ? static_cast<int>(*static_cast<const int64_t*>(data)) : -1);
+        } else {
+            if (data) snap_time_pos_ = *static_cast<const double*>(data);
+            ++media_seeks_;
+        }
+        if (which != MediaReply::Position && --details_missing_ == 0) described_gen_ = started_request_;
+    }
+    if (which == MediaReply::Position || details_missing_ == 0) notify_media_observer();
+}
+
+void Player::count_media_end(MediaEnd reason) {
+    std::lock_guard lock(mutex_);
+    if (std::exchange(media_ended_, true)) return;
+    ++media_ends_;
+    media_end_ = reason;
+}
+
+MediaState Player::media_state() const {
+    MediaState s;
+    s.speed = speed_.load();
+    s.paused = is_paused();
+    s.buffering = is_buffering();
+    s.volume = volume_.load();
+    s.volume_max = volume_max_.load();
+    s.muted = muted_.load();
+    std::lock_guard lock(mutex_);
+    s.seeks = media_seeks_;
+    s.ends = media_ends_;
+    s.ended = media_end_;
+    if (described_gen_ == 0) return s;
+    if (described_gen_ != snap_load_gen_) {  // load_file() was called; mpv is about to end this one
+        if (!media_ended_) {
+            ++s.ends;
+            s.ended = MediaEnd::Replaced;
+        }
+        return s;
+    }
+    if (!snap_file_loaded_) return s;  // stop() was called
+    s.load = described_gen_;
+    s.path = playlist_count_.load(std::memory_order_acquire) > 1 && !effective_path_.empty() ? effective_path_ : current_path_;
+    s.title = media_title_;
+    s.duration = snap_duration_;
+    s.position = snap_time_pos_;
+    s.tracks = tracks_;
+    s.chapters = chapters_;
+    s.chapter = current_chapter_.load();
+    return s;
 }
 
 } // namespace mpvx

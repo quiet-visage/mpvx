@@ -70,6 +70,7 @@ struct Chapter {
     int index{0};
     std::string title;
     double time{0.0};
+    bool named{true};  // false: the file has no name for it, and `title` is "Chapter N"
 };
 
 // Display size of the video as mpv will present it (after filters, aspect override and
