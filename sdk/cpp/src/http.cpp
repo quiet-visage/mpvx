@@ -136,7 +136,7 @@ Result<HttpResponse> http_perform(const HttpRequest& req) {
     curl_easy_setopt(h, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
     curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 1L);  // never turned off (§10.3)
     curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 2L);
-    curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");
+    if (req.compressed) curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(h, CURLOPT_USERAGENT, "mpvx");
     curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, req.connect_timeout_ms);
     curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, req.timeout_ms);
@@ -145,7 +145,7 @@ Result<HttpResponse> http_perform(const HttpRequest& req) {
         curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, req.low_speed_seconds);
     }
     curl_easy_setopt(h, CURLOPT_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);  // thumbnailLink and alt=media may redirect
+    curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, req.follow_redirects ? 1L : 0L);
     curl_easy_setopt(h, CURLOPT_REDIR_PROTOCOLS_STR, "https");
     curl_easy_setopt(h, CURLOPT_MAXREDIRS, 5L);
 

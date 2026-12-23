@@ -37,6 +37,8 @@ struct HttpRequest {
     long timeout_ms{60'000};                   // whole transfer; 0 = none
     long connect_timeout_ms{10'000};
     long low_speed_seconds{30};                // abort when < 1 B/s for this long (0 = off)
+    bool follow_redirects{true};               // at most 5, and only to https
+    bool compressed{true};                     // let the server compress the body
 };
 
 struct HttpResponse {

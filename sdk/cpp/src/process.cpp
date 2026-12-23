@@ -42,9 +42,7 @@ std::string find_executable(std::string_view name) {
     return out;
 }
 
-Result<ProcessResult> run_process(const std::vector<std::string>& argv, bool capture_stdout,
-                                  const std::function<void(std::string_view)>& on_line, const std::atomic<bool>* cancel,
-                                  std::size_t max_stdout) {
+Result<ProcessResult> run_process(const std::vector<std::string>& argv, const ProcessOptions& o) {
     if (argv.empty()) return fail(ErrorCode::Process, "Nothing to run.");
     const std::string could_not_start = std::format("Could not start {}.", argv[0].substr(argv[0].rfind('/') + 1));
     int out_pipe[2];
@@ -60,6 +58,7 @@ Result<ProcessResult> run_process(const std::vector<std::string>& argv, bool cap
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_adddup2(&fa, out_pipe[1], 1);
     posix_spawn_file_actions_adddup2(&fa, err_pipe[1], 2);
+    if (o.pass_fd >= 0) posix_spawn_file_actions_adddup2(&fa, o.pass_fd, kPassedFd);  // also if it is the same number
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
     posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
@@ -107,14 +106,17 @@ Result<ProcessResult> run_process(const std::vector<std::string>& argv, bool cap
     pollfd fds[2] = {{out_pipe[0], POLLIN, 0}, {err_pipe[0], POLLIN, 0}};
     bool open[2] = {true, true};
     bool killed = false;
+    bool late = false;
+    const auto started = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point term_at{};
     auto emit = [&](std::string_view line) {
-        if (on_line) on_line(line);
+        if (o.on_line) o.on_line(line);
         tail.emplace_back(line.substr(0, 1000));
         if (tail.size() > 40) tail.pop_front();
     };
     while (open[0] || open[1]) {
-        if (cancel && cancel->load() && !killed) {
+        if (o.timeout.count() > 0 && std::chrono::steady_clock::now() - started > o.timeout) late = true;
+        if ((late || (o.cancel && o.cancel->load())) && !killed) {
             ::kill(-pid, SIGTERM);  // the whole group: also stops its children, such as yt-dlp's ffmpeg
             killed = true;
             term_at = std::chrono::steady_clock::now();
@@ -131,8 +133,8 @@ Result<ProcessResult> run_process(const std::vector<std::string>& argv, bool cap
                 continue;
             }
             const std::string_view chunk(buf, static_cast<std::size_t>(n));
-            if (i == 0 && capture_stdout) {
-                if (res.stdout_data.size() + chunk.size() <= max_stdout) res.stdout_data.append(chunk);
+            if (i == 0 && o.capture_stdout) {
+                if (res.stdout_data.size() + chunk.size() <= o.max_stdout) res.stdout_data.append(chunk);
                 continue;
             }
             line_buf[i].append(chunk);
@@ -153,7 +155,8 @@ Result<ProcessResult> run_process(const std::vector<std::string>& argv, bool cap
     while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
     res.tail.assign(tail.begin(), tail.end());
-    if (cancel && cancel->load()) return fail(ErrorCode::Cancelled, "Cancelled.");
+    if (o.cancel && o.cancel->load()) return fail(ErrorCode::Cancelled, "Cancelled.");
+    if (late) return fail(ErrorCode::Timeout, "The program took too long.");
     res.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
     return res;
 }
