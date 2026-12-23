@@ -76,7 +76,7 @@ else()
 endif()
 
 # Google Drive support (docs/google-drive-spec.md §9.1): system libcurl and OpenSSL (SHA-256 for
-# PKCE), and header-only glaze for JSON. glaze is included only from src/cloud/*.cpp.
+# PKCE), and header-only glaze for JSON. glaze is included only from .cpp files.
 if(MPVX_ENABLE_CLOUD)
     find_package(CURL 8.0 REQUIRED)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)

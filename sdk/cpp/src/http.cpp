@@ -1,4 +1,4 @@
-#include "cloud/http.hpp"
+#include "sdk/http.hpp"
 
 #include <curl/curl.h>
 
@@ -11,7 +11,7 @@
 #include <random>
 #include <thread>
 
-namespace mpvx::cloud {
+namespace mpvx::sdk {
 
 namespace {
 
@@ -49,7 +49,7 @@ std::size_t on_write(char* data, std::size_t size, std::size_t n, void* user) {
     const std::size_t len = size * n;
     if (c->req->cancel && c->req->cancel->load(std::memory_order_relaxed)) return 0;
     if (c->req->on_data) {
-        // Only success bodies stream to the sink; error bodies are kept for api_error_from.
+        // Only success bodies stream to the sink; error bodies are kept for the caller.
         if (c->resp->status == 0) curl_easy_getinfo(thread_easy(), CURLINFO_RESPONSE_CODE, &c->resp->status);
         if (c->resp->status >= 200 && c->resp->status < 300) {
             if (!c->head_seen) {
@@ -299,4 +299,4 @@ bool sleep_cancellable(std::chrono::milliseconds d, const std::atomic<bool>* can
     return !(cancel && cancel->load());
 }
 
-} // namespace mpvx::cloud
+} // namespace mpvx::sdk

@@ -5,9 +5,8 @@
 
 #include "cloud/wire/ytdlp.hpp"
 #include "mpvx/cloud.hpp"
+#include "sdk/process.hpp"
 
-#include <atomic>
-#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -63,17 +62,9 @@ struct YtdlpConfig {
 [[nodiscard]] std::string effective_format(std::string_view configured, bool have_ffmpeg);
 
 // --- Processes ---
-struct ProcessResult {
-    int exit_code{-1};
-    std::string stdout_data;          // when capture_stdout
-    std::vector<std::string> tail;    // last 40 diagnostic lines
-};
-// posix_spawn, no shell, stdin = /dev/null, own process group, PYTHON* variables removed.
-// Cancel: SIGTERM to the group, SIGKILL after 5 s.
-Result<ProcessResult> run_process(const std::vector<std::string>& argv, bool capture_stdout,
-                                  const std::function<void(std::string_view line)>& on_line,
-                                  const std::atomic<bool>* cancel, std::size_t max_stdout = 64u << 20);
-[[nodiscard]] std::string find_executable(std::string_view name);  // "" if not on PATH
+using sdk::find_executable;
+using sdk::ProcessResult;
+using sdk::run_process;
 [[nodiscard]] std::string probe_ytdlp_version(const std::string& binary);
 
 // --- Names (§7.8) ---

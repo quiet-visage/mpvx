@@ -75,24 +75,24 @@ TEST_CASE("Write then read round-trips with escaping", "[cloud][json]") {
     REQUIRE(back->appProperties->at("mpvx_src") == "Youtube:x");
 }
 
-TEST_CASE("Every JSON read in src/cloud goes through json::read", "[cloud][json]") {
+TEST_CASE("Every JSON read goes through the SDK's json functions", "[cloud][plugin][json]") {
     // §9.2: glaze's default options reject unknown keys, so a direct read would break on new API
-    // fields. Only src/cloud/json.hpp may call glz::read.
-    const std::filesystem::path dir = std::filesystem::path(MPVX_SOURCE_DIR) / "src" / "cloud";
+    // fields. Only sdk/json.hpp may call glz::read.
+    const std::filesystem::path source(MPVX_SOURCE_DIR);
     const std::regex direct(R"(glz::read(_json)?\s*[<(])");
     int checked = 0;
-    for (const auto& e : std::filesystem::recursive_directory_iterator(dir)) {
-        if (!e.is_regular_file()) continue;
-        const std::string name = e.path().filename().string();
-        if (name == "json.hpp") continue;
-        std::ifstream in(e.path());
-        std::stringstream ss;
-        ss << in.rdbuf();
-        INFO(e.path().string());
-        REQUIRE_FALSE(std::regex_search(ss.str(), direct));
-        ++checked;
+    for (const auto& dir : {source / "src", source / "sdk"}) {
+        for (const auto& e : std::filesystem::recursive_directory_iterator(dir)) {
+            if (!e.is_regular_file() || e.path() == source / "sdk/cpp/include/sdk/json.hpp") continue;
+            std::ifstream in(e.path());
+            std::stringstream ss;
+            ss << in.rdbuf();
+            INFO(e.path().string());
+            REQUIRE_FALSE(std::regex_search(ss.str(), direct));
+            ++checked;
+        }
     }
-    REQUIRE(checked > 10);
+    REQUIRE(checked > 100);
     // glaze is included only from json.hpp (the compile-cost rule, §2.1).
     for (const auto& e : std::filesystem::recursive_directory_iterator(std::filesystem::path(MPVX_SOURCE_DIR) / "include")) {
         if (!e.is_regular_file()) continue;

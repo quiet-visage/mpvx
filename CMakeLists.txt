@@ -269,12 +269,18 @@ target_compile_features(mpvx_core PUBLIC cxx_std_26)
 target_compile_options(mpvx_core PUBLIC ${MPVX_REFLECTION_FLAG_LIST})
 
 # ==============================================================================
+# Plugin SDK (docs/plugin-system-spec.md §16)
+# ==============================================================================
+if(MPVX_ENABLE_CLOUD)
+    add_subdirectory(sdk/cpp)
+endif()
+
+# ==============================================================================
 # mpvx_cloud Library (Google Drive, docs/google-drive-spec.md §3.1, §9.1)
 # ==============================================================================
 # Only this library sees glaze and curl; the app talks to it through include/mpvx/cloud.hpp.
 if(MPVX_ENABLE_CLOUD)
     add_library(mpvx_cloud STATIC
-        src/cloud/http.cpp
         src/cloud/json.cpp
         src/cloud/oauth.cpp
         src/cloud/token_provider.cpp
@@ -291,8 +297,8 @@ if(MPVX_ENABLE_CLOUD)
     )
     target_include_directories(mpvx_cloud PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(mpvx_cloud
-        PUBLIC mpvx_core
-        PRIVATE CURL::libcurl OpenSSL::Crypto mpvx_glaze mpvx_warnings
+        PUBLIC mpvx_core mpvx::plugin_sdk
+        PRIVATE CURL::libcurl OpenSSL::Crypto mpvx_warnings
     )
     if(TARGET PkgConfig::SYSTEMD)
         target_link_libraries(mpvx_cloud PRIVATE PkgConfig::SYSTEMD)
@@ -458,6 +464,8 @@ find_program(CLANG_FORMAT_EXE NAMES clang-format)
 if(CLANG_FORMAT_EXE)
     file(GLOB_RECURSE ALL_SOURCE_FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/sdk/*.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/sdk/*.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp
