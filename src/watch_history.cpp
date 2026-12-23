@@ -1,7 +1,7 @@
 #include "mpvx/watch_history.hpp"
 
 #include "fs_util.hpp"
-#include "mpvx/cloud_uri.hpp"
+#include "mpvx/remote_uri.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -130,13 +130,8 @@ std::optional<std::string> content_media_key(std::string_view uri) {
 std::string history_key_for(std::string_view path) {
     if (path.empty()) return {};
     if (auto key = content_media_key(path)) return std::move(*key);
-    if (is_gdrive_uri(path)) {
-        if (auto u = parse_cloud_uri(path); u && u->kind == CloudUriKind::File) {
-            return drive_history_key(u->id);
-        }
-        return std::string(path);
-    }
-    if (path.starts_with("gdrive:") || is_uri_scheme(path)) {
+    if (auto key = scheme_table().history_key(path)) return std::move(*key);
+    if (scheme_table().known_prefix(path) || is_uri_scheme(path)) {
         return std::string(path);
     }
     return canonicalize_local_path(path);
@@ -388,7 +383,9 @@ bool WatchHistoryStore::load_from_disk(const std::filesystem::path& file) {
     bool any_migrated = false;
     for (auto& [raw_key, entry] : parsed) {
         std::string canonical = raw_key;
-        if (!raw_key.empty() && !raw_key.starts_with("gdrive:") && !is_uri_scheme(raw_key)) {
+        // Keys of a removed plugin stay as they are too. Not in history_key_for(): "ep1:a.mkv" can be
+        // a relative path from the command line there.
+        if (!raw_key.empty() && !scheme_table().known_prefix(raw_key) && !is_uri_scheme(raw_key) && !is_unclaimed_history_key(raw_key)) {
             std::string c = canonicalize_local_path(raw_key);
             if (!c.empty() && c != raw_key) {
                 canonical = std::move(c);

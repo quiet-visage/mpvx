@@ -1,5 +1,7 @@
 #include "app/queue_builder.hpp"
 
+#include "mpvx/remote_uri.hpp"
+
 #include <algorithm>
 #include <filesystem>
 #include <utility>
@@ -46,7 +48,7 @@ QueueRequest provisional(QueueSource src, QueueItem clicked, QueueQuery query) {
     return r;
 }
 
-bool is_url(std::string_view path) { return path.find("://") != std::string_view::npos && !path.starts_with("gdrive://"); }
+bool is_url(std::string_view path) { return path.find("://") != std::string_view::npos && !is_remote_uri(path); }
 
 } // namespace
 

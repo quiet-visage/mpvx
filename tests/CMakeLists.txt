@@ -8,6 +8,7 @@ add_executable(mpvx_tests
     test_picker_ui.cpp
     test_mini_player_ui.cpp
     test_reflect.cpp
+    test_remote_uri.cpp
     test_config.cpp
     test_keymap.cpp
     test_settings_ui.cpp

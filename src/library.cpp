@@ -2,7 +2,7 @@
 #include "mpvx/platform/url_opener.hpp"
 
 #include "fs_util.hpp"
-#include "mpvx/cloud_uri.hpp"
+#include "mpvx/remote_uri.hpp"
 #include "mpvx/format_bytes.hpp"
 #include "mpvx/fuzzy.hpp"
 
@@ -942,7 +942,7 @@ void parse_mp4_meta_box(
 struct ThreadLocalThumbExtractor {
     mpv_handle* mpv{nullptr};
     mpv_render_context* rctx{nullptr};
-    const std::function<void(mpv_handle*)>* on_created{nullptr};  // gdrive:// registration
+    const std::function<void(mpv_handle*)>* on_created{nullptr};  // registers remote schemes
 
     static void on_render_update(void* ctx) noexcept {
         auto* self = static_cast<ThreadLocalThumbExtractor*>(ctx);
@@ -1074,7 +1074,7 @@ struct ThreadLocalThumbExtractor {
         }
 
         const auto deadline = std::chrono::steady_clock::now() +
-            (is_gdrive_uri(path) ? std::chrono::seconds(15) : std::chrono::seconds(4));
+            (is_remote_uri(path) ? std::chrono::seconds(15) : std::chrono::seconds(4));
         bool started = false;
         bool loaded = false;
         bool restarted = false;
@@ -1225,7 +1225,7 @@ struct ThreadLocalThumbExtractor {
         double seek_pos_sec = -1.0)
     {
         if (!ensure_init()) return false;
-        const bool remote = is_gdrive_uri(path);
+        const bool remote = is_remote_uri(path);
         const char* cache_prefix = remote ? "cache=yes," : "";
 
         // Fast single-pass path: container header probe already confirmed no embedded
@@ -2235,8 +2235,8 @@ void LibraryService::attach_media_meta(ThumbnailUpdate& u, bool may_compute) {
 LibraryService::SourceList LibraryService::build_sources(const std::vector<std::string>& roots) const {
     SourceList out;
     for (const std::string& uri : roots) {
-        if (is_gdrive_uri(uri) || uri.contains("://")) {
-            // gdrive:// (cloud layer) and platform URIs such as Android content:// trees. Kept in
+        if (uri.contains("://")) {
+            // Remote folders and platform URIs such as Android content:// trees. Kept in
             // config.toml either way; scanned only when a factory provides a source.
             if (source_factory_) {
                 if (auto src = source_factory_(uri)) out.push_back(std::move(src));
@@ -2260,12 +2260,12 @@ std::shared_ptr<LibrarySource> LibraryService::source_for(const SourceList& sour
     for (const auto& src : sources) {
         if (src->contains(folder) && (!best || src->root_uri().size() > best->root_uri().size())) best = src;
     }
-    if (!best && !folder.empty() && !is_gdrive_uri(folder) && folder.front() == '/') {
+    if (!best && !folder.empty() && !is_remote_uri(folder) && folder.front() == '/') {
         best = std::make_shared<LocalSource>(std::filesystem::path(folder));
     }
     // A platform folder outside the roots (Android: a content:// tree opened with Open folder).
     // The factory is set once before initialize(), like build_sources() reads it.
-    if (!best && !is_gdrive_uri(folder) && folder.contains("://") && source_factory_) {
+    if (!best && !is_remote_uri(folder) && folder.contains("://") && source_factory_) {
         best = source_factory_(folder);
     }
     return best;
@@ -2279,7 +2279,7 @@ void LibraryService::set_source_factory(SourceFactory factory) {
 void LibraryService::set_mpv_handle_hook(std::function<void(mpv_handle*)> hook) { mpv_hook_ = std::move(hook); }
 
 std::shared_ptr<LibrarySource> LibraryService::remote_source_for(std::string_view playback_uri) const {
-    if (!is_gdrive_uri(playback_uri)) return nullptr;
+    if (!is_remote_uri(playback_uri)) return nullptr;
     std::lock_guard lock(cmd_mutex_);
     for (const auto& s : sources_) {
         if (s->serves(playback_uri)) return s;
@@ -2324,7 +2324,7 @@ std::string LibraryService::history_key_for(std::string_view path) {
 std::string LibraryService::cached_history_key_for(std::string_view path) const {
     std::string canon;
     if (path.empty()) return canon;
-    if (is_gdrive_uri(path) || path.starts_with("gdrive:") || path.find("://") != std::string_view::npos) {
+    if (scheme_table().known_prefix(path) || path.find("://") != std::string_view::npos) {
         canon = mpvx::history_key_for(path);
         return canon;
     }
@@ -2625,7 +2625,7 @@ void LibraryService::navigate_up() {
             const auto src = source_for(sources_, current_folder_);
             if (src && current_folder_ != src->root_uri()) {
                 parent = src->parent_folder(current_folder_);
-            } else if (!is_gdrive_uri(current_folder_)) {
+            } else if (!is_remote_uri(current_folder_)) {
                 // A folder outside every root (Open Folder…): its filesystem parent.
                 parent = std::filesystem::path(current_folder_).parent_path().string();
             }
@@ -2654,7 +2654,7 @@ void LibraryService::request_refresh() {
 void LibraryService::request_thumbnail(std::string_view cache_key_hex, std::string_view path) {
     if (!thumbnails_enabled_.load(std::memory_order_acquire)) return;
     auto key_opt = parse_cache_key_hex(cache_key_hex);
-    if (!key_opt.has_value() || path.empty() || (!is_gdrive_uri(path) && path.find("://") != std::string_view::npos)) {
+    if (!key_opt.has_value() || path.empty() || (!is_remote_uri(path) && path.find("://") != std::string_view::npos)) {
         return;
     }
     const uint64_t key = *key_opt;
@@ -3061,7 +3061,7 @@ const FuzzyQuery kNoQuery{};
 }
 
 [[nodiscard]] bool is_external_url(std::string_view s) noexcept {
-    return !is_gdrive_uri(s) && !s.starts_with("gdrive:") && s.find("://") != std::string_view::npos;
+    return !scheme_table().known_prefix(s) && s.find("://") != std::string_view::npos;
 }
 
 // nullopt: not a video, or hidden by the search query. `context`: see video_match_score.
@@ -3086,7 +3086,7 @@ std::optional<ScannedVideoItem> build_video_item(const ScanInputs& in, LibrarySo
     const int64_t mtime_ns = entry.mtime_ns;
     const uint64_t fsize = entry.size;
     // Local: canonical path (zero-syscall prefix replacement via LocalSource::history_key).
-    // Drive: "gdrive:<id>", with the content checksum mixed in when present (§6.5).
+    // Remote: the scheme's history key, with the content checksum mixed in when present (§6.5).
     const std::string history_key = src.history_key(entry);
     std::string key_input = history_key;
     if (!entry.content_tag.empty()) {
@@ -3382,16 +3382,16 @@ void LibraryService::run_scan(uint64_t epoch) {
     // stored title, so the playlist keeps its shape.
     auto playlist_entry_item = [&](const PlaylistEntry& pe, StringArena& arena) -> std::optional<ScannedVideoItem> {
         std::optional<ScannedVideoItem> item;
+        const bool remote = is_remote_uri(pe.path);
         if (searching) {
             const std::filesystem::path pp(pe.path);
-            const std::string fname = is_gdrive_uri(pe.path) ? std::string() : pp.filename().string();
-            const std::string parent = is_gdrive_uri(pe.path) ? std::string() : pp.parent_path().filename().string();
+            const std::string fname = remote ? std::string() : pp.filename().string();
+            const std::string parent = remote ? std::string() : pp.parent_path().filename().string();
             if (!fq.match({std::string_view(pe.title), std::string_view(fname)}, parent)) return item;
         }
-        const bool drive = is_gdrive_uri(pe.path);
         const bool local = !pe.path.empty() && pe.path.front() == '/';
         std::shared_ptr<LibrarySource> src;
-        if (drive) {
+        if (remote) {
             for (const auto& s : sources) {
                 if (s->serves(pe.path)) {
                     src = s;
@@ -3407,9 +3407,9 @@ void LibraryService::run_scan(uint64_t epoch) {
                 item = build_video_item(unfiltered, *src, e, arena);
                 return true;
             });
-            if (!found) reason = drive ? "Not found on Google Drive" : "File not found";
+            if (!found) reason = remote ? "Not found on Google Drive" : "File not found";
             else if (!item) reason = "Not a video";
-        } else if (drive) {
+        } else if (remote) {
             reason = "Its Google Drive account isn't in the library";
         } else if (!local) {
             // A URL: nothing to check; mpv opens it (yt-dlp).
@@ -3868,7 +3868,7 @@ QueueResolution LibraryService::run_queue_job(const QueueQuery& query) const {
     }
     std::shared_ptr<LibrarySource> src;
     if (query.kind == QueueQuery::Kind::Siblings) {
-        if (is_gdrive_uri(query.path)) {
+        if (is_remote_uri(query.path)) {
             for (const auto& s : sources) {
                 if (s->serves(query.path)) {
                     if (auto parent = s->parent_of_file(query.path)) {
@@ -3889,7 +3889,7 @@ QueueResolution LibraryService::run_queue_job(const QueueQuery& query) const {
     if (!src || out.folder.empty()) return out;
     if (auto crumbs = src->crumbs(out.folder); !crumbs.empty()) {
         out.folder_name = crumbs.back().name;
-    } else if (!is_gdrive_uri(out.folder)) {
+    } else if (!is_remote_uri(out.folder)) {
         out.folder_name = std::filesystem::path(out.folder).filename().string();
     }
 
@@ -3984,7 +3984,7 @@ void LibraryService::request_hero_still(uint64_t cache_key, std::string id_hex, 
 std::optional<std::pair<uint64_t, std::string>> LibraryService::resolve_cache_key_for(std::string_view path) const {
     std::optional<std::pair<uint64_t, std::string>> result;
     if (path.empty()) return result;
-    if (is_gdrive_uri(path)) {
+    if (is_remote_uri(path)) {
         const auto src = remote_source_for(path);
         if (!src) return result;
         (void)src->visit_file(path, [&](SourceEntry& entry) {
@@ -4054,7 +4054,7 @@ void LibraryService::process_captured_frame(const CapturedFrameJob& job, bool no
     if ((existing_flags & kIndexFlagArtworkCover) != 0) {
         return;
     }
-    if ((existing_flags & kIndexFlagHasThumb) == 0 && !is_gdrive_uri(job.path) && !job.path.empty() && job.path.front() == '/') {
+    if ((existing_flags & kIndexFlagHasThumb) == 0 && !is_remote_uri(job.path) && !job.path.empty() && job.path.front() == '/') {
         const ContainerProbeResult probe = probe_container_for_thumbnail(job.path);
         const bool has_cover = (probe.has_embedded_cover && !probe.cover_data.empty()) ||
                                try_load_sidecar_cover(job.path).has_value();
@@ -4161,7 +4161,7 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
             std::optional<slint::SharedPixelBuffer<slint::Rgba8Pixel>> frame;
             const double seek_pos = in_progress_position_for(hj.path);
             bool deferred = false;
-            if (is_gdrive_uri(hj.path)) {
+            if (is_remote_uri(hj.path)) {
                 const auto src = remote_source_for(hj.path);
                 if (!src || !src->remote_ready()) {
                     // Account still connecting/offline: skip without marking failed so the
@@ -4314,7 +4314,7 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
         // cover probe over a few range reads + a sidecar cover from the index, tier 2 a frame grab
         // for visible cards only, one at a time, never on metered networks. A file with no preview
         // yet is retried after 24 h, or sooner when a delta sync changes it (new cache key).
-        if (!pixels.has_value() && is_gdrive_uri(job->path)) {
+        if (!pixels.has_value() && is_remote_uri(job->path)) {
             bool recently_failed = false;
             bool probe_failed = false;  // tiers 0-1 found nothing within 24 h: only a frame grab is left
             {

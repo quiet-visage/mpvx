@@ -1,4 +1,5 @@
 #include "mpvx/player.hpp"
+#include "mpvx/remote_uri.hpp"
 #include "mpvx/watch_history.hpp"
 
 #include <mpv/client.h>
@@ -315,10 +316,10 @@ Result<void> Player::load_file(std::string_view path) {
 
     std::string path_str(path);
     // A stream_cb stream isn't flagged as a network stream, so cache=auto would leave the
-    // demuxer cache off for Drive files (docs/google-drive-spec.md §5.2, P0-V3). Per-file option.
+    // demuxer cache off for remote files (docs/google-drive-spec.md §5.2, P0-V3). Per-file option.
     // Pass start=<sec> directly so mpv seeks during open instead of downloading/playing from 0:00.
     std::string opts;
-    if (path.starts_with("gdrive://")) opts = "cache=yes";
+    if (is_remote_uri(path)) opts = "cache=yes";
     if (resuming) {
         if (!opts.empty()) opts += ',';
         opts += std::format("start={:.2f}", resume_sec);
@@ -1504,7 +1505,7 @@ void Player::handle_mpv_event(void* event_ptr) {
                 pos_cb = callbacks_.on_time_pos;
             }
             if (pos_cb) pos_cb(0.0);
-            // A failed open (e.g. gdrive:// open_fn refusing) only shows up here (§5.1). Reported
+            // A failed open (e.g. a remote stream's open_fn refusing) only shows up here (§5.1). Reported
             // after the state above, so the handler already sees an idle, not-opening player.
             // A replaced file's failure (e.g. a Drive open cancelled by the next click) isn't
             // reported: the user has moved on, and the message would name the new file.

@@ -1,6 +1,6 @@
 #include "mpvx/config.hpp"
 
-#include "mpvx/cloud_uri.hpp"
+#include "mpvx/remote_uri.hpp"
 #include "schema.hpp"
 #include "toml_subset.hpp"
 
@@ -69,7 +69,7 @@ bool is_content_uri(std::string_view s) noexcept {
 }
 
 // Roots that are opaque URIs, not paths: compared and stored verbatim.
-bool is_uri_root(std::string_view s) noexcept { return is_gdrive_uri(s) || is_content_uri(s); }
+bool is_uri_root(std::string_view s) noexcept { return is_remote_uri(s) || is_content_uri(s) || is_unclaimed_remote_uri(s); }
 
 // True if `inner` is `outer` or lies under it.
 bool root_within(std::string_view inner, std::string_view outer) noexcept {
@@ -297,11 +297,10 @@ bool has_control_chars(std::string_view s) noexcept {
 
 bool is_valid_library_root(std::string_view uri) noexcept {
     if (uri.empty() || has_control_chars(uri)) return false;
-    if (is_gdrive_uri(uri)) {
-        const auto u = parse_cloud_uri(uri);
-        return u && u->is_library_root();
-    }
-    return uri.front() == '/' || is_content_uri(uri);
+    if (is_remote_uri(uri)) return scheme_table().is_library_root(uri);
+    // A folder of a plugin mpvx doesn't know (any more) stays in the config, so that installing
+    // the plugin again brings it back.
+    return uri.front() == '/' || is_content_uri(uri) || is_unclaimed_remote_uri(uri);
 }
 
 std::optional<std::string> library_root_container(std::span<const std::string> roots, std::string_view candidate) {
@@ -323,7 +322,7 @@ bool normalize_library_roots(std::vector<std::string>& roots, std::string& msg) 
             continue;
         }
         if (!is_valid_library_root(t)) {
-            notes.push_back(std::format("\"{}\" is not an absolute folder path or a gdrive:// folder; ignored", t));
+            notes.push_back(std::format("\"{}\" is not an absolute folder path or the address of a remote folder; ignored", t));
             continue;
         }
         // Spelling-only changes (whitespace, trailing slash, "a/../b") are silent.

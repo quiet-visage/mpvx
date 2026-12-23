@@ -187,6 +187,7 @@ add_library(mpvx_core STATIC
     src/config.cpp
     src/keymap.cpp
     src/cloud_uri.cpp
+    src/remote_uri.cpp
     src/local_source.cpp
     src/queue.cpp
     src/playlists.cpp

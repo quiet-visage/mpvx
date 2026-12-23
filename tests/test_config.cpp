@@ -684,6 +684,15 @@ TEST_CASE("Android folder URIs are valid library roots and kept verbatim", "[con
     REQUIRE_FALSE(mpvx::has_errors_or_warnings(r.problems));
 }
 
+TEST_CASE("Library folders of an unknown plugin are kept", "[config][roots][plugin]") {
+    // §12.3: plugins.json was lost, or config.toml came from another computer.
+    const auto r = mpvx::parse_config("[library]\nroots = [\"foo://s1/folder/abc\", \"/ok\", \"foo://s1/a b\", \"ytdl://x\"]\n");
+    REQUIRE(r.config.library.roots == std::vector<std::string>{"foo://s1/folder/abc", "/ok"});
+    REQUIRE(mpvx::is_valid_library_root("foo://s1/folder/abc"));
+    REQUIRE_FALSE(mpvx::is_valid_library_root("foo://s1//abc"));
+    REQUIRE_FALSE(mpvx::library_root_container(r.config.library.roots, "foo://s1/folder").has_value());
+}
+
 TEST_CASE("Bad library roots in the file drop only themselves", "[config][roots]") {
     const auto r = mpvx::parse_config("[library]\nroots = [\"/ok\", \"nope\", \"/ok/sub\"]\n");
     REQUIRE(r.config.library.roots == std::vector<std::string>{"/ok"});

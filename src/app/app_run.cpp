@@ -24,6 +24,7 @@
 #include "mpvx/playlists.hpp"
 #include "mpvx/queue.hpp"
 #include "mpvx/reflect.hpp"
+#include "mpvx/remote_uri.hpp"
 #include "mpvx/platform/debug_flag.hpp"
 #include "mpvx/platform/paths.hpp"
 #include "mpvx/renderer.hpp"
@@ -1158,14 +1159,14 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         }
 
         // Shown until mpv reports media-title: the library's title when the video is on screen,
-        // the queue's title for a queue move, else the file name. A Drive URI only holds an id,
+        // the queue's title for a queue move, else the file name. A remote URI only holds an id,
         // so it waits for the real name.
         std::string title;
         if (auto t = picker_ui->title_for_path(target)) {
             title = std::move(*t);
         } else if (const auto* cur = queue->current(); cur && cur->path == target && !cur->title.empty()) {
             title = cur->title;
-        } else if (target.starts_with("gdrive://")) {
+        } else if (mpvx::is_remote_uri(target)) {
             title.clear();
         } else if (target.find("://") != std::string::npos) {
             title = target;

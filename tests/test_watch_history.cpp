@@ -316,6 +316,35 @@ TEST_CASE("Multi-instance concurrent merge under flock with zero lost updates or
     }
 }
 
+TEST_CASE("Entries of a removed plugin keep their keys", "[watch_history][plugin]") {
+    // They were once turned into "<current folder>/foo:abc" on load, and that was saved.
+    TempDir tmp("unknown_keys");
+    const auto hist_file = tmp.path / "watch-history.tsv";
+    mpvx::WatchHistoryStore seed;
+    for (const char* key : {"foo:s1:abc", "gdrive:AbC", "https://x/y"}) {
+        REQUIRE(seed.record_progress(key, 200.0, 1000.0, 100) == mpvx::RecordOutcome::Updated);
+    }
+    REQUIRE(seed.flush_to_disk(hist_file, mpvx::FlushMode::Durable));
+
+    mpvx::WatchHistoryStore store;
+    REQUIRE(store.load_from_disk(hist_file));
+    REQUIRE(store.record_progress("/v/a.mkv", 200.0, 1000.0, 200) == mpvx::RecordOutcome::Updated);
+    REQUIRE(store.flush_to_disk(hist_file, mpvx::FlushMode::Durable));
+    mpvx::WatchHistoryStore again;
+    REQUIRE(again.load_from_disk(hist_file));
+    for (const char* key : {"foo:s1:abc", "gdrive:AbC", "https://x/y", "/v/a.mkv"}) {
+        INFO(key);
+        CHECK(again.get(key).has_value());
+    }
+    // A file with such a name, given as a relative path on the command line, is still a file.
+    const auto before = std::filesystem::current_path();
+    write_file_bytes(tmp.path / "ep1:part.mkv", "x");
+    std::filesystem::current_path(tmp.path);
+    const std::string key = mpvx::history_key_for("ep1:part.mkv");
+    std::filesystem::current_path(before);
+    CHECK(key == (std::filesystem::canonical(tmp.path) / "ep1:part.mkv").string());
+}
+
 TEST_CASE("Watch history micro-benchmarks against spec §8.3 budgets", "[watch_history][perf]") {
     constexpr std::size_t kCount = 10000;
     mpvx::WatchHistoryMap map;
