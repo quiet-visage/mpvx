@@ -66,7 +66,9 @@ if(MPVX_ENABLE_PLUGINS)
         test_plugin_api.cpp
         test_plugin_app.cpp
         test_plugin_channel.cpp
+        test_plugin_cookies.cpp
         test_plugin_example.cpp
+        test_plugin_dialogs.cpp
         test_plugin_host.cpp
         test_plugin_index.cpp
         test_plugin_install.cpp
@@ -80,9 +82,17 @@ if(MPVX_ENABLE_PLUGINS)
         test_plugin_player.cpp
         test_plugin_process.cpp
         test_plugin_registry.cpp
+        test_plugin_remote_index.cpp
+        test_plugin_remote_provider.cpp
+        test_plugin_remote_stream.cpp
+        test_plugin_remote_sync.cpp
         test_plugin_sandbox.cpp
+        test_plugin_secrets.cpp
+        test_plugin_sign_in.cpp
+        test_plugin_sources.cpp
         test_plugin_supervisor.cpp
         test_plugin_ui.cpp
+        test_plugin_video.cpp
         test_plugin_wire.cpp
     )
     target_link_libraries(mpvx_tests PRIVATE mpvx_glaze)
@@ -92,6 +102,7 @@ if(MPVX_ENABLE_PLUGINS)
         MPVX_PLUGIN_LAUNCH="$<TARGET_FILE:mpvx-plugin-launch>"
         MPVX_FAKE_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/support/fake-plugin.py"
         MPVX_MEDIA_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/support/media-plugin.py"
+        MPVX_VIDEO_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/support/video-plugin.py"
         MPVX_INDEX_TOOL="${CMAKE_SOURCE_DIR}/scripts/plugin-index/plugin-index.py"
         MPVX_EXAMPLES="${CMAKE_SOURCE_DIR}/examples")
 endif()

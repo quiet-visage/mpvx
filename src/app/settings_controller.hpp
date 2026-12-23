@@ -22,6 +22,12 @@
 
 namespace mpvx::app {
 
+// A library folder that isn't a local one.
+struct RootDescription {
+    std::string name, detail;
+    bool usable{false};
+};
+
 // Side effects that need the player, library or renderer. main.cpp provides them; tests
 // substitute fakes. Every member is optional.
 struct SettingsRuntime {
@@ -39,9 +45,12 @@ struct SettingsRuntime {
     std::function<void(const CloudConfig&)> set_cloud_config;
     // Overview card line for Cloud ("2 accounts · 1 transfer"); unset = generic summary.
     std::function<std::string()> cloud_summary;
+    // The name and state of a plugin's folder; nullopt = no plugin is known for it.
+    std::function<std::optional<RootDescription>(std::string_view uri)> describe_plugin_root;
     // Overview card line for Plugins ("2 plugins"); unset = built without plugins, no card.
     std::function<std::string()> plugins_summary;
     std::function<void()> plugins_opened;  // the page is shown
+    std::function<void()> browser_changed;  // what browser_sign_in() gives
     // The whole config was replaced (Undo, Reload), so what isn't a field may have changed too.
     std::function<void()> config_replaced;
     std::function<void(bool)> set_thumbnails_enabled;
@@ -98,6 +107,7 @@ public:
     // Called (via ConfigStore::on_keymap_changed) after the keymap changed, for any reason.
     void on_keymap_changed();
     void refresh_all();
+    void library_roots_described();  // a folder's name or state has changed
 
     // App Menu SET chip (§3.1): open Settings › Keybinds at the action and start capture.
     void open_for_capture(Action action);

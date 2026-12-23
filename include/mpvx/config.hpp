@@ -349,6 +349,32 @@ struct PluginsConfig {
     friend bool operator==(const PluginsConfig&, const PluginsConfig&) = default;
 };
 
+// The names that yt-dlp has for browsers; the last two need a profile (docs/plugin-system-spec.md §10.9).
+enum class SignInBrowser : uint8_t {
+    None          [[=cfg::name("none"),           =cfg::label("None")]],
+    Firefox       [[=cfg::name("firefox"),        =cfg::label("Firefox")]],
+    Chromium      [[=cfg::name("chromium"),       =cfg::label("Chromium")]],
+    Chrome        [[=cfg::name("chrome"),         =cfg::label("Chrome")]],
+    Brave         [[=cfg::name("brave"),          =cfg::label("Brave")]],
+    Edge          [[=cfg::name("edge"),           =cfg::label("Edge")]],
+    Vivaldi       [[=cfg::name("vivaldi"),        =cfg::label("Vivaldi")]],
+    Opera         [[=cfg::name("opera"),          =cfg::label("Opera")]],
+    Whale         [[=cfg::name("whale"),          =cfg::label("Whale")]],
+    OtherFirefox  [[=cfg::name("other_firefox"),  =cfg::label("Other (Firefox)")]],
+    OtherChromium [[=cfg::name("other_chromium"), =cfg::label("Other (Chromium)")]],
+};
+
+struct BrowserSignInConfig {
+    [[=cfg::label("Browser"), =cfg::help("For videos that you can only save when signed in. A plugin must ask you for each site."),
+      =cfg::group("Browser sign-ins")]]
+    SignInBrowser browser = SignInBrowser::None;
+
+    [[=cfg::label("Profile folder"), =cfg::help("The browser's own if empty. Needed for \"Other\"."), =cfg::group("Browser sign-ins")]]
+    std::filesystem::path profile;
+
+    friend bool operator==(const BrowserSignInConfig&, const BrowserSignInConfig&) = default;
+};
+
 struct MiniConfig {
     [[=cfg::label("Frame rate"), =cfg::help("Cap the mini player at 30 fps to save power. The player popover changes it for the current session only.")]]
     FpsCap fps_cap = FpsCap::FullRate;
@@ -371,6 +397,7 @@ struct Config {
     [[=cfg::label("Library"), =Category::Library]]       LibraryConfig library;
     [[=cfg::label("Cloud"), =Category::Cloud]]           CloudConfig cloud;
     [[=cfg::label("Plugins"), =Category::Plugins]]       PluginsConfig plugins;
+    [[=cfg::label("Browser sign-ins"), =Category::Plugins]] BrowserSignInConfig browser_sign_in;
     [[=cfg::label("Mini Player"), =Category::MiniPlayer]] MiniConfig mini;
     [[=cfg::custom{}]]                                    Keymap keybinds;  // [keybinds], own codec (§7.2, §8)
 

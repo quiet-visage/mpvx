@@ -45,6 +45,8 @@ TEST_CASE("plugins.json: changes are kept, private, and readable again", "[plugi
     foo.repo = "owner/foo";
     foo.repository = 123456789012;
     foo.approved = {"network", "stream:example.org"};
+    foo.suggested = {"foo://1/top"};
+    foo.cookies = {"youtube.com firefox"};
     REQUIRE(r.update([&](PluginsFile& f) {
         f.schemes.push_back(kFoo);
         f.plugins["foo"] = foo;

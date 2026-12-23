@@ -270,8 +270,6 @@ public:
 };
 
 [[nodiscard]] std::string_view state_label(AccountState s) noexcept;
-// Desktop notification through the portal Notification interface (§7.12). Non-blocking.
-void desktop_notify(std::string title, std::string body);
 // Opens a URL with the portal OpenURI (xdg-open fallback). Non-blocking.
 void open_external(std::string url);
 

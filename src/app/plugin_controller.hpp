@@ -4,6 +4,8 @@
 
 #include "app-window.h"
 #include "app/keybinds_controller.hpp"
+#include "app/plugin_dialogs.hpp"
+#include "app/plugin_pages.hpp"
 #include "mpvx/config.hpp"
 #include "mpvx/file_dialog.hpp"
 #include "mpvx/plugin.hpp"
@@ -24,10 +26,12 @@ class PluginController : public std::enable_shared_from_this<PluginController> {
 public:
     struct Hooks {
         std::function<void(bool folder, std::function<void(DialogResult)>)> pick;  // a folder or a program
+        PluginDialogs::PickFile pick_file;                                         // that a plugin asks for
         std::function<void(const std::string& url)> open_url;
         std::function<void(const std::string& text)> notice;
         std::function<std::string()> current_path;  // of the open video, or its address; "" = none
         std::function<void(std::vector<CommandKey>)> commands_changed;
+        std::function<void()> open_settings;  // on the Plugins page
     };
     static std::shared_ptr<PluginController> install(const slint::ComponentHandle<MainWindow>& ui,
                                                      std::shared_ptr<plugin::PluginHost> host,
@@ -39,6 +43,9 @@ public:
     [[nodiscard]] std::string summary() const;
     void refresh();
     void page_opened();  // Settings › Plugins
+    void set_enabled(std::string_view id, bool on);
+    void show(const std::string& id);  // opens its page in Settings
+    void install_plugin(const std::string& id);
     void run_command(const std::string& id, const std::string& command, plugin::CommandContext context);
     void run_shortcut(const CommandKey& command);
     // Gives an opened address to the plugin that takes such links. False: none does.
@@ -47,14 +54,14 @@ public:
 private:
     PluginController(slint::ComponentWeakHandle<MainWindow> ui, std::shared_ptr<plugin::PluginHost> host,
                      std::shared_ptr<ConfigStore> store, Hooks hooks);
-    void wire(MainWindow& ui);
-    void set_enabled(std::string_view id, bool on);
+    void wire(const MainWindow& ui);
     void show_log(std::string id);
     void refresh_details(const MainWindow& ui, const std::vector<plugin::PluginView>& views);
     void refresh_store(const MainWindow& ui);
     void refresh_commands(const std::vector<plugin::PluginView>& views);
     // `busy`: what is shown as busy until the answer comes. An ID, or "" for the repository field.
     [[nodiscard]] plugin::PluginHost::ConsentAnswer answer_for(std::string busy);
+    void open_page(std::string id);  // "" = the list
     void begin(std::string busy);
     void ask(const plugin::Consent& consent);
     void answer_consent(bool yes);
@@ -70,10 +77,13 @@ private:
     std::shared_ptr<slint::VectorModel<slint::SharedString>> notes_;
     std::shared_ptr<slint::VectorModel<PluginPermission>> permissions_;
     std::shared_ptr<slint::VectorModel<SettingRow>> settings_;
+    std::shared_ptr<slint::VectorModel<slint::SharedString>> sites_;
     std::shared_ptr<slint::VectorModel<AvailablePlugin>> available_;
     std::shared_ptr<slint::VectorModel<PluginMenuItem>> player_menu_;
     std::shared_ptr<slint::VectorModel<PluginMenuItem>> item_menu_;
     Hooks hooks_;
+    std::shared_ptr<PluginDialogs> dialogs_;
+    PluginPages pages_;
     std::string log_id_;
     std::string page_id_;  // whose page is open; "" = the list
     std::optional<plugin::PluginView> page_;

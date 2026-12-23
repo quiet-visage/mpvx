@@ -44,10 +44,13 @@ import { MiniCornerGuides } from "components/mini-corner-guides.slint";
 import { GlassSurface } from "components/glass-surface.slint";
 import { PopoverOrigin } from "components/popover-surface.slint";
 import { CloudUi, CloudAccountRow, CloudClientRow, BrowserFolderRow, BrowserPlaceRow, TransferRow, PlaylistEntryRow, LibraryFolderRow } from "cloud.slint";
-import { PluginUi, PluginRow } from "plugins.slint";
+import { PluginUi, PluginRow, PluginDialogKind } from "plugins.slint";
 import { DriveBrowser } from "components/drive-browser.slint";
 import { SaveDialog } from "components/save-dialog.slint";
 import { PluginConsentDialog } from "components/plugin-consent.slint";
+import { PluginDialogView } from "components/plugin-dialogs.slint";
+import { RemoteBrowser } from "components/remote-browser.slint";
+import { JobsPopover } from "components/jobs-popover.slint";
 import { TransfersPopover } from "components/transfers-popover.slint";
 import { SecondaryButton } from "components/settings/buttons.slint";
 import { EndOfVideoHud } from "components/end-hud.slint";
@@ -618,6 +621,7 @@ export component MainWindow inherits Window {
         || CloudUi.save-open
         || CloudUi.browser-open
         || PluginUi.consent.open
+        || PluginUi.dialog.kind != PluginDialogKind.None
         || root.active-popover == ActivePopover.OpenUrlModal
         || root.active-popover == ActivePopover.AddToPlaylist
         || root.active-popover == ActivePopover.Queue;
@@ -628,7 +632,8 @@ export component MainWindow inherits Window {
         }
     }
 
-    property <bool> cloud-modal-open: CloudUi.save-open || CloudUi.browser-open || PluginUi.consent.open;
+    property <bool> cloud-modal-open: CloudUi.save-open || CloudUi.browser-open || PluginUi.consent.open
+        || PluginUi.dialog.kind != PluginDialogKind.None;
     changed cloud-modal-open => {
         if (!root.modal-owns-focus) {
             key-scope.focus();
@@ -1462,6 +1467,41 @@ export component MainWindow inherits Window {
             }
         }
 
+        // A folder of a plugin needs something (docs/plugin-system-spec.md §12.3).
+        if PluginUi.banner-text != "" && CloudUi.reconnect-email == "" && root.view-mode == AppViewMode.Picker && !root.settings-open : GlassSurface {
+            x: (parent.width - self.width) / 2;
+            y: Theme.rail-bottom + 8px;
+            width: min(plugin-banner.preferred-width, parent.width - 32px);
+            height: 40px;
+            radius: 20px;
+            accessible-role: AccessibleRole.groupbox;
+            accessible-label: PluginUi.banner-text;
+            TouchArea {}
+            plugin-banner := HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 6px;
+                spacing: 10px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: PluginUi.banner-text;
+                    font-size: 12px;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if PluginUi.banner-button != "" : SecondaryButton {
+                    y: (parent.height - self.height) / 2;
+                    text: PluginUi.banner-button;
+                    clicked => { PluginUi.banner-clicked(); }
+                }
+                SecondaryButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "Not now";
+                    clicked => { PluginUi.banner-closed(); }
+                }
+            }
+        }
+
         if CloudUi.transfers-open : Rectangle {
             // Click-away layer
             TouchArea {
@@ -1472,6 +1512,16 @@ export component MainWindow inherits Window {
             x: max(16px, parent.width - self.width - 160px);
             y: Theme.rail-bottom + 6px;
         }
+        if PluginUi.jobs-open : Rectangle {
+            // Click-away layer
+            TouchArea {
+                clicked => { PluginUi.jobs-open = false; }
+            }
+        }
+        if PluginUi.jobs-open : JobsPopover {
+            x: max(16px, parent.width - self.width - 160px);
+            y: Theme.rail-bottom + 6px;
+        }
         if CloudUi.browser-open : DriveBrowser {
             x: 0px;
             y: 0px;
@@ -1479,6 +1529,18 @@ export component MainWindow inherits Window {
             height: parent.height;
         }
         if PluginUi.consent.open : PluginConsentDialog {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+        }
+        if PluginUi.dialog.kind == PluginDialogKind.PickFolder : RemoteBrowser {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+        }
+        if PluginUi.dialog.kind != PluginDialogKind.None && PluginUi.dialog.kind != PluginDialogKind.PickFolder : PluginDialogView {
             x: 0px;
             y: 0px;
             width: parent.width;

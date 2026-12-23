@@ -18,6 +18,7 @@
 #include "cloud/transfer_queue.hpp"
 #include "cloud/ytdlp.hpp"
 #include "fs_util.hpp"
+#include "mpvx/platform/desktop.hpp"
 
 #include <mpv/client.h>
 #include <mpv/stream_cb.h>
@@ -142,23 +143,6 @@ void open_uri_default(const std::string& url) {
     }
 #endif
     spawn_detached({"xdg-open", url});
-}
-
-// NetworkManager's Metered property: 1 (yes) or 3 (guess yes) means metered (§6.6 tier 2).
-bool network_metered() {
-#if MPVX_HAVE_SDBUS
-    sd_bus* bus = nullptr;
-    if (sd_bus_open_system(&bus) < 0) return false;
-    uint32_t metered = 0;
-    sd_bus_error err = SD_BUS_ERROR_NULL;
-    const int r = sd_bus_get_property_trivial(bus, "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
-                                              "org.freedesktop.NetworkManager", "Metered", &err, 'u', &metered);
-    sd_bus_error_free(&err);
-    sd_bus_flush_close_unref(bus);
-    return r >= 0 && (metered == 1 || metered == 3);
-#else
-    return false;
-#endif
 }
 
 struct HandleCtx;
@@ -674,7 +658,7 @@ private:
         std::lock_guard lock(metered_mu_);
         const auto now = std::chrono::steady_clock::now();
         if (now - metered_at_ > std::chrono::seconds(60)) {
-            metered_ = network_metered();
+            metered_ = platform::network_metered();
             metered_at_ = now;
         }
         return metered_;
@@ -1524,32 +1508,6 @@ void ServiceImpl::save(SaveRequest req, Callback<std::vector<std::string>> done)
         }
         finish(done, R(std::move(ids)));
     });
-}
-
-void desktop_notify(std::string title, std::string body) {
-    std::thread([title = std::move(title), body = std::move(body)] {
-#if MPVX_HAVE_SDBUS
-        sd_bus* bus = nullptr;
-        if (sd_bus_open_user(&bus) < 0) return;
-        sd_bus_message* m = nullptr;
-        sd_bus_error err = SD_BUS_ERROR_NULL;
-        if (sd_bus_message_new_method_call(bus, &m, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-                                           "org.freedesktop.portal.Notification", "AddNotification") >= 0) {
-            sd_bus_message_append(m, "s", "mpvx-transfer");
-            sd_bus_message_open_container(m, 'a', "{sv}");
-            sd_bus_message_append(m, "{sv}", "title", "s", title.c_str());
-            sd_bus_message_append(m, "{sv}", "body", "s", body.c_str());
-            sd_bus_message_close_container(m);
-            (void)sd_bus_call(bus, m, 5'000'000, &err, nullptr);
-            sd_bus_message_unref(m);
-        }
-        sd_bus_error_free(&err);
-        sd_bus_flush_close_unref(bus);
-#else
-        (void)title;
-        (void)body;
-#endif
-    }).detach();
 }
 
 void open_external(std::string url) {

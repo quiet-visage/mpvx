@@ -2,7 +2,6 @@
 
 #include "plugin/wire/codec.hpp"
 #include "plugin/wire/lifecycle.hpp"
-#include "plugin/wire/ui.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,21 +16,6 @@ void set_autostart(ApiContext&, Call call) {
     const auto p = wire::decode<wire::SetAutostartParams>(call.params);
     if (!p) return call.reply(std::unexpected(p.error()));
     call.set_autostart(p->enabled);
-    call.reply(Json("null"));
-}
-
-void toast(ApiContext& c, Call call) {
-    const auto p = wire::decode<wire::ToastParams>(call.params);
-    if (!p) return call.reply(std::unexpected(p.error()));
-    // Characters, not bytes: those that continue one don't count.
-    const auto length = std::ranges::count_if(p->text, [](char ch) { return (static_cast<unsigned char>(ch) & 0xC0) != 0x80; });
-    if (length < 1 || static_cast<std::size_t>(length) > kMaxToastLength) {
-        return call.reply(fail(ErrorCode::InvalidParams, std::format("\"text\" has 1 to {} characters.", kMaxToastLength)));
-    }
-    const auto now = std::chrono::steady_clock::now();
-    if (call.usage->toast && now < *call.usage->toast + kToastInterval) return call.reply(fail(ErrorCode::NotNow, "The last message was only just shown."));
-    call.usage->toast = now;
-    c.app.notice({call.id, std::format("{}: {}", call.name, p->text), false});
     call.reply(Json("null"));
 }
 
@@ -50,13 +34,16 @@ std::unexpected<Error> permission_denied(Permission p) {
 std::span<const Method> plugin_methods() {
     static const std::array methods{
         Method{"plugin.set_autostart", {}, set_autostart},
-        Method{"ui.toast", {}, toast},
     };
     return methods;
 }
 
+std::array<std::span<const Method>, 7> all_methods() {
+    return {plugin_methods(), player_methods(), library_methods(), media_methods(), source_methods(), ui_methods(), account_methods()};
+}
+
 const Method* find_method(std::string_view name) noexcept {
-    for (const auto methods : {plugin_methods(), player_methods(), library_methods(), media_methods()}) {
+    for (const auto methods : all_methods()) {
         if (const auto it = std::ranges::find(methods, name, &Method::name); it != methods.end()) return &*it;
     }
     return nullptr;

@@ -943,6 +943,7 @@ struct ThreadLocalThumbExtractor {
     mpv_handle* mpv{nullptr};
     mpv_render_context* rctx{nullptr};
     const std::function<void(mpv_handle*)>* on_created{nullptr};  // registers remote schemes
+    const SchemeTable* schemes{nullptr};                          // the ones that were known then
 
     static void on_render_update(void* ctx) noexcept {
         auto* self = static_cast<ThreadLocalThumbExtractor*>(ctx);
@@ -956,6 +957,8 @@ struct ThreadLocalThumbExtractor {
     }
 
     bool ensure_init() {
+        // A plugin that was installed since then may have brought a new scheme.
+        if (mpv && schemes != &scheme_table()) shutdown();
         if (mpv && rctx) return true;
         shutdown();
 
@@ -994,6 +997,7 @@ struct ThreadLocalThumbExtractor {
             shutdown();
             return false;
         }
+        schemes = &scheme_table();
         if (on_created && *on_created) (*on_created)(mpv);
 
         char sw_api[] = MPV_RENDER_API_TYPE_SW;

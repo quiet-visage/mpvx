@@ -374,9 +374,9 @@ SettingRow SettingsController::make_row(FieldId id) const {
 
     if (f.kind == SettingKind::Folder) {
         const std::string& p = std::get<std::string>(v);
-        const bool staging = std::string_view(f.key) == "staging_dir";
-        r.value_text = slint::SharedString(staging && p.empty() ? std::string("Cache folder  (default)") : folder_display(p, !staging));
-        r.default_text = staging ? "Cache folder" : "System Videos folder";
+        const std::string fallback = std::string_view(f.key) == "staging_dir" ? "Cache folder" : "Found automatically";
+        r.value_text = slint::SharedString(p.empty() ? fallback + "  (default)" : folder_display(p, false));
+        r.default_text = slint::SharedString(fallback);
     } else if (f.kind == SettingKind::RootList) {
         const auto& roots = std::get<std::vector<std::string>>(v);
         for (const std::string& uri : roots) items.push_back(root_item(uri));
@@ -421,6 +421,14 @@ SettingRow SettingsController::make_row(FieldId id) const {
 RootItem SettingsController::root_item(const std::string& uri) const {
     RootItem item{};
     item.uri = slint::SharedString(uri);
+    // First, because a plugin may also be the one that opens gdrive:// (docs/plugin-system-spec.md §13).
+    if (const auto known = rt_.describe_plugin_root ? rt_.describe_plugin_root(uri) : std::nullopt) {
+        item.cloud = true;
+        item.missing = !known->usable;
+        item.name = slint::SharedString(known->name);
+        item.detail = slint::SharedString(known->detail);
+        return item;
+    }
     if (is_gdrive_uri(uri)) {
         item.cloud = true;
         auto [name, detail] = rt_.describe_drive_root ? rt_.describe_drive_root(uri)
@@ -611,6 +619,10 @@ void SettingsController::on_field_changed(FieldId id) {
     if (!applying_undo_ && undo_) discard_undo();
 }
 
+void SettingsController::library_roots_described() {
+    if (const auto id = find_config_field("library", "roots")) update_row(*id);
+}
+
 void SettingsController::on_keymap_changed() {
     keybinds_->on_keymap_changed();
     if (page_ == SettingsPage::Overview) rebuild_cards();
@@ -732,6 +744,11 @@ void SettingsController::apply(FieldId id, const Config& prev, const Config& cur
     }
     if (sec == "cloud") {
         if (rt_.set_cloud_config) rt_.set_cloud_config(cur.cloud);
+        if (key == "ytdlp_path" && rt_.browser_changed) rt_.browser_changed();
+        return;
+    }
+    if (sec == "browser_sign_in") {
+        if (rt_.browser_changed) rt_.browser_changed();
         return;
     }
     if (sec == "playback" && (key == "resume" || key == "resume_rewind_s" || key == "resume_start_pct" ||

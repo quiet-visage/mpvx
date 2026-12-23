@@ -58,6 +58,7 @@ constexpr std::size_t kMaxSchemes = 4;
 constexpr std::size_t kMaxHosts = 32;
 constexpr std::size_t kMaxSettings = 64;
 constexpr std::size_t kMaxCommands = 64;
+constexpr std::size_t kMaxChecklist = 5000;  // the videos of a playlist
 
 constexpr auto kPermissionNames = std::to_array<std::pair<Permission, std::string_view>>({
     {Permission::PlayerObserve, "player.observe"},
@@ -225,7 +226,7 @@ void read_commands(Reader& r, const glz::raw_json& raw, std::vector<PluginComman
         cmd.contexts = r.optional<std::vector<std::string>>(c.contexts, "commands.contexts");
         cmd.shortcut = r.optional<std::string>(c.shortcut, "commands.shortcut");
         if (r.failures() != before) continue;
-        r.check(is_name(cmd.id, 1, 24, '-'), "commands.id", "must match [a-z][a-z0-9-]{0,23}");
+        r.check(is_command_id(cmd.id), "commands.id", "must match [a-z][a-z0-9-]{0,23}");
         r.check(seen.insert(cmd.id).second, "commands.id", std::format("\"{}\" is listed twice", cmd.id));
         r.check(cmd.shortcut.size() <= 64 && !has_control(cmd.shortcut), "commands.shortcut", "is not a shortcut");
         // Contexts of a newer mpvx don't stop the plugin; the command just doesn't show up there.
@@ -335,6 +336,27 @@ void read_settings(Reader& r, const glz::raw_json& raw, Manifest& m) {
         }
         m.settings.push_back(std::move(s));
     }
+}
+
+// {"key", "kind": "checklist", "label", "options": [{"value", "label"}], "default"?: [values]}
+void read_checklist(Reader& r, const RawSetting& raw, FormField& f) {
+    PluginSetting& s = f.setting;
+    f.checklist = true;
+    s.key = r.required<std::string>(raw.key, "fields.key");
+    r.check(is_name(s.key, 1, 32, '_'), "fields.key", "must match [a-z][a-z0-9_]{0,31}");
+    s.label = r.text(raw.label, "fields.label", 64, true);
+    s.help = r.text(raw.help, "fields.help", 300, false);
+    s.group = r.text(raw.group, "fields.group", 64, false);
+    const auto options = r.required<std::vector<RawOption>>(raw.options, "fields.options");
+    r.check(!options.empty() && options.size() <= kMaxChecklist, "fields.options", std::format("needs 1 to {} options", kMaxChecklist));
+    std::set<std::string> values;
+    for (const RawOption& o : options) {
+        PluginSettingOption opt{r.text(o.value, "fields.options.value", 256, true), r.text(o.label, "fields.options.label", 300, true)};
+        r.check(values.insert(opt.value).second, "fields.options.value", "is listed twice");
+        s.options.push_back(std::move(opt));
+    }
+    f.checked = r.optional<std::vector<std::string>>(raw.fallback, "fields.default");
+    r.check(std::ranges::all_of(f.checked, [&](const std::string& v) { return values.contains(v); }), "fields.default", "is not one of the options");
 }
 
 void read_run(Reader& r, const glz::raw_json& raw, Manifest& m) {
@@ -476,6 +498,8 @@ std::string_view permission_name(Permission p) noexcept {
 bool Manifest::has(Permission p) const noexcept { return std::ranges::contains(permissions, p); }
 bool Manifest::activates_on(std::string_view what) const noexcept { return std::ranges::contains(activation, what); }
 
+bool is_command_id(std::string_view s) noexcept { return is_name(s, 1, 24, '-'); }
+
 bool is_plugin_id(std::string_view s) noexcept { return is_name(s, 2, 32, '-'); }
 
 bool is_host_name(std::string_view s) noexcept {
@@ -508,6 +532,32 @@ bool host_matches(std::string_view host, const std::vector<std::string>& pattern
         p.remove_prefix(1);  // ".example.com"
         return h.size() > p.size() && h.ends_with(p);
     });
+}
+
+std::expected<std::vector<FormField>, ManifestError> parse_form(std::string_view json) {
+    Reader r;
+    std::vector<FormField> fields;
+    const auto raw_fields = r.required<std::vector<RawSetting>>(glz::raw_json(std::string(json)), "fields");
+    r.check(!raw_fields.empty() && raw_fields.size() <= kMaxSettings, "fields", "needs 1 to 64 entries");
+    std::set<std::string> seen;
+    for (const RawSetting& raw : raw_fields) {
+        const auto before = r.failures();
+        FormField f;
+        if (r.required<std::string>(raw.kind, "fields.kind") == "checklist") {
+            read_checklist(r, raw, f);
+        } else {
+            read_setting(r, raw, f.setting);
+            const PluginSettingKind kind = f.setting.kind;
+            r.check(kind != PluginSettingKind::Folder && kind != PluginSettingKind::Executable && kind != PluginSettingKind::Button, "fields.kind",
+                    "can't be a folder, a program or a button");
+        }
+        if (r.failures() != before) continue;
+        r.check(seen.insert(f.setting.key).second, "fields.key", std::format("\"{}\" is listed twice", f.setting.key));
+        fields.push_back(std::move(f));
+    }
+    std::expected<std::vector<FormField>, ManifestError> result(std::move(fields));
+    if (auto errors = r.take_errors(); !errors.empty()) result = std::unexpected(std::move(errors.front()));
+    return result;
 }
 
 std::optional<int> compare_versions(std::string_view a, std::string_view b) {

@@ -7,6 +7,7 @@ import { GlassSurface, GlassLevel } from "../glass-surface.slint";
 import { SecondaryButton, ConfirmButton } from "buttons.slint";
 import { ToggleSwitch } from "toggle-switch.slint";
 import { Banner } from "banner.slint";
+import { PluginRows } from "plugin-rows.slint";
 
 // Settings › Plugins (docs/plugin-system-spec.md §12.1): each installed plugin with its switch,
 // its state and what to do when it can't run; a page for each; and the plugins that can be
@@ -243,6 +244,8 @@ component PluginPage inherits VerticalLayout {
             on-own-page: true;
         }
     }
+    if PluginUi.page-note != "" : Banner { text: PluginUi.page-note; }
+    if PluginUi.page.length > 0 : PluginRows { }
     if PluginUi.details.description != "" : Text {
         text: PluginUi.details.description;
         font-size: 12px;
@@ -271,6 +274,28 @@ component PluginPage inherits VerticalLayout {
         color: Theme.text-muted;
     }
     PermissionList { permissions: PluginUi.details.permissions; }
+    if PluginUi.details.sites.length > 0 : Text {
+        text: "It may use your browser's sign-in for:";
+        font-size: 12px;
+        color: Theme.text-secondary;
+        wrap: word-wrap;
+    }
+    for site in PluginUi.details.sites : HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: site;
+            font-size: 12px;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        SecondaryButton {
+            text: "Remove";
+            accessible-label: "Remove " + site;
+            clicked => { PluginUi.forget-site(PluginUi.details.id, site); }
+        }
+    }
     if PluginUi.details.can-allow : VerticalLayout {
         spacing: 8px;
         Text {

@@ -36,6 +36,7 @@ export struct PluginDetails {
     removable: bool,
     can-allow: bool,         // to run without isolation
     allowed: bool,
+    sites: [string],         // whose sign-in in the browser it may use
 }
 
 export struct AvailablePlugin {
@@ -65,6 +66,76 @@ export struct PluginMenuItem {
     label: string,
 }
 
+// A button that runs a command.
+export struct PluginButton {
+    label: string,
+    danger: bool,
+}
+
+// One line of the page that a plugin fills itself (docs/plugin-system-spec.md §10.4).
+export struct PluginPageRow {
+    section: string,         // the heading above this row; "" = none
+    first: bool,             // of its section
+    step: int,               // numbered instructions; 0 = not one
+    icon: string,
+    title: string,
+    detail: string,
+    state: string,
+    progress: float,         // 0 to 1; negative = none
+    buttons: [PluginButton],
+}
+
+// Something that takes long (docs/plugin-system-spec.md §10.5).
+export struct PluginJobPhase {
+    label: string,
+    progress: float,
+}
+export struct PluginJob {
+    title: string,
+    detail: string,          // names the plugin
+    status: string,
+    failed: bool,
+    phases: [PluginJobPhase],
+    buttons: [PluginButton],
+}
+
+export enum PluginDialogKind { None, Confirm, Form, PickFile, PickFolder, SignIn }
+
+export struct PluginDialog {
+    kind: PluginDialogKind,
+    plugin: string,          // its name, always shown
+    title: string,
+    text: string,
+    submit: string,          // the label of the button
+    danger: bool,
+    problem: string,         // why the last answer couldn't be used
+    busy: bool,
+}
+
+export struct PluginCheck {
+    label: string,
+    checked: bool,
+}
+export struct PluginField {
+    row: SettingRow,         // its id is the index of the field
+    heading: string,
+    checklist: bool,
+    options: [PluginCheck],
+    checked: int,            // how many of them
+}
+
+// The folders that a plugin offers.
+export struct PluginFolder {
+    name: string,
+    detail: string,
+    selectable: bool,
+}
+
+export struct PluginRailItem {
+    id: string,
+    name: string,
+}
+
 export global PluginUi {
     in property <bool> available: false;   // built with plugin support
     in property <[PluginRow]> plugins;
@@ -89,6 +160,7 @@ export global PluginUi {
     callback answer-consent(yes: bool);
     callback remove(id: string, with-data: bool);
     callback allow-without-isolation(id: string, on: bool);
+    callback forget-site(id: string, site: string);
     callback open-homepage(id: string);
 
     in property <[PluginMenuItem]> player-commands;
@@ -102,4 +174,52 @@ export global PluginUi {
     callback setting-text(row: int, text: string);
     callback setting-reset(row: int);
     callback setting-action(row: int);
+
+    // --- Pages ---
+    in property <[PluginRailItem]> rail;   // plugins with a page of their own
+    in property <int> rail-active: -1;
+    in property <[PluginPageRow]> page;    // of the plugin whose page is open
+    in property <string> page-note;
+    callback page-button(row: int, button: int);
+
+    // --- Jobs ---
+    in property <[PluginJob]> jobs;
+    in property <int> jobs-active;
+    in property <float> jobs-progress;
+    in-out property <bool> jobs-open: false;
+    callback job-button(job: int, button: int);
+
+    // --- The banner over the library (§12.3) ---
+    in property <string> banner-text;
+    in property <string> banner-button;    // "" = none
+    callback banner-clicked();
+    callback banner-closed();
+
+    // --- Dialogs (§10.4) ---
+    in property <PluginDialog> dialog;
+    in property <[PluginField]> fields;
+    callback submit-dialog();
+    callback cancel-dialog();
+    callback field-bool(field: int, on: bool);
+    callback field-number(field: int, value: float);
+    callback field-choice(field: int, index: int);
+    callback field-text(field: int, text: string);
+    callback field-check(field: int, option: int, on: bool);
+    callback field-check-all(field: int, on: bool);
+
+    in property <[PluginFolder]> places;
+    in property <int> place: -1;
+    in property <[PluginFolder]> folders;
+    in property <[string]> trail;          // the folder that is open, and those above it
+    in property <string> folder-problem;
+    in property <bool> folders-loading;
+    in property <bool> more-folders;
+    in property <bool> can-create;
+    in property <bool> can-select;
+    callback open-place(int);
+    callback open-folder(int);
+    callback open-trail(int);
+    callback folder-up();
+    callback load-more();
+    callback create-folder(name: string);
 }

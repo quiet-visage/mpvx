@@ -44,10 +44,13 @@ struct FakeHost : plugin::PluginHost {
     void restart(std::string_view id) override { calls.push_back("restart " + std::string(id)); }
     void set_settings(std::string_view id, plugin::PluginSettings values) override { settings[std::string(id)] = std::move(values); }
     void allow_without_isolation(std::string_view id, bool allow) override { calls.push_back(std::string(allow ? "allow " : "isolate ") + std::string(id)); }
+    void set_browser(plugin::BrowserSignIn) override {}
+    void forget_site(std::string_view id, std::string_view site) override { calls.push_back("forget " + std::string(id) + " " + std::string(site)); }
     void page_opened(std::string_view id) override { calls.push_back("page " + std::string(id)); }
     void run_command(std::string_view id, std::string command, plugin::CommandContext context, Answer answer) override {
         calls.push_back("run " + std::string(id) + " " + command + " " + context.source + " " + context.path);
         answers.push_back(std::move(answer));
+        contexts.push_back(std::move(context));
     }
 
     plugin::Catalog catalog() const override { return store; }
@@ -62,9 +65,47 @@ struct FakeHost : plugin::PluginHost {
     void discard(std::uint64_t ticket) override { calls.push_back("discard " + std::to_string(ticket)); }
     void remove(std::string_view id, bool with_data) override { calls.push_back("remove " + std::string(id) + (with_data ? " with data" : "")); }
 
+    std::vector<plugin::Prompt> prompts() const override { return dialogs; }
+    void answer_prompt(std::uint64_t ticket, plugin::PromptAnswer answer) override {
+        calls.push_back(std::string(answer.accepted ? "accept " : "close ") + std::to_string(ticket));
+        prompt_answers.push_back(std::move(answer));
+    }
+    void browse(std::uint64_t, std::string space, std::string folder, std::string cursor, FoldersAnswer answer) override {
+        calls.push_back("browse " + space + "/" + folder + " " + cursor);
+        folder_questions.push_back(std::move(answer));
+    }
+    void create_folder(std::uint64_t, std::string space, std::string parent, std::string name, FolderAnswer answer) override {
+        calls.push_back("create " + space + "/" + parent + "/" + name);
+        created.push_back(std::move(answer));
+    }
+    std::vector<plugin::JobView> jobs() const override { return running; }
+
+    plugin::Result<void> register_schemes(mpv_handle*, bool) override { return {}; }
+    std::shared_ptr<LibrarySource> make_source(std::string_view) override { return nullptr; }
+    plugin::LibraryFolderView library_folder(std::string_view root_uri) const override {
+        const auto it = folders.find(std::string(root_uri));
+        return it == folders.end() ? plugin::LibraryFolderView{} : it->second;
+    }
+    void sync_library(bool asked) override { calls.emplace_back(asked ? "sync asked" : "sync"); }
+    std::optional<plugin::Error> last_stream_error(std::string_view) const override { return stream_error; }
+    void find_subtitles(std::string_view, SubtitlesAnswer answer) override { answer({}); }
+    void open_link(std::string_view url, LinkAnswer answer) override {
+        calls.push_back("link " + std::string(url));
+        links.push_back(std::move(answer));
+    }
+
+    std::vector<plugin::Prompt> dialogs;
+    std::vector<plugin::PromptAnswer> prompt_answers;
+    std::vector<FoldersAnswer> folder_questions;
+    std::vector<FolderAnswer> created;
+    std::vector<plugin::JobView> running;
+    std::map<std::string, plugin::LibraryFolderView> folders;
+    std::optional<plugin::Error> stream_error;
+    std::vector<LinkAnswer> links;
     plugin::Catalog store;
     std::map<std::string, plugin::PluginSettings> settings;
     std::vector<Answer> answers;           // of commands and approvals, not called yet
+    std::vector<plugin::CommandContext> contexts;  // of commands
     std::vector<ConsentAnswer> questions;  // of installations, not called yet
 
 private:
@@ -94,6 +135,8 @@ struct PluginsHarness {
     std::shared_ptr<app::SettingsController> settings;
     DialogResult picked;  // the file picker's answer
     bool asked_for_folder{false};
+    std::vector<DialogRequest> file_dialogs;  // that a plugin asked for, with their answers
+    std::vector<std::function<void(DialogResult)>> file_answers;
     std::string current;  // what is playing
     std::vector<std::string> opened, notices;
 
@@ -105,6 +148,11 @@ struct PluginsHarness {
             asked_for_folder = folder;
             done(picked);
         };
+        hooks.pick_file = [this](DialogRequest request, std::function<void(DialogResult)> done) {
+            file_dialogs.push_back(std::move(request));
+            file_answers.push_back(std::move(done));
+        };
+        hooks.open_settings = [this] { settings->open(SettingsPage::Plugins); };
         hooks.open_url = [this](const std::string& url) { opened.push_back(url); };
         hooks.notice = [this](const std::string& text) { notices.push_back(text); };
         hooks.current_path = [this] { return current; };

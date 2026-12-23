@@ -22,7 +22,9 @@
 #include <variant>
 #include <vector>
 
+struct mpv_handle;
 namespace mpvx {
+class LibrarySource;
 class RangeReader;
 }
 
@@ -45,11 +47,12 @@ enum class ErrorCode : int {
     Unavailable = -32006,
 };
 
-// A button next to an error message ("Play anyway").
+// A button of a plugin: next to an error message ("Play anyway"), on its page, or on a job.
 struct ErrorAction {
     std::string label;
     std::string command;
-    Json args;
+    Json args;  // an object, or ""
+    bool danger{false};
     friend bool operator==(const ErrorAction&, const ErrorAction&) = default;
 };
 
@@ -132,6 +135,77 @@ struct SettingView {
     std::string problem;  // why the value in config.toml isn't used
 };
 
+// What a plugin shows above its settings (§10.4). All text is plain text.
+struct PageRow {
+    std::string icon, title, detail, state;  // `icon` may be a name that mpvx doesn't know
+    std::optional<double> progress;          // 0 to 1
+    std::vector<ErrorAction> actions;
+    friend bool operator==(const PageRow&, const PageRow&) = default;
+};
+struct PageSection {
+    std::string title;
+    bool steps{false};  // numbered instructions
+    std::vector<PageRow> rows;
+    friend bool operator==(const PageSection&, const PageSection&) = default;
+};
+
+// Something that takes long, in the jobs popover (§10.5).
+struct JobPhase {
+    std::string label;
+    double done{0}, total{0};  // total 0 = unknown
+    friend bool operator==(const JobPhase&, const JobPhase&) = default;
+};
+struct JobView {
+    enum class State : std::uint8_t { Queued, Running, Paused, Failed, Done } state{State::Queued};
+    std::string plugin, plugin_name;  // the ID and the name
+    std::string id, title, detail, unit, message;
+    std::vector<JobPhase> phases;
+    std::optional<double> eta_s;
+    std::vector<ErrorAction> actions;
+    friend bool operator==(const JobView&, const JobView&) = default;
+};
+
+// A dialog of a plugin, which must show the plugin's name (§10.4).
+struct FormField {
+    PluginSetting setting;  // Toggle, Choice, Number or Text. For a checklist, only key, label, help, group and options.
+    bool checklist{false};
+    std::vector<std::string> checked;  // the values of the options that are checked at first
+};
+struct Prompt {
+    enum class Kind : std::uint8_t {
+        Confirm,
+        Form,
+        PickFile,
+        PickFolder,  // among the plugin's own, with PluginHost::browse()
+        SignIn,      // the browser is open; there is only Cancel
+    } kind{Kind::Confirm};
+    std::uint64_t ticket{0};
+    std::string plugin, plugin_name;
+    std::string title, text, submit;  // `submit` is the label of the button
+    bool danger{false};
+    std::vector<FormField> fields;
+    std::vector<std::string> extensions;  // PickFile, without the dot; empty = any
+    std::string purpose, space;           // PickFolder: library or save; where to begin, or ""
+    std::string problem;                  // why the last answer was refused
+};
+struct PromptAnswer {
+    bool accepted{false};
+    PluginSettings values{};                                    // Form, by key
+    std::map<std::string, std::vector<std::string>> checked{};  // Form, the checklists by key
+    std::filesystem::path file{};                               // PickFile
+    std::string contents{};                                     // of the file; mpvx reads it
+    std::string space{}, folder{}, name{};                          // PickFolder
+};
+struct RemoteFolder {
+    std::string space, folder, name, detail;
+    bool selectable{true};
+};
+struct RemoteFolders {
+    std::vector<RemoteFolder> folders;
+    std::string cursor;  // for more of them; "" = that's all
+    bool can_create{false};
+};
+
 struct PermissionLine {  // §7.2
     std::string text;
     bool emphasized{false};
@@ -156,6 +230,10 @@ struct PluginView {
     std::vector<SettingView> settings;
     std::vector<PluginCommand> actions;
     std::vector<std::string> links;  // opened addresses that its `link` command takes; "*" only at the end
+    std::vector<PageSection> page;
+    bool own_page{false};         // it fills `page`, perhaps only once page_opened() has started it
+    bool secrets_in_file{false};  // it has passwords, and there is no keyring for them
+    std::vector<std::string> sites;  // whose sign-in in the browser it may use
 };
 
 // What the user is asked before a plugin is installed, or may run again (§12.2).
@@ -181,9 +259,11 @@ struct Catalog {
 
 // Where a command was chosen (§5.6). Empty strings are left out.
 struct CommandContext {
-    std::string source;  // player, item, link, global, settings, page, job or error
-    std::string path;    // of the video or folder it is about, for `item`, `uri` or `folder`
+    std::string source{};  // player, item, link, global, settings, page, job or error
+    std::string path{};    // of the video or folder it is about, for `item`, `uri` or `folder`
     bool folder{false};
+    std::string job{};  // its ID
+    Json args{};        // of the ErrorAction, unchanged
 };
 
 struct QueueEntry {
@@ -235,8 +315,14 @@ struct AppBridge {
     std::function<LibraryPage(const LibraryQuery&)> library;
     std::function<Result<std::shared_ptr<RangeReader>>(const std::string& path)> open_media;  // to read the open file
     std::function<void(NewSubtitles)> add_subtitles;                                          // to the open file
+    // The user's library folders, on any thread. mpvx keeps at most kMaxLibraryRoots.
+    std::function<std::vector<std::string>()> library_roots;
+    std::function<void(std::vector<std::string> add, std::vector<std::string> remove)> change_library_roots;
+    std::function<void()> sources_changed;  // the names, states or videos in folders of plugins; any thread, often
+    std::function<bool()> metered;          // the connection costs money; any thread, may block
     std::function<void(std::string url)> open_url;  // in the browser
     std::function<void(PluginNotice)> notice;
+    std::function<void(std::string title, std::string body)> notify;  // on the desktop, or as a notice while the window has the focus
 };
 
 struct FetchReply {
@@ -252,6 +338,16 @@ struct DevPlugin {  // --plugin-dev
     bool isolated{true};
 };
 
+// What the user chose under [browser_sign_in] (§10.9).
+struct BrowserSignIn {
+    std::string browser{};             // yt-dlp's name for it, such as "firefox"; "" = none
+    std::string name{};                // for the user
+    std::filesystem::path profile{};   // "" = the one that yt-dlp finds
+    bool needs_profile{false};         // yt-dlp can't find it, so an empty `profile` is an error
+    std::string ytdlp{};               // the program; "" = from PATH
+    friend bool operator==(const BrowserSignIn&, const BrowserSignIn&) = default;
+};
+
 struct HostOptions {
     // Each is ".../mpvx".
     std::filesystem::path config_dir, state_dir, cache_dir, data_dir, runtime_dir;
@@ -260,12 +356,30 @@ struct HostOptions {
     std::filesystem::path launcher;       // mpvx-plugin-launch
     std::map<std::string, bool> enabled;  // the switches in config.toml
     std::map<std::string, PluginSettings> settings;  // the rest of the plugins' tables there
+    BrowserSignIn browser;
     bool check_updates{true};                        // once a day, if the user installed any plugin
     Fetch fetch;                                     // for tests, in place of the internet
     std::vector<PublicKey> index_keys;               // for tests, in place of the ones compiled in
     std::optional<DevPlugin> dev;
     std::function<void(std::string_view line)> trace;  // gets the messages of `dev`, without secrets; on T9
     double time_scale{1.0};                            // for tests: multiplies every deadline and delay
+    bool allow_loopback_http{false};                   // for tests: http://127.0.0.1:<port> can be a video (§8.2)
+    std::vector<std::string> app_schemes;              // the app itself serves these
+    bool secrets_in_file{false};                       // for tests: never use the keyring
+};
+
+// A library folder of a plugin, for the sidebar and the banner over the library (§9.1, §12.3).
+struct LibraryFolderView {
+    enum class State : std::uint8_t { Ready, Connecting, Offline, NeedsSignIn, Missing } state{State::Missing};
+    std::string plugin, plugin_name;  // the ID and the name
+    std::string name, detail, message;
+    std::optional<ErrorAction> action;  // of the plugin
+    enum class Fix : std::uint8_t { None, TurnOn, Install, ShowPlugin } fix{Fix::None};  // of mpvx
+    friend bool operator==(const LibraryFolderView&, const LibraryFolderView&) = default;
+};
+struct OpenedLink {
+    std::string uri, name;
+    bool is_folder{false};
 };
 
 class PluginHost {
@@ -293,6 +407,8 @@ public:
     virtual void restart(std::string_view id) = 0;
     virtual void set_settings(std::string_view id, PluginSettings values) = 0;  // everything in its table
     virtual void allow_without_isolation(std::string_view id, bool allow) = 0;
+    virtual void set_browser(BrowserSignIn browser) = 0;
+    virtual void forget_site(std::string_view id, std::string_view site) = 0;  // one of PluginView::sites
     // Its page in Settings was opened, which some plugins start for.
     virtual void page_opened(std::string_view id) = 0;
     using Answer = AppBridge::Answer;
@@ -309,6 +425,33 @@ public:
     virtual void approve(std::uint64_t ticket, Answer answer) = 0;
     virtual void discard(std::uint64_t ticket) = 0;
     virtual void remove(std::string_view id, bool with_data) = 0;
+
+    // --- What plugins show (§10.4, §10.5). set_on_changed() tells when it changed; any thread ---
+    [[nodiscard]] virtual std::vector<Prompt> prompts() const = 0;  // open dialogs, the oldest first
+    // Closes the dialog, unless the answer can't be used: then its `problem` says why.
+    virtual void answer_prompt(std::uint64_t ticket, PromptAnswer answer) = 0;
+    // For a PickFolder dialog. `space` and `folder` "": the places to begin.
+    using FoldersAnswer = std::function<void(Result<RemoteFolders>)>;
+    virtual void browse(std::uint64_t ticket, std::string space, std::string folder, std::string cursor, FoldersAnswer answer) = 0;
+    using FolderAnswer = std::function<void(Result<RemoteFolder>)>;
+    virtual void create_folder(std::uint64_t ticket, std::string space, std::string parent, std::string name, FolderAnswer answer) = 0;
+    [[nodiscard]] virtual std::vector<JobView> jobs() const = 0;
+
+    // --- Videos from plugins (§8, §9) ---
+    // The host must outlive every mpv handle and LibrarySource that it was used for.
+    // Right after mpv_initialize(). The player's handle also gets the schemes of plugins that are
+    // installed later, so it must stay until begin_shutdown().
+    [[nodiscard]] virtual Result<void> register_schemes(mpv_handle* handle, bool is_player) = 0;
+    // nullptr if it isn't a library folder of a plugin. Never blocks; any thread.
+    [[nodiscard]] virtual std::shared_ptr<LibrarySource> make_source(std::string_view root_uri) = 0;
+    [[nodiscard]] virtual LibraryFolderView library_folder(std::string_view root_uri) const = 0;
+    // The window has the focus again, or the user `asked` for it.
+    virtual void sync_library(bool asked) = 0;
+    [[nodiscard]] virtual std::optional<Error> last_stream_error(std::string_view uri) const = 0;
+    using SubtitlesAnswer = std::function<void(std::vector<std::string> uris)>;  // on another thread
+    virtual void find_subtitles(std::string_view uri, SubtitlesAnswer answer) = 0;  // next to a video of a plugin
+    using LinkAnswer = std::function<void(Result<OpenedLink>)>;                    // on another thread
+    virtual void open_link(std::string_view url, LinkAnswer answer) = 0;  // NotFound: no plugin plays such links
 };
 
 // --plugin-check: prints every problem and what worked to stderr. The exit code.

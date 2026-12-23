@@ -42,6 +42,20 @@ void bridge_library(plugin::AppBridge& bridge, const std::shared_ptr<LibraryServ
     };
 }
 
+plugin::BrowserSignIn browser_sign_in(const ConfigStore& config) {
+    const BrowserSignInConfig& c = config.config().browser_sign_in;
+    plugin::BrowserSignIn b;
+    if (c.browser == SignInBrowser::None) return b;
+    const bool firefox = c.browser == SignInBrowser::OtherFirefox;
+    const bool other = firefox || c.browser == SignInBrowser::OtherChromium;
+    b.browser = other ? (firefox ? "firefox" : "chromium") : std::string(enum_name(c.browser));
+    b.name = other ? "your browser" : format_field_value(config.config(), find_config_field("browser_sign_in", "browser").value());
+    b.profile = c.profile;
+    b.needs_profile = other;
+    b.ytdlp = config.config().cloud.ytdlp_path;
+    return b;
+}
+
 void use_profile(plugin::HostOptions& options, const platform::AppDirs& dirs, const ConfigStore& config) {
     options.config_dir = config.path().parent_path();
     options.state_dir = dirs.state;
@@ -50,6 +64,7 @@ void use_profile(plugin::HostOptions& options, const platform::AppDirs& dirs, co
     options.enabled = config.plugin_switches();
     options.settings = config.plugin_values();
     options.check_updates = config.config().plugins.check_updates;
+    options.browser = browser_sign_in(config);
 }
 
 void bridge_queue(plugin::AppBridge& bridge, std::shared_ptr<PlaybackQueue> queue, PluginActions actions,

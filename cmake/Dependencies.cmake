@@ -92,6 +92,11 @@ if(MPVX_ENABLE_CLOUD OR MPVX_ENABLE_PLUGINS)
     endif()
 endif()
 
+# The registrable domain of a site, for browser sign-ins (docs/plugin-system-spec.md §10.9).
+if(MPVX_ENABLE_PLUGINS)
+    pkg_check_modules(PSL REQUIRED IMPORTED_TARGET libpsl)
+endif()
+
 # 2. Slint GUI Toolkit
 if(MPVX_PLATFORM STREQUAL "android")
     # Built from source with Slint's own CMake (Corrosion + cargo for aarch64-linux-android). It

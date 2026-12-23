@@ -1,0 +1,127 @@
+import { Theme } from "../../theme.slint";
+import { PluginUi, PluginPageRow } from "../../plugins.slint";
+import { GlassSurface, GlassLevel } from "../glass-surface.slint";
+import { PluginButtons } from "../jobs-popover.slint";
+
+// The page that a plugin fills itself, above its settings (docs/plugin-system-spec.md §10.4).
+
+global PluginIcons {
+    // The names in docs/plugin-system-spec.md §10.4. Others show the plug.
+    public pure function named(name: string) -> image {
+        if (name == "account") { return @image-url("../../assets/icons/cloud.svg"); }
+        if (name == "cloud") { return @image-url("../../assets/icons/cloud.svg"); }
+        if (name == "folder") { return @image-url("../../assets/icons/folder.svg"); }
+        if (name == "video") { return @image-url("../../assets/icons/film.svg"); }
+        if (name == "link") { return @image-url("../../assets/icons/link.svg"); }
+        if (name == "info") { return @image-url("../../assets/icons/info.svg"); }
+        if (name == "warning") { return @image-url("../../assets/icons/triangle-alert.svg"); }
+        if (name == "check") { return @image-url("../../assets/icons/check.svg"); }
+        if (name == "clock") { return @image-url("../../assets/icons/clock.svg"); }
+        if (name == "settings") { return @image-url("../../assets/icons/settings.svg"); }
+        return @image-url("../../assets/icons/plug.svg");
+    }
+}
+
+component PageRowView inherits VerticalLayout {
+    in property <PluginPageRow> item;
+    callback button(int);
+    spacing: 8px;
+    if root.item.first && root.item.section != "" : Text {
+        text: root.item.section;
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.text-secondary;
+    }
+    Rectangle {
+        height: content.preferred-height + 2 * Theme.card-pad + 8px;
+        accessible-role: groupbox;
+        accessible-label: root.item.title;
+        accessible-description: root.item.detail;
+        GlassSurface {
+            width: 100%;
+            height: 100%;
+            level: GlassLevel.Card;
+            radius: Theme.card-radius-outer;
+        }
+        content := HorizontalLayout {
+            x: Theme.card-pad + 6px;
+            y: Theme.card-pad + 4px;
+            width: parent.width - 2 * Theme.card-pad - 12px;
+            height: self.preferred-height;
+            spacing: 12px;
+            if root.item.step > 0 : VerticalLayout {
+                alignment: start;
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: Theme.subtle-fill;
+                    Text {
+                        text: root.item.step;
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.text-secondary;
+                    }
+                }
+            }
+            if root.item.step == 0 && root.item.icon != "" : VerticalLayout {
+                alignment: start;
+                Image {
+                    width: 20px;
+                    height: 20px;
+                    source: PluginIcons.named(root.item.icon);
+                    colorize: Theme.icon-primary;
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.item.title;
+                        font-size: 13px;
+                        font-weight: 500;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                    }
+                    if root.item.state != "" : Text {
+                        text: root.item.state;
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                    }
+                }
+                if root.item.detail != "" : Text {
+                    text: root.item.detail;
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+                if root.item.progress >= 0 : Rectangle {
+                    height: 3px;
+                    border-radius: 1.5px;
+                    background: Theme.seek-track;
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * clamp(root.item.progress, 0, 1);
+                        border-radius: 1.5px;
+                        background: Theme.accent;
+                    }
+                }
+                if root.item.buttons.length > 0 : PluginButtons {
+                    buttons: root.item.buttons;
+                    clicked(i) => { root.button(i); }
+                }
+            }
+        }
+    }
+}
+
+export component PluginRows inherits VerticalLayout {
+    spacing: 8px;
+    for row[i] in PluginUi.page : PageRowView {
+        item: row;
+        button(b) => { PluginUi.page-button(i, b); }
+    }
+}

@@ -79,20 +79,8 @@ export component SettingsRail inherits Rectangle {
     in property <bool> content-shown: true;
     callback selected(SettingsCategory);
 
-    property <int> active-index: root.active == SettingsCategory.General ? 0
-        : root.active == SettingsCategory.Playback ? 1
-        : root.active == SettingsCategory.Video ? 2
-        : root.active == SettingsCategory.Audio ? 3
-        : root.active == SettingsCategory.Subtitles ? 4
-        : root.active == SettingsCategory.Library ? 5
-        : root.active == SettingsCategory.Cloud ? 6
-        : root.active == SettingsCategory.Plugins ? 7
-        : root.active == SettingsCategory.MiniPlayer ? 7 + root.plugins
-        : root.active == SettingsCategory.Keybinds ? 8 + root.plugins
-        : root.active == SettingsCategory.About ? 9 + root.plugins : -1;
-    property <int> plugins: PluginUi.available ? 1 : 0;  // items after Cloud move down by this
-
-    property <[{category: SettingsCategory, label: string}]> items: PluginUi.available ? [
+    // Plugins with a page of their own follow the Plugins item (docs/plugin-system-spec.md §12.1).
+    property <[{category: SettingsCategory, label: string}]> head: PluginUi.available ? [
         { category: SettingsCategory.General, label: "General" },
         { category: SettingsCategory.Playback, label: "Playback" },
         { category: SettingsCategory.Video, label: "Video" },
@@ -101,9 +89,6 @@ export component SettingsRail inherits Rectangle {
         { category: SettingsCategory.Library, label: "Library" },
         { category: SettingsCategory.Cloud, label: "Cloud" },
         { category: SettingsCategory.Plugins, label: "Plugins" },
-        { category: SettingsCategory.MiniPlayer, label: "Mini Player" },
-        { category: SettingsCategory.Keybinds, label: "Keybinds" },
-        { category: SettingsCategory.About, label: "About" },
     ] : [
         { category: SettingsCategory.General, label: "General" },
         { category: SettingsCategory.Playback, label: "Playback" },
@@ -112,11 +97,46 @@ export component SettingsRail inherits Rectangle {
         { category: SettingsCategory.Subtitles, label: "Subtitles" },
         { category: SettingsCategory.Library, label: "Library" },
         { category: SettingsCategory.Cloud, label: "Cloud" },
+    ];
+    property <[{category: SettingsCategory, label: string}]> tail: [
         { category: SettingsCategory.MiniPlayer, label: "Mini Player" },
         { category: SettingsCategory.Keybinds, label: "Keybinds" },
         { category: SettingsCategory.About, label: "About" },
     ];
+    property <int> tail-start: root.head.length + PluginUi.rail.length;
+    property <int> count: root.tail-start + root.tail.length;
+    property <int> active-index: root.active == SettingsCategory.General ? 0
+        : root.active == SettingsCategory.Playback ? 1
+        : root.active == SettingsCategory.Video ? 2
+        : root.active == SettingsCategory.Audio ? 3
+        : root.active == SettingsCategory.Subtitles ? 4
+        : root.active == SettingsCategory.Library ? 5
+        : root.active == SettingsCategory.Cloud ? 6
+        : root.active == SettingsCategory.Plugins ? (PluginUi.rail-active < 0 ? 7 : root.head.length + PluginUi.rail-active)
+        : root.active == SettingsCategory.MiniPlayer ? root.tail-start
+        : root.active == SettingsCategory.Keybinds ? root.tail-start + 1
+        : root.active == SettingsCategory.About ? root.tail-start + 2 : -1;
 
+    function select(index: int) {
+        if (index < root.head.length) {
+            root.selected(root.head[index].category);
+            if (root.head[index].category == SettingsCategory.Plugins) {
+                PluginUi.open-page("");
+            }
+        } else if (index < root.tail-start) {
+            root.selected(SettingsCategory.Plugins);
+            PluginUi.open-page(PluginUi.rail[index - root.head.length].id);
+        } else {
+            root.selected(root.tail[index - root.tail-start].category);
+        }
+    }
+    function click(index: int) {
+        if (!focus.has-focus) {
+            root.pointer-focus = true;
+        }
+        focus.focus();
+        root.select(index);
+    }
 
     width: root.collapsed ? Theme.settings-rail-collapsed-width : Theme.sidebar-width;
     border-radius: Theme.sidebar-radius;
@@ -141,8 +161,7 @@ export component SettingsRail inherits Rectangle {
                 let delta = event.text == Key.UpArrow ? -1 : 1;
                 // Overview is not in the rail; from it, Down selects the first category.
                 let cur = root.active-index;
-                let next = clamp(cur + delta, 0, root.items.length - 1);
-                root.selected(root.items[next].category);
+                root.select(clamp(cur + delta, 0, root.count - 1));
                 return accept;
             }
             return reject;
@@ -170,19 +189,29 @@ export component SettingsRail inherits Rectangle {
             padding: 8px;
             spacing: 2px;
             alignment: start;
-            for item in root.items : RailItem {
+            for item[i] in root.head : RailItem {
                 category: item.category;
                 label: item.label;
-                active: item.category == root.active;
+                active: root.active-index == i;
                 collapsed: root.collapsed;
                 content-shown: root.content-shown;
-                selected => {
-                    if (!focus.has-focus) {
-                        root.pointer-focus = true;
-                    }
-                    focus.focus();
-                    root.selected(item.category);
-                }
+                selected => { root.click(i); }
+            }
+            for item[i] in PluginUi.rail : RailItem {
+                category: SettingsCategory.Plugins;
+                label: item.name;
+                active: root.active-index == root.head.length + i;
+                collapsed: root.collapsed;
+                content-shown: root.content-shown;
+                selected => { root.click(root.head.length + i); }
+            }
+            for item[i] in root.tail : RailItem {
+                category: item.category;
+                label: item.label;
+                active: root.active-index == root.tail-start + i;
+                collapsed: root.collapsed;
+                content-shown: root.content-shown;
+                selected => { root.click(root.tail-start + i); }
             }
         }
     }

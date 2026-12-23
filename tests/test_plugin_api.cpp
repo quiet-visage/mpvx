@@ -1,6 +1,14 @@
 // What plugins may ask for (docs/plugin-system-spec.md §5.6, §7.2, §26 E-18 to E-35).
 #include "mpvx/library_source.hpp"
+#include "plugin/dialogs.hpp"
+#include "plugin/jobs.hpp"
+#include "plugin/loop.hpp"
+#include "plugin/manifest.hpp"
+#include "plugin/remote_hub.hpp"
+#include "plugin/secrets.hpp"
+#include "plugin/sign_in.hpp"
 #include "plugin/api.hpp"
+#include "plugin/cookies.hpp"
 #include "support/test_util.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -13,6 +21,7 @@
 #include <format>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -49,6 +58,10 @@ struct FakeApp {
     std::vector<NewSubtitles> subtitles;
     std::shared_ptr<Usage> usage = std::make_shared<Usage>();
     std::size_t unread{0};
+    bool commanding{false};
+    Manifest manifest;
+    std::int64_t requests{0};
+    std::vector<PageSection> page;
     MediaState media;
     std::vector<std::string> done;
     std::deque<std::function<void()>> posted;
@@ -59,9 +72,56 @@ struct FakeApp {
     AppBridge bridge;
     PlayerWatch watch;
     ItemIds items{"salt"};
-    std::function<void(std::function<void()>)> post = [this](std::function<void()> f) { posted.push_back(std::move(f)); };
+    std::mutex posted_mutex;  // passwords are read on another thread
+    std::function<void(std::function<void()>)> post = [this](std::function<void()> f) {
+        std::lock_guard lock(posted_mutex);
+        posted.push_back(std::move(f));
+    };
     MediaAccess access{[this](const std::string& path) { return bridge.open_media(path); }, [this]() -> std::expected<std::filesystem::path, std::string> { return tmp.path; }, post, post};
-    ApiContext context{bridge, watch, items, [this] { (void)watch.update(media, {}); }, post, post, post, access};
+    RemoteHub hub{{tmp.path, {}, false, 1.0},
+                  [](const std::string&, const std::string&, const Json&, std::chrono::milliseconds, const std::atomic<bool>*) {
+                      return RemoteProvider::Reply{fail(ErrorCode::Unavailable, "not in this test"), true};
+                  },
+                  [](const std::string&) {}};
+    RemoteSync sync{{.app = bridge,
+                     .hub = hub,
+                     .post = post,
+                     .read = post,
+                     .after = [](std::chrono::milliseconds, std::function<void()>) { return Loop::TimerId{1}; },
+                     .cancel = [](Loop::TimerId) {},
+                     .now = [] { return Loop::Time{}; },
+                     .ask = [](const std::string&, std::string, Json, std::chrono::milliseconds, RemoteSync::Reply) {},
+                     .suggested = [](const std::string&) { return std::vector<std::string>{}; },
+                     .remember = [](const std::string&, std::vector<std::string>) {}}};
+    Dialogs dialogs{[] {}};
+    Jobs jobs;
+    Secrets secrets{{.file = tmp.path / "secrets.json",
+                     .open = [this] { return open_secret_store(tmp.path / "secrets.json", true); },
+                     .post = post,
+                     .in_file = [] {},
+                     .locked = [] {}}};
+    Loop loop;
+    SignIn sign_in{loop, 1.0};
+    CookieReader cookies{post, 1.0};
+    ApiContext context{.app = bridge,
+                       .watch = watch,
+                       .items = items,
+                       .refresh_player = [this] { (void)watch.update(media, {}); },
+                       .post = post,
+                       .work = post,
+                       .read = post,
+                       .media = access,
+                       .sync = sync,
+                       .dialogs = dialogs,
+                       .jobs = jobs,
+                       .secrets = secrets,
+                       .sign_in = sign_in,
+                       .cookies = cookies,
+                       .browser = [] { return BrowserSignIn{}; },
+                       .granted = [](const std::string&, const std::string&) { return false; },
+                       .grant = [](const std::string&, const std::string&) {},
+                       .set_page = [this](const std::string&, std::vector<PageSection> p) { page = std::move(p); },
+                       .changed_soon = [] {}};
     std::vector<Permission> all;
 
     FakeApp() {
@@ -90,6 +150,8 @@ struct FakeApp {
         };
         bridge.add_subtitles = [this](NewSubtitles s) { subtitles.push_back(std::move(s)); };
         bridge.notice = [=](PluginNotice n) { log("notice " + n.text); };
+        bridge.notify = [=](const std::string& title, const std::string& body) { log("notify " + title + " | " + body); };
+        bridge.open_url = [=](std::string url) { log("browser " + url); };
         bridge.queue_clear = [this, log](AppBridge::Answer a) { log("clear"); a(queue_answer); };
     }
     void open_file(std::uint64_t load) {
@@ -109,12 +171,17 @@ struct FakeApp {
     }
     void send(std::vector<Result<Json>>& replies, std::string_view method, Json params, const std::vector<Permission>& may) {
         dispatch(context, method, {may, std::move(params), [&](Result<Json> r) { replies.push_back(std::move(r)); }, [this](bool on) { done.push_back(on ? "autostart" : "no autostart"); },
-                                   "foo", "Foo", usage, unread});
+                                   "foo", "Foo", usage, unread, commanding, &manifest, RequestId{++requests}});
     }
     void run_posted() {
-        while (!posted.empty()) {
-            auto f = std::move(posted.front());
-            posted.pop_front();
+        for (;;) {
+            std::function<void()> f;
+            {
+                std::lock_guard lock(posted_mutex);
+                if (posted.empty()) return;
+                f = std::move(posted.front());
+                posted.pop_front();
+            }
             f();
         }
     }
@@ -123,6 +190,9 @@ struct FakeApp {
         std::vector<Result<Json>> replies;
         send(replies, method, std::move(params), may.value_or(all));
         run_posted();
+        if (method.starts_with("secrets.") && replies.empty()) {
+            (void)mpvx::test::wait_until([&] { return run_posted(), !replies.empty(); });
+        }
         REQUIRE(replies.size() == 1);
         return replies[0];
     }
@@ -141,13 +211,16 @@ TEST_CASE("API: every method is refused without each of its permissions", "[plug
     app.open_file(1);
     std::set<std::string_view> names;
     int checked = 0;
-    for (const auto methods : {plugin_methods(), player_methods(), library_methods(), media_methods()}) {
+    const auto needs_none = [](std::string_view name) {
+        return name.starts_with("plugin.") || name.starts_with("jobs.") || (name.starts_with("ui.") && name != "ui.notify");
+    };
+    for (const auto methods : all_methods()) {
         for (const Method& m : methods) {
             INFO(m.name);
             REQUIRE(names.insert(m.name).second);
             REQUIRE(find_method(m.name) == &m);
             // Only these may do without: new methods can't be forgotten.
-            REQUIRE((!m.needs.empty() || m.name.starts_with("plugin.") || m.name == "ui.toast"));
+            REQUIRE(m.needs.empty() == needs_none(m.name));
             for (const Permission missing : m.needs) {
                 auto may = app.all;
                 std::erase(may, missing);
@@ -161,8 +234,8 @@ TEST_CASE("API: every method is refused without each of its permissions", "[plug
             REQUIRE((with || with.error().code != ErrorCode::PermissionDenied));
         }
     }
-    REQUIRE(names.size() == 24);
-    REQUIRE(checked == 25);
+    REQUIRE(names.size() == 41);
+    REQUIRE(checked == 35);
     REQUIRE(app.error("player.fly", "{}", std::vector<Permission>{}) == ErrorCode::MethodNotFound);  // E-19
 }
 
@@ -474,4 +547,187 @@ TEST_CASE("API: a short message in the window", "[plugin][api]") {
     REQUIRE(app.error("ui.toast", toast("again"), none) == ErrorCode::NotNow);
     *app.usage->toast -= kToastInterval;
     REQUIRE(app.ask("ui.toast", toast("again"), none));
+}
+
+TEST_CASE("API: dialogs only while the user waits for a command", "[plugin][api][ui]") {
+    FakeApp app;
+    const Json confirm = R"({"title":"Delete it?","text":"It is gone then.","confirm":"Delete","danger":true})";
+    REQUIRE(app.error("ui.confirm", confirm) == ErrorCode::NotNow);  // E-60
+    REQUIRE(app.dialogs.list().empty());
+    app.commanding = true;
+
+    std::vector<Result<Json>> replies;
+    app.send(replies, "ui.confirm", confirm, {});
+    REQUIRE(replies.empty());
+    REQUIRE(app.dialogs.list().size() == 1);
+    const Prompt p = app.dialogs.list()[0];
+    REQUIRE(p.plugin_name == "Foo");
+    REQUIRE(p.title == "Delete it?");
+    REQUIRE(p.submit == "Delete");
+    REQUIRE(p.danger);
+    REQUIRE(app.error("ui.confirm", confirm) == ErrorCode::NotNow);  // one at a time
+    REQUIRE(app.error("ui.pick_folder", R"({"title":"Where?","purpose":"save"})") == ErrorCode::NotNow);
+    app.dialogs.answer(p.ticket, {.accepted = true});
+    REQUIRE(replies.at(0) == R"({"confirmed":true})");
+
+    app.send(replies, "ui.confirm", confirm, {});
+    app.dialogs.answer(app.dialogs.list().at(0).ticket, {});
+    REQUIRE(replies.at(1) == R"({"confirmed":false})");  // closing it is no error here
+
+    app.send(replies, "ui.confirm", confirm, {});
+    app.dialogs.cancel("bar", RequestId{app.requests});
+    app.dialogs.cancel("foo", RequestId{app.requests + 1});
+    REQUIRE(replies.size() == 2);
+    app.dialogs.cancel("foo", RequestId{app.requests});  // the plugin gives up
+    REQUIRE(replies.at(2).error().code == ErrorCode::Cancelled);
+    REQUIRE(app.dialogs.list().empty());
+
+    for (const char* bad : {R"({"title":"","text":"x","confirm":"OK"})", R"({"title":"x","text":"x","confirm":""})", R"({"title":"x","text":"x"})"}) {
+        INFO(bad);
+        REQUIRE(app.error("ui.confirm", bad) == ErrorCode::InvalidParams);
+    }
+    REQUIRE(app.error("ui.pick_folder", R"({"title":"Where?","purpose":"other"})") == ErrorCode::InvalidParams);
+    REQUIRE(app.error("ui.pick_file", R"({"title":"Which?","extensions":["../x"]})") == ErrorCode::InvalidParams);
+}
+
+TEST_CASE("API: a form", "[plugin][api][ui]") {
+    FakeApp app;
+    app.commanding = true;
+    const Json form = R"({"title":"Save","submit":"Save","fields":[
+        {"key":"name","kind":"text","label":"Name","default":"Movie","max_length":10},
+        {"key":"quality","kind":"choice","label":"Quality","options":[{"value":"hd","label":"HD"},{"value":"sd","label":"SD"}],"default":"hd"},
+        {"key":"speed","kind":"number","label":"Speed","min":1,"max":5,"step":1,"default":2},
+        {"key":"subs","kind":"toggle","label":"Subtitles","default":true},
+        {"key":"videos","kind":"checklist","label":"Videos","options":[{"value":"1","label":"One"},{"value":"2","label":"Two"},{"value":"3","label":"Three"}],"default":["1","2"]}]})";
+    std::vector<Result<Json>> replies;
+    app.send(replies, "ui.form", form, {});
+    REQUIRE(app.dialogs.list().size() == 1);
+    const std::uint64_t ticket = app.dialogs.list()[0].ticket;
+    REQUIRE(app.dialogs.list()[0].fields.size() == 5);
+
+    app.dialogs.answer(ticket, {.accepted = true, .values = {{"name", std::string("longer than ten")}}});
+    REQUIRE(replies.empty());  // it stays open, and says why
+    REQUIRE(app.dialogs.list().at(0).problem == "Name must be at most 10 bytes long.");
+    app.dialogs.answer(ticket, {.accepted = true, .values = {{"name", std::string("A")}, {"subs", false}, {"other", true}}, .checked = {{"videos", {"3", "1", "9"}}}});
+    REQUIRE(replies.at(0) == R"({"values":{"name":"A","quality":"hd","speed":2,"subs":false,"videos":["1","3"]}})");
+
+    app.send(replies, "ui.form", form, {});
+    app.dialogs.close("foo");
+    REQUIRE(replies.at(1).error().code == ErrorCode::Cancelled);
+    app.send(replies, "ui.form", form, {});
+    app.dialogs.answer(app.dialogs.list().at(0).ticket, {});
+    REQUIRE(replies.at(2).error().code == ErrorCode::Cancelled);
+
+    const auto refused = [&](const std::string& field) {
+        INFO(field);
+        return app.error("ui.form", R"({"title":"x","submit":"OK","fields":[)" + field + "]}") == ErrorCode::InvalidParams;
+    };
+    REQUIRE(refused(""));
+    REQUIRE(refused(R"({"key":"dir","kind":"folder","label":"Folder"})"));  // it would open a path to the plugin
+    REQUIRE(refused(R"({"key":"go","kind":"button","label":"Go","command":"go"})"));
+    REQUIRE(refused(R"({"key":"a","kind":"toggle","label":"A","default":true},{"key":"a","kind":"toggle","label":"B","default":true})"));
+    REQUIRE(refused(R"({"key":"a","kind":"checklist","label":"A","options":[]})"));
+    REQUIRE(refused(R"({"key":"a","kind":"checklist","label":"A","options":[{"value":"1","label":"One"}],"default":["2"]})"));
+}
+
+TEST_CASE("API: pages", "[plugin][api][ui]") {
+    FakeApp app;
+    REQUIRE(app.ask("ui.page", R"({"sections":[{"title":"Accounts","rows":[{"icon":"person","title":"me\nand you","detail":"d","state":"Ready","progress":1.5,
+        "actions":[{"label":"Remove","command":"remove","args":{"id":1},"danger":true}]}]},{"title":"Set up","kind":"steps","rows":[{"title":"First"}]}]})") == "null");
+    REQUIRE(app.page.size() == 2);
+    const PageRow& row = app.page[0].rows.at(0);
+    REQUIRE(row.title == "me and you");
+    REQUIRE(row.progress == 1.0);
+    REQUIRE(row.actions == std::vector<ErrorAction>{{"Remove", "remove", R"({"id":1})", true}});
+    REQUIRE(app.page[1].steps);
+
+    std::string many;
+    for (int i = 0; i < 501; ++i) many += std::string(i ? "," : "") + R"({"title":"x"})";
+    REQUIRE(app.error("ui.page", R"({"sections":[{"title":"A","rows":[)" + many + "]}]}") == ErrorCode::InvalidParams);
+    REQUIRE(app.error("ui.page", R"({"sections":[{"title":"A","rows":[{"title":"x","actions":[{"label":"x","command":"No Name"}]}]}]})") == ErrorCode::InvalidParams);
+    REQUIRE(app.error("ui.page", R"({"sections":[{"title":"A","rows":[{"title":"x","actions":[{"label":"x","command":"a","args":[1]}]}]}]})") == ErrorCode::InvalidParams);
+    REQUIRE(app.page.size() == 2);  // the last good one stays
+    REQUIRE(app.ask("ui.page", R"({"sections":[]})") == "null");
+    REQUIRE(app.page.empty());
+}
+
+TEST_CASE("API: jobs", "[plugin][api][ui]") {
+    FakeApp app;
+    REQUIRE(app.ask("jobs.update", R"({"id":"t1","title":"Movie.mkv","state":"running","phases":[{"label":"Upload","done":1300,"total":1200},{"label":"Check","done":5,"total":0}],
+        "unit":"MB","eta_s":43,"actions":[{"label":"Pause","command":"pause","args":{"id":"t1"}}]})") == "null");
+    REQUIRE(app.jobs.list().size() == 1);
+    const JobView job = app.jobs.list()[0];
+    REQUIRE(job.phases == std::vector<JobPhase>{{"Upload", 1200, 1200}, {"Check", 5, 0}});  // E-65
+    REQUIRE(job.eta_s == 43.0);
+    REQUIRE(app.ask("jobs.update", R"({"id":"t1","title":"Movie.mkv","state":"done"})") == "null");
+    REQUIRE(app.jobs.list().size() == 1);
+    REQUIRE(app.jobs.list()[0].state == JobView::State::Done);
+    REQUIRE(app.jobs.list()[0].phases.empty());
+    REQUIRE(app.error("jobs.update", R"({"id":"t2","title":"x","state":"lost"})") == ErrorCode::InvalidParams);
+    REQUIRE(app.error("jobs.update", R"({"id":"","title":"x","state":"done"})") == ErrorCode::InvalidParams);
+    for (int i = 2; i <= 200; ++i) REQUIRE(app.ask("jobs.update", std::format(R"({{"id":"t{}","title":"x","state":"queued"}})", i)));
+    REQUIRE(app.error("jobs.update", R"({"id":"t201","title":"x","state":"queued"})") == ErrorCode::NotNow);
+    REQUIRE(app.ask("jobs.update", R"({"id":"t5","title":"y","state":"queued"})"));
+    REQUIRE(app.ask("jobs.remove", R"({"id":"t5"})") == "null");
+    REQUIRE(app.ask("jobs.remove", R"({"id":"t5"})") == "null");
+    REQUIRE(app.jobs.list().size() == 199);
+}
+
+TEST_CASE("API: notifications name the plugin and are rare", "[plugin][api][ui]") {
+    FakeApp app;
+    REQUIRE(app.ask("ui.notify", R"({"title":"Saved","body":"Movie.mkv\nis there"})") == "null");
+    REQUIRE(app.done == std::vector<std::string>{"notify Foo: Saved | Movie.mkv is there"});
+    REQUIRE(app.error("ui.notify", R"({"title":"Saved","body":""})") == ErrorCode::NotNow);
+    app.usage->notified.reset();
+    REQUIRE(app.error("ui.notify", R"({"title":"","body":""})") == ErrorCode::InvalidParams);
+}
+
+TEST_CASE("API: passwords", "[plugin][api][secrets]") {
+    FakeApp app;
+    REQUIRE(app.ask("secrets.set", R"({"key":"token","value":"a\"b"})") == "null");
+    REQUIRE(app.ask("secrets.get", R"({"key":"token"})") == R"({"value":"a\"b"})");
+    REQUIRE(app.ask("secrets.list") == R"({"keys":["token"]})");
+    REQUIRE(app.error("secrets.get", R"({"key":"other"})") == ErrorCode::NotFound);
+    for (const char* key : {"", "a/b", "ä"}) {
+        REQUIRE(app.error("secrets.set", std::format(R"({{"key":"{}","value":"x"}})", key)) == ErrorCode::InvalidParams);  // E-64
+        REQUIRE(app.error("secrets.get", std::format(R"({{"key":"{}"}})", key)) == ErrorCode::InvalidParams);
+    }
+    const std::string full(16384, 'x');
+    REQUIRE(app.ask("secrets.set", R"({"key":"big","value":")" + full + "\"}") == "null");  // E-63
+    REQUIRE(app.error("secrets.set", R"({"key":"big","value":")" + full + "x\"}") == ErrorCode::InvalidParams);
+    REQUIRE(app.ask("secrets.delete", R"({"key":"token"})") == "null");
+    REQUIRE(app.ask("secrets.delete", R"({"key":"token"})") == "null");
+}
+
+TEST_CASE("API: a sign-in needs a command, and shows that it waits", "[plugin][api][sign-in]") {
+    FakeApp app;
+    app.manifest.auth_hosts = {"accounts.example.com"};
+    REQUIRE(app.error("auth.begin") == ErrorCode::NotNow);
+    app.commanding = true;
+    const auto begun = app.ask("auth.begin");
+    REQUIRE(begun);
+    const auto value = [&](std::string_view name) {
+        const auto at = begun->find(std::format("\"{}\":\"", name)) + name.size() + 4;
+        return begun->substr(at, begun->find('"', at) - at);
+    };
+    const auto params = [&](std::string_view host) {
+        return std::format(R"({{"session":"{}","url":"https://{}/auth?state=0123456789abcdef012345&redirect_uri={}"}})", value("session"), host, value("redirect_uri"));
+    };
+    REQUIRE(app.error("auth.open", params("evil.example.org")) == ErrorCode::InvalidParams);
+    REQUIRE(app.done.empty());
+    REQUIRE(app.dialogs.list().empty());
+
+    std::vector<Result<Json>> replies;
+    app.send(replies, "auth.open", params("accounts.example.com"), app.all);
+    REQUIRE(replies.empty());
+    REQUIRE(app.done.size() == 1);
+    REQUIRE(app.done[0].starts_with("browser https://accounts.example.com/auth?"));
+    REQUIRE(app.dialogs.list().at(0).kind == Prompt::Kind::SignIn);
+    const std::uint64_t ticket = app.dialogs.list()[0].ticket;
+    app.dialogs.answer(ticket, {.accepted = true});  // only the browser can finish it
+    REQUIRE(replies.empty());
+    app.dialogs.answer(ticket, {});
+    REQUIRE(replies.at(0).error().code == ErrorCode::Cancelled);
+    REQUIRE(app.dialogs.list().empty());
+    REQUIRE(app.ask("auth.begin"));  // the first one is over
 }

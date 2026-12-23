@@ -1,5 +1,7 @@
 #include "app/plugin_controller.hpp"
 
+#include "app/plugin_rows.hpp"
+
 #include <algorithm>
 #include <format>
 #include <ranges>
@@ -31,8 +33,6 @@ namespace {
 
 using plugin::PluginSettingKind;
 
-slint::SharedString shared(std::string_view s) { return slint::SharedString(s); }
-
 // "1.0.0 · by mpvx · github.com/owner/repo"
 std::string about(std::string_view version, std::string_view author, std::string_view repo) {
     std::string out(version);
@@ -45,84 +45,6 @@ std::vector<PluginPermission> permission_rows(const std::vector<plugin::Permissi
     std::vector<PluginPermission> out;
     for (const plugin::PermissionLine& l : lines) out.push_back({shared(l.text), l.emphasized, l.added});
     return out;
-}
-
-// The same row as for mpvx's own settings (docs/plugin-system-spec.md §10.3).
-SettingRow setting_row(int index, const plugin::SettingView& v) {
-    const plugin::PluginSetting& s = v.setting;
-    SettingRow r{};
-    r.id = index;
-    r.label = shared(s.label);
-    r.help = shared(s.help);
-    r.group = shared(s.group);
-    r.choice_index = -1;
-    r.modified = v.value != s.fallback;
-    r.error = shared(v.problem);
-    std::vector<slint::SharedString> choices;
-    const auto text = [](const plugin::PluginSettingValue& value) {
-        const auto* const t = std::get_if<std::string>(&value);
-        return t ? *t : std::string();
-    };
-    switch (s.kind) {
-        case PluginSettingKind::Toggle:
-            r.kind = ::SettingKind::Toggle;
-            r.bool_value = v.value == plugin::PluginSettingValue(true);
-            r.default_text = s.fallback == plugin::PluginSettingValue(true) ? "On" : "Off";
-            break;
-        case PluginSettingKind::Number: {
-            r.kind = ::SettingKind::Slider;
-            const auto* const n = std::get_if<double>(&v.value);
-            const auto* const fallback = std::get_if<double>(&s.fallback);
-            r.number_value = static_cast<float>(n ? *n : s.min);
-            r.min = static_cast<float>(s.min);
-            r.max = static_cast<float>(s.max);
-            r.step = static_cast<float>(s.step);
-            r.value_text = shared(std::format("{}", n ? *n : s.min));
-            r.default_text = shared(std::format("{}", fallback ? *fallback : s.min));
-            break;
-        }
-        case PluginSettingKind::Choice:
-            r.kind = s.options.size() <= 5 ? ::SettingKind::Segmented : ::SettingKind::Dropdown;
-            for (std::size_t i = 0; i < s.options.size(); ++i) {
-                choices.push_back(shared(s.options[i].label));
-                if (s.options[i].value == text(v.value)) r.choice_index = static_cast<int>(i);
-                if (s.options[i].value == text(s.fallback)) r.default_text = shared(s.options[i].label);
-            }
-            break;
-        case PluginSettingKind::Text:
-            r.kind = ::SettingKind::Text;
-            r.value_text = shared(text(v.value));
-            r.placeholder = shared(s.placeholder);
-            r.default_text = shared(text(s.fallback));
-            break;
-        case PluginSettingKind::Executable:
-        case PluginSettingKind::Folder:
-            r.kind = ::SettingKind::Folder;
-            r.value_text = shared(text(v.value).empty() ? "None" : text(v.value));
-            r.default_text = "None";
-            break;
-        case PluginSettingKind::Button:
-            r.kind = ::SettingKind::Button;
-            r.value_text = r.label;
-            r.modified = false;
-            break;
-    }
-    r.choices = std::make_shared<slint::VectorModel<slint::SharedString>>(std::move(choices));
-    r.items = std::make_shared<slint::VectorModel<RootItem>>();
-    return r;
-}
-
-// Rows that stay are updated in place, so a control keeps its focus and animation.
-template <typename Row>
-void update_rows(slint::VectorModel<Row>& model, std::vector<Row> rows) {
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        if (i >= model.row_count()) {
-            model.push_back(rows[i]);
-        } else if (*model.row_data(i) != rows[i]) {
-            model.set_row_data(i, rows[i]);
-        }
-    }
-    while (model.row_count() > rows.size()) model.erase(model.row_count() - 1);
 }
 
 PluginRow row_of(const PluginView& view) {
@@ -156,17 +78,20 @@ PluginController::PluginController(slint::ComponentWeakHandle<MainWindow> ui, st
     , notes_(std::make_shared<slint::VectorModel<slint::SharedString>>())
     , permissions_(std::make_shared<slint::VectorModel<PluginPermission>>())
     , settings_(std::make_shared<slint::VectorModel<SettingRow>>())
+    , sites_(std::make_shared<slint::VectorModel<slint::SharedString>>())
     , available_(std::make_shared<slint::VectorModel<AvailablePlugin>>())
     , player_menu_(std::make_shared<slint::VectorModel<PluginMenuItem>>())
     , item_menu_(std::make_shared<slint::VectorModel<PluginMenuItem>>())
-    , hooks_(std::move(hooks)) {}
+    , hooks_(std::move(hooks))
+    , pages_([this](const std::string& id, const std::string& command, plugin::CommandContext context) { run_command(id, command, std::move(context)); }) {}
 
 std::shared_ptr<PluginController> PluginController::install(const slint::ComponentHandle<MainWindow>& ui,
                                                             std::shared_ptr<plugin::PluginHost> host,
                                                             std::shared_ptr<ConfigStore> store, Hooks hooks) {
     std::shared_ptr<PluginController> self(
         new PluginController(slint::ComponentWeakHandle(ui), std::move(host), std::move(store), std::move(hooks)));
-    if (auto locked = self->ui_.lock()) self->wire(**locked);
+    self->wire(*ui);
+    self->dialogs_ = PluginDialogs::install(ui, self->host_, self->hooks_.pick_file);
     // One update per turn of the event loop, however much a plugin writes to its log.
     self->host_->set_on_changed([weak = self->weak_from_this()] {
         const auto s = weak.lock();
@@ -184,7 +109,7 @@ std::shared_ptr<PluginController> PluginController::install(const slint::Compone
 
 void PluginController::detach() { host_->set_on_changed({}); }
 
-void PluginController::wire(MainWindow& ui) {
+void PluginController::wire(const MainWindow& ui) {
     const PluginUi& g = ui.global<PluginUi>();
     g.set_available(true);
     g.set_plugins(rows_);
@@ -192,6 +117,7 @@ void PluginController::wire(MainWindow& ui) {
     g.set_store(available_);
     g.set_player_commands(player_menu_);
     g.set_item_commands(item_menu_);
+    pages_.wire(g);
     const auto weak = weak_from_this();
     g.on_set_enabled([weak](const slint::SharedString& id, bool on) {
         if (const auto s = weak.lock()) s->set_enabled(id, on);
@@ -209,12 +135,7 @@ void PluginController::wire(MainWindow& ui) {
     };
     using Self = PluginController;
     using Text = slint::SharedString;
-    g.on_open_page(with([](Self& s, const Text& id) {
-        s.page_id_ = std::string(id);
-        s.error_.clear();
-        if (!s.page_id_.empty()) s.host_->page_opened(s.page_id_);
-        s.refresh();
-    }));
+    g.on_open_page(with([](Self& s, const Text& id) { s.open_page(std::string(id)); }));
     g.on_install(with([](Self& s, const Text& id) {
         s.begin(std::string(id));
         s.host_->install(id, s.answer_for(std::string(id)));
@@ -240,6 +161,7 @@ void PluginController::wire(MainWindow& ui) {
         s.refresh();
     }));
     g.on_allow_without_isolation(with([](Self& s, const Text& id, bool on) { s.host_->allow_without_isolation(id, on); }));
+    g.on_forget_site(with([](Self& s, const Text& id, const Text& site) { s.host_->forget_site(id, site); }));
     g.on_open_homepage(with([](Self& s, const Text&) {
         if (s.page_ && !s.page_->homepage.empty() && s.hooks_.open_url) s.hooks_.open_url(s.page_->homepage);
     }));
@@ -261,6 +183,24 @@ void PluginController::wire(MainWindow& ui) {
     g.on_setting_text(with([](Self& s, int row, const Text& text) { s.change_setting(row, std::string(text)); }));
     g.on_setting_reset(with([](Self& s, int row) { s.change_setting(row, std::nullopt); }));
     g.on_setting_action(with([](Self& s, int row) { s.setting_action(row); }));
+}
+
+void PluginController::open_page(std::string id) {
+    page_id_ = std::move(id);
+    error_.clear();
+    if (!page_id_.empty()) host_->page_opened(page_id_);
+    refresh();
+}
+
+void PluginController::show(const std::string& id) {
+    if (hooks_.open_settings) hooks_.open_settings();
+    open_page(id);
+}
+
+void PluginController::install_plugin(const std::string& id) {
+    show("");
+    begin(id);
+    host_->install(id, answer_for(id));
 }
 
 void PluginController::page_opened() {
@@ -433,6 +373,10 @@ void PluginController::refresh() {
     refresh_details(**ui, views);
     refresh_store(**ui);
     refresh_commands(views);
+    pages_.show_rail(g, views, page_id_);
+    pages_.show_page(g, page_ ? &*page_ : nullptr);
+    pages_.show_jobs(g, host_->jobs());
+    dialogs_->refresh();
 }
 
 // --- Commands (docs/plugin-system-spec.md §10.4) ----------------------------------------------
@@ -517,6 +461,10 @@ void PluginController::refresh_details(const MainWindow& ui, const std::vector<P
     d.homepage = shared(it->homepage);
     d.permissions = std::make_shared<slint::VectorModel<PluginPermission>>(permission_rows(it->permissions));
     d.settings = settings_;
+    std::vector<slint::SharedString> sites;
+    for (const std::string& site : it->sites) sites.push_back(shared(site));
+    update_rows(*sites_, std::move(sites));
+    d.sites = sites_;
     d.removable = it->removable;
     d.can_allow = it->can_allow;
     d.allowed = it->allowed_without;

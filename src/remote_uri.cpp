@@ -135,6 +135,23 @@ struct Match {
     return m;
 }
 
+[[nodiscard]] std::string fill_in(std::string_view text, std::string_view space, std::string_view id) {
+    std::string out;
+    while (!text.empty()) {
+        if (text.starts_with(kSpace)) {
+            out += space;
+            text.remove_prefix(kSpace.size());
+        } else if (text.starts_with(kId)) {
+            out += id;
+            text.remove_prefix(kId.size());
+        } else {
+            out += text.front();
+            text.remove_prefix(1);
+        }
+    }
+    return out;
+}
+
 struct Installed {
     std::mutex mutex;
     std::vector<std::unique_ptr<const SchemeTable>> tables;  // all of them: readers hold references
@@ -209,6 +226,12 @@ bool SchemeTable::known_prefix(std::string_view key) const noexcept {
     return std::ranges::any_of(rules_, [&](const SchemeRule& r) { return key.substr(0, colon) == r.scheme; });
 }
 
+std::string_view SchemeTable::owner(std::string_view uri_or_key) const noexcept {
+    const auto colon = uri_or_key.find(':');
+    const auto rule = std::ranges::find_if(rules_, [&](const SchemeRule& r) { return colon != std::string_view::npos && uri_or_key.substr(0, colon) == r.scheme; });
+    return rule == rules_.end() ? std::string_view() : std::string_view(rule->owner);
+}
+
 std::optional<RemoteUri> SchemeTable::parse(std::string_view uri) const {
     const auto r = std::ranges::find_if(rules_, [&](const SchemeRule& x) { return after_scheme(uri, x.scheme).has_value(); });
     if (r == rules_.end()) return std::nullopt;
@@ -237,21 +260,44 @@ bool SchemeTable::is_library_root(std::string_view uri) const {
 std::optional<std::string> SchemeTable::history_key(std::string_view uri) const {
     const auto u = parse(uri);
     if (!u || u->kind != RemoteUriKind::File) return std::nullopt;
-    const auto rule = std::ranges::find(rules_, u->scheme, &SchemeRule::scheme);
-    std::string out;
-    for (std::string_view t = rule->history_key; !t.empty();) {
-        if (t.starts_with(kSpace)) {
-            out += u->space;
-            t.remove_prefix(kSpace.size());
-        } else if (t.starts_with(kId)) {
-            out += u->id;
-            t.remove_prefix(kId.size());
-        } else {
-            out += t.front();
-            t.remove_prefix(1);
-        }
+    return fill_in(std::ranges::find(rules_, u->scheme, &SchemeRule::scheme)->history_key, u->space, u->id);
+}
+
+std::optional<RemoteUri> SchemeTable::parse_history_key(std::string_view key) const {
+    const auto rule = std::ranges::find(rules_, key.substr(0, key.find(':')), &SchemeRule::scheme);
+    if (rule == rules_.end()) return std::nullopt;
+    const std::string_view form = rule->history_key;
+    const auto id_at = form.find(kId), space_at = form.find(kSpace);
+    const bool with_space = space_at != std::string_view::npos;
+    const auto first = std::min(id_at, space_at);
+    const auto last = with_space ? std::max(id_at, space_at) : first;
+    const std::string_view before = form.substr(0, first);
+    const std::string_view after = form.substr(form.find('}', last) + 1);
+    if (key.size() < before.size() + after.size() || !key.starts_with(before) || !key.ends_with(after)) return std::nullopt;
+    key = key.substr(before.size(), key.size() - before.size() - after.size());
+    if (!with_space) {
+        if (!is_remote_id(key)) return std::nullopt;
+        return RemoteUri{RemoteUriKind::File, rule->scheme, {}, std::string(key)};
     }
-    return out;
+    // The text between the two can also occur in an ID: the first place where both are valid counts.
+    const auto middle_at = form.find('}', first) + 1;
+    const std::string_view middle = form.substr(middle_at, last - middle_at);
+    for (auto at = key.find(middle, 1); !middle.empty() && at != std::string_view::npos; at = key.find(middle, at + 1)) {
+        const std::string_view a = key.substr(0, at), b = key.substr(at + middle.size());
+        if (!is_remote_id(a) || !is_remote_id(b)) continue;
+        return RemoteUri{RemoteUriKind::File, rule->scheme, std::string(space_at < id_at ? a : b), std::string(space_at < id_at ? b : a)};
+    }
+    return std::nullopt;
+}
+
+std::string SchemeTable::file_uri(std::string_view scheme, std::string_view space, std::string_view id) const {
+    const auto rule = std::ranges::find(rules_, scheme, &SchemeRule::scheme);
+    return rule == rules_.end() ? std::string() : fill_in(rule->file, space, id);
+}
+
+std::string SchemeTable::folder_uri(std::string_view scheme, std::string_view space, std::string_view id) const {
+    const auto rule = std::ranges::find(rules_, scheme, &SchemeRule::scheme);
+    return rule == rules_.end() ? std::string() : fill_in(rule->folder, space, id);
 }
 
 bool is_unclaimed_remote_uri(std::string_view uri) noexcept {

@@ -1,0 +1,168 @@
+import { Theme } from "../theme.slint";
+import { PluginUi, PluginJob, PluginButton } from "../plugins.slint";
+import { GlassSurface } from "glass-surface.slint";
+import { SecondaryButton, ConfirmButton } from "settings/buttons.slint";
+
+// What plugins are working on (docs/plugin-system-spec.md §10.5): a pill in the top bar, only
+// while there are jobs, and a popover with one row for each.
+
+export component PluginButtons inherits HorizontalLayout {
+    in property <[PluginButton]> buttons;
+    callback clicked(int);
+    spacing: 6px;
+    alignment: start;
+    for button[i] in root.buttons : HorizontalLayout {
+        if !button.danger : SecondaryButton {
+            text: button.label;
+            clicked => { root.clicked(i); }
+        }
+        if button.danger : ConfirmButton {
+            text: button.label;
+            confirm-text: button.label;
+            confirmed => { root.clicked(i); }
+        }
+    }
+}
+
+export component JobsPill inherits Rectangle {
+    width: row.preferred-width + 16px;
+    height: 28px;
+    border-radius: 14px;
+    accessible-role: button;
+    accessible-label: PluginUi.jobs-active > 0 ? PluginUi.jobs-active + " jobs of plugins running" : "Jobs of plugins";
+    accessible-action-default => { PluginUi.jobs-open = !PluginUi.jobs-open; }
+    GlassSurface {
+        width: 100%;
+        height: 100%;
+        radius: 14px;
+        raised: touch.has-hover || PluginUi.jobs-open;
+    }
+    row := HorizontalLayout {
+        x: 8px;
+        spacing: 6px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            Path {
+                width: 16px;
+                height: 16px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                stroke: Theme.seek-track;
+                stroke-width: 2px;
+                MoveTo { x: 8; y: 1; }
+                ArcTo { x: 8; y: 15; radius-x: 7; radius-y: 7; sweep: true; }
+                ArcTo { x: 8; y: 1; radius-x: 7; radius-y: 7; sweep: true; }
+            }
+            Path {
+                width: 16px;
+                height: 16px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                stroke: Theme.accent;
+                stroke-width: 2px;
+                property <float> a: min(0.999, max(0.001, PluginUi.jobs-progress)) * 2 * 3.14159265;
+                MoveTo { x: 8; y: 1; }
+                ArcTo {
+                    x: 8 + 7 * Math.sin(parent.a * 1rad);
+                    y: 8 - 7 * Math.cos(parent.a * 1rad);
+                    radius-x: 7;
+                    radius-y: 7;
+                    sweep: true;
+                    large-arc: parent.a > 3.14159265;
+                }
+            }
+        }
+        Text {
+            text: PluginUi.jobs-active > 0 ? PluginUi.jobs-active : PluginUi.jobs.length;
+            font-size: 11px;
+            font-weight: 600;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { PluginUi.jobs-open = !PluginUi.jobs-open; }
+    }
+}
+
+component JobView inherits VerticalLayout {
+    in property <PluginJob> job;
+    callback button(int);
+    padding: 8px;
+    spacing: 4px;
+    accessible-role: list-item;
+    accessible-label: root.job.title;
+    accessible-description: root.job.status;
+    Text {
+        text: root.job.title;
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.text-primary;
+        overflow: elide;
+    }
+    Text {
+        text: root.job.detail;
+        font-size: 11px;
+        color: Theme.text-muted;
+        overflow: elide;
+    }
+    Text {
+        text: root.job.status;
+        font-size: 11px;
+        color: root.job.failed ? Theme.danger : Theme.text-secondary;
+        wrap: word-wrap;
+    }
+    if root.job.phases.length > 0 : HorizontalLayout {
+        height: 3px;
+        spacing: 2px;
+        for phase in root.job.phases : Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 1.5px;
+            background: Theme.seek-track;
+            Rectangle {
+                x: 0px;
+                width: parent.width * clamp(phase.progress, 0, 1);
+                border-radius: 1.5px;
+                background: root.job.failed ? Theme.danger : Theme.accent;
+            }
+        }
+    }
+    if root.job.buttons.length > 0 : PluginButtons {
+        buttons: root.job.buttons;
+        clicked(i) => { root.button(i); }
+    }
+}
+
+export component JobsPopover inherits Rectangle {
+    width: 360px;
+    height: min(480px, list.preferred-height + 2 * 8px);
+    GlassSurface {
+        width: 100%;
+        height: 100%;
+        radius: Theme.card-radius-outer;
+    }
+    TouchArea {}
+    Flickable {
+        x: 8px;
+        y: 8px;
+        width: parent.width - 16px;
+        height: parent.height - 16px;
+        content-height: list.preferred-height;
+        list := VerticalLayout {
+            width: parent.width;
+            spacing: 2px;
+            if PluginUi.jobs.length == 0 : Text {
+                text: "Nothing is running.";
+                font-size: 12px;
+                color: Theme.text-muted;
+            }
+            for job[i] in PluginUi.jobs : JobView {
+                job: job;
+                button(b) => { PluginUi.job-button(i, b); }
+            }
+        }
+    }
+}

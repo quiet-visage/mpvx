@@ -55,6 +55,7 @@ mpvx/
   - Ubuntu/Debian: `sudo apt-get install -y libsystemd-dev`.
   - Arch Linux: included in `systemd-libs`.
 - **`libcurl` 8+ and OpenSSL**, with development files: for Google Drive and plugins. Build without them with `-DMPVX_ENABLE_CLOUD=OFF -DMPVX_ENABLE_PLUGINS=OFF`.
+- **`libpsl`**, with development files: for plugins.
 - **`bubblewrap`** (to run plugins): mpvx starts without it, but then plugins can't be isolated and don't run. The package has this name on Fedora, Ubuntu/Debian and Arch Linux.
   - Ubuntu 24.04 and newer also need a one-time permission. **Settings › Plugins** shows the two commands.
 

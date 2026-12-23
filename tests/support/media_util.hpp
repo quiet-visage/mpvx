@@ -55,11 +55,12 @@ inline std::filesystem::path write_chapters(const std::filesystem::path& file, c
 }
 
 // A player without a window or sound.
-inline bool start_silent_player(Player& player) {
+inline PlayerOptions silent_options() {
     PlayerOptions options;
     options.terminal_log = false;
     options.extra_options = {{"vo", "null"}, {"ao", "null"}};
-    return player.initialize(options).has_value();
+    return options;
 }
+inline bool start_silent_player(Player& player) { return player.initialize(silent_options()).has_value(); }
 
 } // namespace mpvx::test

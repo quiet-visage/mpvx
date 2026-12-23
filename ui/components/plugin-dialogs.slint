@@ -1,0 +1,227 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, SettingKind } from "../theme.slint";
+import { PluginUi, PluginField, PluginDialogKind } from "../plugins.slint";
+import { ModalCard, PrimaryButton, CloudTextField } from "cloud-widgets.slint";
+import { SecondaryButton } from "settings/buttons.slint";
+import { SettingRowView } from "settings/setting-row.slint";
+
+// The dialogs that a plugin asks for (docs/plugin-system-spec.md §10.4). Each one shows the
+// plugin's name. All text is plain text.
+
+component DialogHeader inherits VerticalLayout {
+    spacing: 3px;
+    Text {
+        text: PluginUi.dialog.plugin;
+        font-size: 11px;
+        font-weight: 600;
+        color: Theme.text-muted;
+        overflow: elide;
+    }
+    if PluginUi.dialog.title != "" : Text {
+        text: PluginUi.dialog.title;
+        font-size: 15px;
+        font-weight: 600;
+        color: Theme.text-primary;
+        wrap: word-wrap;
+    }
+}
+
+component Checklist inherits VerticalLayout {
+    in property <PluginField> field;
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.field.row.label;
+                font-size: 13px;
+                font-weight: 500;
+                color: Theme.text-primary;
+                overflow: elide;
+            }
+            Text {
+                text: root.field.checked + " of " + root.field.options.length + " selected"
+                    + (root.field.row.help == "" ? "" : " · " + root.field.row.help);
+                font-size: 11px;
+                color: Theme.text-muted;
+                overflow: elide;
+            }
+        }
+        SecondaryButton {
+            property <bool> all: root.field.checked == root.field.options.length;
+            text: self.all ? "Select none" : "Select all";
+            clicked => { PluginUi.field-check-all(root.field.row.id, !self.all); }
+        }
+    }
+    Rectangle {
+        height: min(root.field.options.length * 28px, 252px);
+        border-radius: 8px;
+        background: Theme.field-bg;
+        clip: true;
+        ListView {
+            for option[i] in root.field.options : Rectangle {
+                height: 28px;
+                background: touch.has-hover ? Theme.popover-item-hover : transparent;
+                accessible-role: checkbox;
+                accessible-label: option.label;
+                accessible-checkable: true;
+                accessible-checked: option.checked;
+                accessible-action-default => { PluginUi.field-check(root.field.row.id, i, !option.checked); }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: option.checked ? Theme.icon-primary : Theme.icon-muted;
+                        if option.checked : Image {
+                            width: 12px;
+                            height: 12px;
+                            source: @image-url("../assets/icons/check.svg");
+                            colorize: Theme.icon-primary;
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: option.label;
+                        font-size: 12px;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                touch := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { PluginUi.field-check(root.field.row.id, i, !option.checked); }
+                }
+            }
+        }
+    }
+}
+
+component FieldView inherits VerticalLayout {
+    in property <PluginField> field;
+    spacing: 6px;
+    if root.field.heading != "" : Text {
+        text: root.field.heading;
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.text-secondary;
+    }
+    if root.field.checklist : Checklist { field: root.field; }
+    // Reports every change, so the button sends what is in the field and not what was committed.
+    if !root.field.checklist && root.field.row.kind == SettingKind.Text : VerticalLayout {
+        spacing: 4px;
+        Text {
+            text: root.field.row.label;
+            font-size: 13px;
+            font-weight: 500;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+        }
+        CloudTextField {
+            text: root.field.row.value-text;
+            label: root.field.row.label;
+            placeholder: root.field.row.placeholder;
+            changed text => { PluginUi.field-text(root.field.row.id, self.text); }
+            accepted => { PluginUi.submit-dialog(); }
+        }
+        if root.field.row.help != "" : Text {
+            text: root.field.row.help;
+            font-size: 11px;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+    }
+    if !root.field.checklist && root.field.row.kind != SettingKind.Text : SettingRowView {
+        model: root.field.row;
+        bool-changed(v) => { PluginUi.field-bool(root.field.row.id, v); }
+        number-changed(v) => { PluginUi.field-number(root.field.row.id, v); }
+        choice-changed(i) => { PluginUi.field-choice(root.field.row.id, i); }
+    }
+}
+
+// Confirm, Form and SignIn, and PickFile while its last file couldn't be used.
+export component PluginDialogView inherits ModalCard {
+    property <bool> form: PluginUi.dialog.kind == PluginDialogKind.Form;
+    property <bool> waiting: PluginUi.dialog.kind == PluginDialogKind.SignIn;
+    card-width: root.form ? 520px : 420px;
+    card-height: frame.preferred-height;
+    title: PluginUi.dialog.plugin + ": " + PluginUi.dialog.title;
+    // Only Cancel closes a form, so that a click beside it doesn't lose what was typed.
+    dismissed => {
+        if (!root.form) {
+            PluginUi.cancel-dialog();
+        }
+    }
+
+    init => { cancel.take-focus(); }
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                PluginUi.cancel-dialog();
+                return accept;
+            }
+            return reject;
+        }
+        frame := VerticalLayout {
+            padding: 18px;
+            spacing: 14px;
+            DialogHeader { }
+            if PluginUi.dialog.text != "" : Text {
+                text: PluginUi.dialog.text;
+                font-size: 12px;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+            }
+            if root.form : Flickable {
+                // Scrolls when the window is too low for it. The width is given, because the rows
+                // choose their layout by it.
+                width: frame.width - 36px;
+                preferred-height: body.preferred-height;
+                min-height: 0px;
+                vertical-stretch: 1;
+                content-height: body.preferred-height;
+                body := VerticalLayout {
+                    width: parent.width;
+                    height: self.preferred-height;
+                    spacing: 14px;
+                    for field in PluginUi.fields : FieldView { field: field; }
+                }
+            }
+            if PluginUi.dialog.problem != "" : Text {
+                text: PluginUi.dialog.problem;
+                font-size: 12px;
+                color: Theme.danger;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                cancel := SecondaryButton {
+                    text: "Cancel";
+                    clicked => { PluginUi.cancel-dialog(); }
+                }
+                if !root.waiting && PluginUi.dialog.danger : SecondaryButton {
+                    text: PluginUi.dialog.submit;
+                    danger: true;
+                    enabled: !PluginUi.dialog.busy;
+                    clicked => { PluginUi.submit-dialog(); }
+                }
+                if !root.waiting && !PluginUi.dialog.danger : PrimaryButton {
+                    text: PluginUi.dialog.submit;
+                    enabled: !PluginUi.dialog.busy;
+                    clicked => { PluginUi.submit-dialog(); }
+                }
+            }
+        }
+    }
+}

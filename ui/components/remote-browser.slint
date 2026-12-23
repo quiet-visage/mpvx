@@ -1,0 +1,230 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { PluginUi } from "../plugins.slint";
+import { SecondaryButton } from "settings/buttons.slint";
+import { CloudTextField, PrimaryButton, ModalCard } from "cloud-widgets.slint";
+
+// Chooses one of a plugin's own folders (docs/plugin-system-spec.md §10.4): a click opens a
+// folder, Backspace goes up, Esc cancels.
+export component RemoteBrowser inherits ModalCard {
+    card-width: 640px;
+    card-height: 480px;
+    title: PluginUi.dialog.plugin + ": " + PluginUi.dialog.title;
+    dismissed => { PluginUi.cancel-dialog(); }
+
+    property <bool> creating: false;
+    property <string> new-name;
+    function create() {
+        if (root.new-name != "") {
+            PluginUi.create-folder(root.new-name);
+            root.creating = false;
+            root.new-name = "";
+            keys.focus();
+        }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                PluginUi.cancel-dialog();
+                return accept;
+            }
+            if (!root.creating && event.text == Key.Backspace) {
+                PluginUi.folder-up();
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            VerticalLayout {
+                spacing: 3px;
+                Text {
+                    text: PluginUi.dialog.plugin;
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: Theme.text-muted;
+                    overflow: elide;
+                }
+                Text {
+                    text: PluginUi.dialog.title;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                    overflow: elide;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                vertical-stretch: 1;
+
+                if PluginUi.places.length > 1 : Rectangle {
+                    width: 170px;
+                    ListView {
+                        for place[i] in PluginUi.places : Rectangle {
+                            height: place.detail == "" ? 30px : 40px;
+                            border-radius: 6px;
+                            background: i == PluginUi.place ? Theme.popover-item-active
+                                      : pt.has-hover ? Theme.popover-item-hover : transparent;
+                            accessible-role: button;
+                            accessible-label: place.name;
+                            accessible-description: place.detail;
+                            accessible-action-default => { PluginUi.open-place(i); }
+                            VerticalLayout {
+                                padding-left: 10px;
+                                padding-right: 6px;
+                                alignment: center;
+                                Text {
+                                    text: place.name;
+                                    font-size: 12px;
+                                    color: Theme.text-secondary;
+                                    overflow: elide;
+                                }
+                                if place.detail != "" : Text {
+                                    text: place.detail;
+                                    font-size: 10px;
+                                    color: Theme.text-muted;
+                                    overflow: elide;
+                                }
+                            }
+                            pt := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => { PluginUi.open-place(i); }
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 4px;
+                        height: 22px;
+                        alignment: start;
+                        for crumb[i] in PluginUi.trail : Text {
+                            text: (i > 0 ? "› " : "") + crumb;
+                            font-size: 12px;
+                            color: i == PluginUi.trail.length - 1 ? Theme.text-primary : Theme.text-muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: button;
+                            accessible-label: crumb;
+                            accessible-action-default => { PluginUi.open-trail(i); }
+                            TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => { PluginUi.open-trail(i); }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: 8px;
+                        background: Theme.field-bg;
+                        clip: true;
+                        if PluginUi.folders.length == 0 : Text {
+                            width: parent.width - 24px;
+                            text: PluginUi.folders-loading ? "Loading…"
+                                : PluginUi.folder-problem != "" ? PluginUi.folder-problem : "No folders here.";
+                            font-size: 12px;
+                            color: PluginUi.folder-problem != "" && !PluginUi.folders-loading ? Theme.danger : Theme.text-muted;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        ListView {
+                            for folder[i] in PluginUi.folders : Rectangle {
+                                height: 32px;
+                                background: ft.has-hover ? Theme.popover-item-hover : transparent;
+                                accessible-role: list-item;
+                                accessible-label: folder.name;
+                                accessible-description: folder.detail;
+                                accessible-action-default => { PluginUi.open-folder(i); }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    Image {
+                                        y: (parent.height - self.height) / 2;
+                                        width: 14px;
+                                        height: 14px;
+                                        source: @image-url("../assets/icons/folder.svg");
+                                        colorize: Theme.icon-muted;
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: folder.name;
+                                        font-size: 12px;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    if folder.detail != "" : Text {
+                                        text: folder.detail;
+                                        font-size: 10px;
+                                        color: Theme.text-muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                ft := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { PluginUi.open-folder(i); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if PluginUi.folders.length > 0 && PluginUi.folder-problem != "" : Text {
+                text: PluginUi.folder-problem;
+                font-size: 12px;
+                color: Theme.danger;
+                wrap: word-wrap;
+            }
+            if root.creating : HorizontalLayout {
+                spacing: 8px;
+                name := CloudTextField {
+                    horizontal-stretch: 1;
+                    placeholder: "Folder name";
+                    label: "New folder name";
+                    text <=> root.new-name;
+                    accepted => { root.create(); }
+                    init => { self.focus-input(); }
+                }
+                SecondaryButton {
+                    text: "Create";
+                    enabled: root.new-name != "";
+                    clicked => { root.create(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                if PluginUi.can-create : SecondaryButton {
+                    text: root.creating ? "Don't create" : "New folder";
+                    clicked => { root.creating = !root.creating; }
+                }
+                if PluginUi.more-folders : SecondaryButton {
+                    text: PluginUi.folders-loading ? "Loading…" : "Show more";
+                    enabled: !PluginUi.folders-loading;
+                    clicked => { PluginUi.load-more(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                SecondaryButton {
+                    text: "Cancel";
+                    clicked => { PluginUi.cancel-dialog(); }
+                }
+                PrimaryButton {
+                    text: PluginUi.trail.length == 0 ? "Select" : "Select \"" + PluginUi.trail[PluginUi.trail.length - 1] + "\"";
+                    enabled: PluginUi.can-select && !PluginUi.dialog.busy;
+                    clicked => { PluginUi.submit-dialog(); }
+                }
+            }
+        }
+    }
+    init => { keys.focus(); }
+}

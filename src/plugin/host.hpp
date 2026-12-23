@@ -5,16 +5,23 @@
 
 #include "mpvx/plugin.hpp"
 #include "plugin/api.hpp"
+#include "plugin/dialogs.hpp"
 #include "plugin/instance.hpp"
 #include "plugin/isolation.hpp"
 #include "plugin/item_ids.hpp"
+#include "plugin/jobs.hpp"
 #include "plugin/loop.hpp"
 #include "plugin/manifest.hpp"
 #include "plugin/packages.hpp"
 #include "plugin/player_watch.hpp"
 #include "plugin/process.hpp"
 #include "plugin/registry.hpp"
+#include "plugin/remote_hub.hpp"
+#include "plugin/remote_sync.hpp"
+#include "plugin/cookies.hpp"
+#include "plugin/secrets.hpp"
 #include "plugin/settings.hpp"
+#include "plugin/sign_in.hpp"
 #include "plugin/supervisor.hpp"
 #include "sdk/channel.hpp"
 
@@ -38,6 +45,7 @@ namespace mpvx::plugin {
 
 inline constexpr int kProtocol = 1;
 inline constexpr std::size_t kMaxLogLines = 500;
+inline constexpr std::chrono::milliseconds kChangedInterval{250};  // for the log, pages and jobs
 [[nodiscard]] inline Error closing() { return fail(ErrorCode::Unavailable, "mpvx is closing").error(); }
 
 class Host final : public PluginHost {
@@ -60,6 +68,8 @@ public:
     void restart(std::string_view id) override;
     void set_settings(std::string_view id, PluginSettings values) override;
     void allow_without_isolation(std::string_view id, bool allow) override;
+    void set_browser(BrowserSignIn browser) override;
+    void forget_site(std::string_view id, std::string_view site) override;
     void page_opened(std::string_view id) override;
     void run_command(std::string_view id, std::string command, CommandContext context, Answer answer) override;
     [[nodiscard]] Catalog catalog() const override;
@@ -70,6 +80,18 @@ public:
     void approve(std::uint64_t ticket, Answer answer) override;
     void discard(std::uint64_t ticket) override;
     void remove(std::string_view id, bool with_data) override;
+    [[nodiscard]] std::vector<Prompt> prompts() const override;
+    void answer_prompt(std::uint64_t ticket, PromptAnswer answer) override;
+    void browse(std::uint64_t ticket, std::string space, std::string folder, std::string cursor, FoldersAnswer answer) override;
+    void create_folder(std::uint64_t ticket, std::string space, std::string parent, std::string name, FolderAnswer answer) override;
+    [[nodiscard]] std::vector<JobView> jobs() const override;
+    [[nodiscard]] Result<void> register_schemes(mpv_handle* handle, bool is_player) override;
+    [[nodiscard]] std::shared_ptr<LibrarySource> make_source(std::string_view root_uri) override;
+    [[nodiscard]] LibraryFolderView library_folder(std::string_view root_uri) const override;
+    void sync_library(bool asked) override;
+    [[nodiscard]] std::optional<Error> last_stream_error(std::string_view uri) const override;
+    void find_subtitles(std::string_view uri, SubtitlesAnswer answer) override;
+    void open_link(std::string_view url, LinkAnswer answer) override;
 
     // What the plugin did wrong so far, for --plugin-check. Any thread.
     [[nodiscard]] std::vector<std::string> problems(std::string_view id) const;
@@ -82,6 +104,7 @@ private:
     using OnReply = std::function<void(Result<Json>)>;
 
     struct Session;
+    struct Run;
     // What happens to a plugin as soon as nothing of it runs any more.
     struct Change {
         bool remove{false}, with_data{false};
@@ -89,11 +112,30 @@ private:
         PluginOrigin origin{PluginOrigin::Index};
         bool start{false};
     };
-    struct Waiting {  // a command for a plugin that is starting
+    struct Command {
         std::string command;
         CommandContext context;
         Answer answer;
         std::string item;  // the ID of context.path
+    };
+    struct Waiting {  // for a plugin that is starting. One of them is called.
+        std::function<void(Run&)> send;
+        std::function<void(const std::string& why)> drop;  // it won't run
+        std::function<void()> late{};
+        Loop::TimerId timer{0};  // for `late`
+    };
+    // From another thread, which waits for the answer.
+    struct Question {
+        std::string method;
+        Json params;
+        Loop::Time until;
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::optional<RemoteProvider::Reply> reply;  // under mutex
+        std::atomic<bool> dropped{false};            // nobody waits any more
+        std::weak_ptr<Run> run;                      // T9: who was asked
+        std::int64_t request{0};                     // T9
+        void answer(RemoteProvider::Reply r);
     };
     // One process, from its start to its end. After a fault it stays until the process is gone.
     struct Run {
@@ -105,6 +147,7 @@ private:
         bool killed{false};  // by mpvx
         std::array<std::string, 3> paths;  // state, cache and run, as the plugin sees them
         std::set<PlayerEvent> events;
+        int commands{0};  // command.run requests without an answer
         bool wants_library{false}, wants_ping{false};
         bool uncounted{false};  // the reply being sent has its own limit
         Loop::Time heard;  // when it last sent something
@@ -154,6 +197,7 @@ private:
         PluginView view;
         std::deque<std::string> log;
         std::vector<std::string> problems;
+        std::vector<PageSection> page;
     };
 
     // Any thread
@@ -206,9 +250,21 @@ private:
     void roll_back(Session& s);  // it didn't
     // Settings and commands
     void evaluate(Session& s);
-    void begin_command(const std::string& id, Waiting w);
-    void send_command(Run& run, Waiting w);
+    void begin_command(const std::string& id, const Command& c);
+    void send_command(Run& run, const Command& c);
+    // Sends it now, or as soon as the plugin runs. Starts the plugin if necessary.
+    void send_or_wait(Session& s, Waiting w, std::optional<Loop::Time> until = std::nullopt);
     void drop_waiting(Session& s, const std::string& why);
+    // Videos (§8, §9)
+    [[nodiscard]] RemoteProvider::Reply ask_and_wait(const std::string& id, std::string method, Json params, Ms deadline, const std::atomic<bool>* cancel);
+    void begin_question(const std::string& id, const std::shared_ptr<Question>& q);
+    void ask_provider(const std::string& id, std::string method, Json params, Ms deadline, OnReply reply);  // starts it if necessary
+    void needed(const std::string& id);
+    void set_presence(const Session& s);
+    // Dialogs, pages and jobs (§10.4, §10.5)
+    void ask_folders(std::uint64_t ticket, std::string method, Json params, OnReply reply);
+    void set_page(const std::string& id, std::vector<PageSection> page);
+    void changed_soon();
     // T10
     void begin_check();
     [[nodiscard]] std::string python_problem(std::string_view needed);
@@ -217,7 +273,7 @@ private:
     // Running
     void on_request(const std::shared_ptr<Run>& run, Request r);
     void on_notification(const std::shared_ptr<Run>& run, Notification n);
-    void run_method(const std::shared_ptr<Run>& run, std::string_view method, Json params, OnReply reply);
+    void run_method(const std::shared_ptr<Run>& run, std::string_view method, Json params, std::optional<RequestId> request, OnReply reply);
     void read_output(Run& run, std::string_view bytes);
     void ask(Run& run, std::string method, Json params, OnReply reply, std::optional<Ms> deadline);
     void arm_tick(Run& run);
@@ -275,6 +331,16 @@ private:
     std::unique_ptr<ItemIds> items_;
     PlayerWatch watch_;
     std::unique_ptr<MediaAccess> media_;
+    std::unique_ptr<RemoteHub> hub_;    // any thread; there as long as the host
+    std::unique_ptr<RemoteSync> sync_;  // T9
+    std::set<std::string, std::less<>> needed_;  // plugins whose library folders the user has
+    Dialogs dialogs_{[this] { changed(); }};
+    Jobs jobs_;
+    std::unique_ptr<SignIn> sign_in_;
+    std::unique_ptr<Secrets> secrets_;  // its thread must end before loop_
+    std::atomic<Secrets*> secrets_ready_{nullptr};  // the same, for other threads
+    BrowserSignIn browser_{options_.browser};
+    bool secrets_in_file_{false};
     std::unique_ptr<ApiContext> api_;
     std::uint64_t media_load_{0};
     std::optional<Loop::Time> library_sent_;
@@ -305,6 +371,7 @@ private:
     Worker worker_;
     Worker installs_;  // downloads take long, and mustn't keep plugins from starting
     Worker reader_;    // T11: videos and the library, which can be on slow disks and networks
+    CookieReader cookies_;
     Loop loop_;
 };
 

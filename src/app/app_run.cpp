@@ -15,8 +15,7 @@
 #include "app/settings_controller.hpp"
 #include "app/cloud_controller.hpp"
 #if MPVX_HAS_PLUGINS
-#include "app/plugin_bridge.hpp"
-#include "app/plugin_controller.hpp"
+#include "app/plugin_app.hpp"
 #endif
 #include "app/video_output.hpp"
 #include "fs_util.hpp"
@@ -30,6 +29,7 @@
 #include "mpvx/reflect.hpp"
 #include "mpvx/remote_uri.hpp"
 #include "mpvx/platform/debug_flag.hpp"
+#include "mpvx/platform/desktop.hpp"
 #include "mpvx/platform/paths.hpp"
 #include "mpvx/renderer.hpp"
 #include "mpvx/thread_check.hpp"
@@ -106,6 +106,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     auto library = std::make_shared<mpvx::LibraryService>();
     auto picker_ui = std::make_shared<PickerUiController>(main_window);
     auto active_media_path = std::make_shared<std::string>();
+    auto queue = std::make_shared<mpvx::PlaybackQueue>();
     picker_ui->set_library(library);
     picker_ui->set_active_media_path(active_media_path);
 
@@ -117,29 +118,67 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     cloud_options.cache_dir = dirs.cache;
     auto cloud = mpvx::cloud::CloudService::create(std::move(cloud_options));
     auto cloud_enabled = std::make_shared<std::atomic<bool>>(cfg.cloud.enabled);
-    library->set_source_factory([cloud, cloud_enabled, platform_sources = ports.source_factory](
-                                    std::string_view uri) -> std::shared_ptr<mpvx::LibrarySource> {
-        if (mpvx::is_gdrive_uri(uri)) return cloud_enabled->load() ? cloud->make_source(uri) : nullptr;  // roots kept, not scanned
-        return platform_sources ? platform_sources(uri) : nullptr;
-    });
-    library->set_mpv_handle_hook([cloud, protocols = ports.register_protocols](mpv_handle* h) {
-        cloud->register_gdrive(h, /*is_player=*/false);
-        if (protocols) protocols(h);
-    });
-#else
-    if (ports.source_factory) library->set_source_factory(ports.source_factory);
-    if (ports.register_protocols) library->set_mpv_handle_hook(ports.register_protocols);
 #endif
+#if MPVX_HAS_PLUGINS
+    // Before any mpv handle too, for the address types of plugins. No plugin runs yet.
+    std::shared_ptr<mpvx::app::PluginApp> plugins;
+    if (ports.plugins) {
+        mpvx::plugin::HostOptions options = *ports.plugins;
+        mpvx::app::use_profile(options, dirs, *config_store);
+#if MPVX_HAS_CLOUD
+        options.app_schemes.emplace_back("gdrive");
+#endif
+        plugins = mpvx::app::PluginApp::create({.player = player,
+                                                .library = library,
+                                                .queue = queue,
+                                                .config = config_store,
+                                                .options = std::move(options),
+                                                .default_root = []() { return mpvx::resolve_xdg_videos_dir(); }});
+    }
+#endif
+    // Library folders and addresses that aren't local files. Weak: the library must not keep alive
+    // what uses it.
+    library->set_source_factory([platform_sources = ports.source_factory
+#if MPVX_HAS_CLOUD
+                                 , cloud, cloud_enabled
+#endif
+#if MPVX_HAS_PLUGINS
+                                 , plugins_weak = std::weak_ptr(plugins)
+#endif
+    ](std::string_view uri) -> std::shared_ptr<mpvx::LibrarySource> {
+        std::shared_ptr<mpvx::LibrarySource> source;
+#if MPVX_HAS_CLOUD
+        if (mpvx::is_gdrive_uri(uri)) {
+            if (cloud_enabled->load()) source = cloud->make_source(uri);  // otherwise kept, but not scanned
+            return source;
+        }
+#endif
+#if MPVX_HAS_PLUGINS
+        if (const auto p = plugins_weak.lock()) source = p->make_source(uri);
+#endif
+        if (!source && platform_sources) source = platform_sources(uri);
+        return source;
+    });
+    const auto register_protocols = [platform_protocols = ports.register_protocols
+#if MPVX_HAS_CLOUD
+                                     , cloud
+#endif
+#if MPVX_HAS_PLUGINS
+                                     , plugins_weak = std::weak_ptr(plugins)
+#endif
+    ](mpv_handle* h, [[maybe_unused]] bool is_player) {
+#if MPVX_HAS_CLOUD
+        cloud->register_gdrive(h, is_player);
+#endif
+#if MPVX_HAS_PLUGINS
+        if (const auto p = plugins_weak.lock()) p->register_schemes(h, is_player);
+#endif
+        if (platform_protocols) platform_protocols(h);
+    };
+    library->set_mpv_handle_hook([register_protocols](mpv_handle* h) { register_protocols(h, /*is_player=*/false); });
     auto player_opts = mpvx::app::player_options(cfg, initial_state);
     if (ports.adjust_player_options) ports.adjust_player_options(player_opts);
-#if MPVX_HAS_CLOUD
-    player_opts.on_handle_created = [cloud, protocols = ports.register_protocols](mpv_handle* h) {
-        cloud->register_gdrive(h, /*is_player=*/true);
-        if (protocols) protocols(h);
-    };
-#else
-    player_opts.on_handle_created = ports.register_protocols;
-#endif
+    player_opts.on_handle_created = [register_protocols](mpv_handle* h) { register_protocols(h, /*is_player=*/true); };
     auto init_res = player->initialize(player_opts);
     if (!init_res.has_value()) {
         std::println(stderr, "[mpvx] Error: Could not initialize MPV core: {}", init_res.error().message);
@@ -149,6 +188,12 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             renderer_boot->finish_clean();
             (void)mpvx::write_file_atomic(state_path, mpvx::serialize_state(initial_state), /*durable=*/false);
         }
+#if MPVX_HAS_PLUGINS
+        if (plugins) {
+            plugins->begin_shutdown();
+            plugins->shutdown();
+        }
+#endif
 #if MPVX_HAS_CLOUD
         cloud->shutdown();
 #endif
@@ -180,11 +225,9 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         });
     };
 #if MPVX_HAS_PLUGINS
-    // Filled once the play path exists, as plugins use it. GUI thread only.
-    auto plugin_host = std::make_shared<std::shared_ptr<mpvx::plugin::PluginHost>>();
-    lib_callbacks.on_changed = [plugin_host]() {
-        slint::invoke_from_event_loop([plugin_host]() {
-            if (*plugin_host) (*plugin_host)->library_changed();
+    lib_callbacks.on_changed = [plugins_weak = std::weak_ptr(plugins)]() {
+        slint::invoke_from_event_loop([plugins_weak]() {
+            if (const auto p = plugins_weak.lock()) p->library_changed();
         });
     };
 #endif
@@ -205,7 +248,6 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
 
     // Watch queue, End-of-video HUD and Autoplay (docs/playlists-queue-spec.md §3, §4). mpvx owns
     // the queue; mpv only ever holds the current file. GUI-thread only.
-    auto queue = std::make_shared<mpvx::PlaybackQueue>();
     // Filled once start_playback exists: move through the queue (+1 Next, -1 Previous).
     auto queue_step = std::make_shared<std::function<void(int)>>();
     auto queue_wraps = [player]() { return player->loop_mode() == mpvx::LoopMode::Playlist; };
@@ -257,10 +299,6 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     auto config_persistence = std::make_shared<mpvx::app::ConfigPersistence>(config_store, library);
     config_store->on_dirty = [config_persistence]() { config_persistence->schedule(); };
 
-#if MPVX_HAS_PLUGINS
-    // Filled together with plugin_host.
-    auto plugins_ui = std::make_shared<std::shared_ptr<mpvx::app::PluginController>>();
-#endif
     // Settings › Cloud, folder browser, save dialog, transfers (docs/google-drive-spec.md §8.2).
     auto settings_holder = std::make_shared<std::weak_ptr<mpvx::app::SettingsController>>();
     mpvx::app::CloudControllerDeps cloud_deps{
@@ -291,11 +329,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             [settings_holder](std::string text) {
                 if (auto s = settings_holder->lock()) s->show_notice(std::move(text));
             },
-#if MPVX_HAS_CLOUD
-        .desktop_notify = [](const std::string& t, const std::string& b) { mpvx::cloud::desktop_notify(t, b); },
-#else
-        .desktop_notify = {},
-#endif
+        .desktop_notify = [](const std::string& t, const std::string& b) { mpvx::platform::desktop_notify("mpvx-transfer", t, b); },
         .window_unfocused =
             [ui_weak]() {
                 auto ui = ui_weak.lock();
@@ -326,9 +360,16 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             (void)player->set_loop_mode(mpvx::enum_cast<mpvx::LoopMode>(m));
         },
         .set_library_roots =
-            [library, ui_weak](const std::vector<std::string>& roots) {
+            [library, ui_weak
+#if MPVX_HAS_PLUGINS
+             , plugins
+#endif
+        ](const std::vector<std::string>& roots) {
                 library->set_roots(roots);
                 if (auto ui = ui_weak.lock()) (*ui)->set_library_root_missing(library->all_roots_missing());
+#if MPVX_HAS_PLUGINS
+                if (plugins) plugins->sources().roots_changed();
+#endif
             },
         .default_library_root = []() { return mpvx::resolve_xdg_videos_dir(); },
 #if MPVX_HAS_CLOUD
@@ -358,17 +399,30 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         .cloud_summary = {},
 #endif
 #if MPVX_HAS_PLUGINS
-        .plugins_summary = ports.plugins ? std::function<std::string()>([plugins_ui]() {
-            return *plugins_ui ? (*plugins_ui)->summary() : std::string();
-        }) : nullptr,
-        .plugins_opened = [plugins_ui]() {
-            if (*plugins_ui) (*plugins_ui)->page_opened();
+        .describe_plugin_root = [plugins](std::string_view uri) {
+            std::optional<mpvx::app::RootDescription> out;
+            if (plugins) out = plugins->sources().describe(uri);
+            return out;
         },
-        .config_replaced = [plugins_ui]() {
-            if (*plugins_ui) (*plugins_ui)->apply_config();
+        .plugins_summary = plugins ? std::function<std::string()>([plugins]() {
+            return plugins->controller() ? plugins->controller()->summary() : std::string();
+        }) : nullptr,
+        .plugins_opened = [plugins]() {
+            if (plugins && plugins->controller()) plugins->controller()->page_opened();
+        },
+        .browser_changed = [plugins]() {
+            if (plugins) plugins->browser_changed();
+        },
+        .config_replaced = [plugins]() {
+            if (!plugins) return;
+            if (plugins->controller()) plugins->controller()->apply_config();
+            plugins->sources().roots_changed();
         },
 #else
+        .describe_plugin_root = {},
         .plugins_summary = {},
+        .plugins_opened = {},
+        .browser_changed = {},
         .config_replaced = {},
 #endif
         .set_thumbnails_enabled =
@@ -478,8 +532,8 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
              },
 #if MPVX_HAS_PLUGINS
          .run_command =
-             [plugins_ui](const mpvx::app::CommandKey& command) {
-                 if (*plugins_ui) (*plugins_ui)->run_shortcut(command);
+             [plugins](const mpvx::app::CommandKey& command) {
+                 if (plugins && plugins->controller()) plugins->controller()->run_shortcut(command);
              },
 #endif
         });
@@ -502,7 +556,16 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         if (auto s = settings_weak.lock()) s->on_keymap_changed();
         refresh_playlist_hint();
     };
-    main_window->on_refresh_library_clicked([library]() { library->request_refresh(); });
+    main_window->on_refresh_library_clicked([library
+#if MPVX_HAS_PLUGINS
+                                             , plugins
+#endif
+    ]() {
+        library->request_refresh();
+#if MPVX_HAS_PLUGINS
+        if (plugins) plugins->sync(/*asked=*/true);
+#endif
+    });
 
     mpvx::app::apply_preferences(*main_window, cfg);
     mpvx::app::apply_session_defaults(*main_window, cfg);
@@ -522,8 +585,8 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     // Render tier (§3.2): chrome stays solid until the first frame confirms the renderer.
     std::function<void()> on_first_frame = [] {};
 #if MPVX_HAS_PLUGINS
-    on_first_frame = [plugin_host]() {
-        if (*plugin_host) (*plugin_host)->app_ready();
+    on_first_frame = [plugins]() {
+        if (plugins) plugins->app_ready();
     };
 #endif
     if (renderer_boot) {
@@ -801,9 +864,11 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         });
     };
 
+    // Subtitles next to a video that isn't a local file.
+    std::function<void()> load_remote_subtitles = []() {};
 #if MPVX_HAS_CLOUD
-    // Sidecar subtitles for Drive files (docs/google-drive-spec.md §5.8).
-    auto load_drive_sidecars = [cloud, player, active_media_path, config_store]() {
+    // Google Drive (docs/google-drive-spec.md §5.8).
+    load_remote_subtitles = [cloud, player, active_media_path, config_store]() {
         slint::invoke_from_event_loop([cloud, player, active_media_path, config_store]() {
             const std::string path = *active_media_path;
             if (!path.starts_with("gdrive://") || config_store->config().subtitles.auto_load == mpvx::SubAuto::No) return;
@@ -813,13 +878,24 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             });
         });
     };
-#else
-    auto load_drive_sidecars = []() {};
 #endif
-    // A failed open (mpv END_FILE with an error): the Drive layer knows the precise reason (§5.6).
+#if MPVX_HAS_PLUGINS
+    if (plugins) {
+        load_remote_subtitles = [plugins, active_media_path, player_weak = std::weak_ptr(player), others = load_remote_subtitles]() {
+            others();
+            slint::invoke_from_event_loop([plugins, active_media_path, player_weak]() {
+                plugins->sources().load_subtitles(*active_media_path, player_weak, [active_media_path]() { return *active_media_path; });
+            });
+        };
+    }
+#endif
+    // A failed open (mpv END_FILE with an error): Drive or the plugin knows the precise reason (§5.6).
     callbacks.on_error = [settings_weak, active_media_path, ui_weak, player, mini, publish_playing
 #if MPVX_HAS_CLOUD
                           , cloud
+#endif
+#if MPVX_HAS_PLUGINS
+                          , plugins
 #endif
     ](const std::string& err) {
         slint::invoke_from_event_loop([=]() {
@@ -836,7 +912,11 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
                 }
             }
 #endif
-            if (auto s = settings_weak.lock()) s->show_notice(msg);
+            bool explained = false;
+#if MPVX_HAS_PLUGINS
+            explained = plugins && plugins->sources().explain_error(*active_media_path);
+#endif
+            if (auto s = settings_weak.lock(); s && !explained) s->show_notice(msg);
             publish_playing();
             // Nothing left to watch: back to the library instead of a blank player (the toast
             // says why). A file started since then is opening, so it stays put.
@@ -847,8 +927,8 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         });
     };
 
-    callbacks.on_file_loaded = [ui_weak, renderer, load_drive_sidecars](const std::string& /*file*/) {
-        load_drive_sidecars();
+    callbacks.on_file_loaded = [ui_weak, renderer, load_remote_subtitles](const std::string& /*file*/) {
+        load_remote_subtitles();
         // Loading a file ends the previous one (END_FILE -> Idle -> suspend_output()), so
         // frame delivery must resume for every newly loaded file. video-out-params alone is
         // not enough: mpv deduplicates property changes, so a next file with the same
@@ -990,11 +1070,16 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             hook();
         });
     }
-    if (ports.player_view_changed) {
-        main_window->on_view_mode_changed([hook = ports.player_view_changed](AppViewMode mode) {
-            hook(mode == AppViewMode::Player);
-        });
-    }
+    main_window->on_view_mode_changed([hook = ports.player_view_changed
+#if MPVX_HAS_PLUGINS
+                                       , plugins
+#endif
+    ](AppViewMode mode) {
+        if (hook) hook(mode == AppViewMode::Player);
+#if MPVX_HAS_PLUGINS
+        if (plugins && mode == AppViewMode::Picker) plugins->sync(/*asked=*/false);
+#endif
+    });
 
     player->set_callbacks(std::move(callbacks));
 
@@ -1383,11 +1468,11 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         start_playback(target, StartOptions{.resume = true, .queue = mpvx::app::sibling_queue(target, {})});
     };
 
-    std::function<bool(const std::string&)> open_plugin_link;
+    main_window->on_open_url_submitted([start_playback, cloud_controller, settings_weak
 #if MPVX_HAS_PLUGINS
-    open_plugin_link = [plugins_ui](const std::string& url) { return *plugins_ui && (*plugins_ui)->open_link(url); };
+                                        , plugins
 #endif
-    main_window->on_open_url_submitted([start_playback, cloud_controller, settings_weak, open_plugin_link](slint::SharedString url) {
+    ](slint::SharedString url) {
         std::string target(url);
         while (!target.empty() && (target.back() == ' ' || target.back() == '\n')) target.pop_back();
         while (!target.empty() && target.front() == ' ') target.erase(0, 1);
@@ -1398,8 +1483,13 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             })) {
             return;
         }
-        if (open_plugin_link && open_plugin_link(target)) return;
-        start_playback(target, StartOptions{.resume = true, .queue = mpvx::app::lone_queue(target, {})});
+        auto play = [start_playback, target]() {
+            start_playback(target, StartOptions{.resume = true, .queue = mpvx::app::lone_queue(target, {})});
+        };
+#if MPVX_HAS_PLUGINS
+        if (plugins) return plugins->open_link(target, std::move(play));
+#endif
+        play();
     });
 
     main_window->on_open_file_clicked([start_playback, library, ui_weak]() {
@@ -1595,59 +1685,46 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     };
 #if MPVX_HAS_PLUGINS
     // What a plugin asks for takes the same way as the user's own click.
-    if (ports.plugins) {
-        mpvx::plugin::AppBridge bridge;
-        mpvx::app::bridge_player(bridge, player);
-        mpvx::app::bridge_queue(
-            bridge, queue,
-            mpvx::app::PluginActions{
-                .stop =
-                    [ui_weak]() {
-                        if (auto ui = ui_weak.lock()) (*ui)->invoke_stop_clicked();
-                    },
-                .step = [queue_step](int by) { (*queue_step)(by); },
-                .open =
-                    [start_playback](const std::string& path, const std::string& title) {
-                        const bool web = path.starts_with("https://") || path.starts_with("http://");
-                        start_playback(path, StartOptions{.resume = true,
-                                                          .queue = web ? mpvx::app::lone_queue(path, title)
-                                                                       : mpvx::app::sibling_queue(path, title)});
-                    },
-                .queue_edited = [sync_queue_ui]() { (*sync_queue_ui)(); },
-            },
-            [](std::function<void()> fn) { slint::invoke_from_event_loop(std::move(fn)); });
-        mpvx::app::bridge_library(bridge, library);
-        bridge.open_url = [library](const std::string& url) { library->open_path(url); };
-        bridge.notice = [settings_weak, plugin_host](mpvx::plugin::PluginNotice notice) {
-            slint::invoke_from_event_loop([settings_weak, plugin_host, notice = std::move(notice)]() {
-                auto s = settings_weak.lock();
-                if (!s) return;
-                if (!notice.can_restart) return s->show_notice(notice.text);
-                s->show_action_toast(notice.text, "Restart", [plugin_host, id = notice.id]() {
-                    if (*plugin_host) (*plugin_host)->restart(id);
-                });
-            });
-        };
-        mpvx::plugin::HostOptions options = *ports.plugins;
-        mpvx::app::use_profile(options, dirs, *config_store);
-        *plugin_host = mpvx::plugin::PluginHost::create(std::move(options), std::move(bridge));
-        player->set_media_observer([host = *plugin_host]() { host->media_changed(); });
-        *plugins_ui = mpvx::app::PluginController::install(
-            main_window, *plugin_host, config_store,
-            {.pick =
-                 [library](bool folder, std::function<void(mpvx::DialogResult)> done) {
-                     auto on_gui = [done = std::move(done)](mpvx::DialogResult result) {
-                         slint::invoke_from_event_loop([done, result = std::move(result)]() { done(result); });
-                     };
-                     if (folder) return library->open_external_folder_dialog(std::move(on_gui));
-                     library->open_media_file_dialog({.title = "Choose a Program", .directory = false, .start_dir = "/usr/bin", .filters = {}}, std::move(on_gui));
-                 },
-             .open_url = [library](const std::string& url) { library->open_path(url); },
+    if (plugins) {
+        plugins->connect(
+            main_window,
+            {.actions =
+                 {.stop =
+                      [ui_weak]() {
+                          if (auto ui = ui_weak.lock()) (*ui)->invoke_stop_clicked();
+                      },
+                  .step = [queue_step](int by) { (*queue_step)(by); },
+                  .open =
+                      [start_playback](const std::string& path, const std::string& title) {
+                          const bool web = path.starts_with("https://") || path.starts_with("http://");
+                          start_playback(path, StartOptions{.resume = true,
+                                                            .queue = web ? mpvx::app::lone_queue(path, title)
+                                                                         : mpvx::app::sibling_queue(path, title)});
+                      },
+                  .queue_edited = [sync_queue_ui]() { (*sync_queue_ui)(); }},
              .notice =
                  [settings_weak](const std::string& text) {
                      if (auto s = settings_weak.lock()) s->show_notice(text);
                  },
+             .toast =
+                 [settings_weak](const std::string& text, const std::string& button, std::function<void()> fn) {
+                     if (auto s = settings_weak.lock()) s->show_action_toast(text, button, std::move(fn));
+                 },
+             .open_settings =
+                 [settings_weak]() {
+                     if (auto s = settings_weak.lock()) s->open(mpvx::SettingsPage::Plugins);
+                 },
+             .folders_changed =
+                 [settings_weak]() {
+                     if (auto s = settings_weak.lock()) s->library_roots_described();
+                 },
              .current_path = [active_media_path]() { return *active_media_path; },
+             .play = [play_uri](const std::string& uri) { (*play_uri)(uri); },
+             .unfocused =
+                 [ui_weak]() {
+                     auto ui = ui_weak.lock();
+                     return ui && (*ui)->window().is_minimized();
+                 },
              .commands_changed =
                  [settings_weak](std::vector<mpvx::app::CommandKey> commands) {
                      if (auto s = settings_weak.lock()) s->keybinds().set_commands(std::move(commands));
@@ -1780,11 +1857,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     std::println("[mpvx] Window closed, shutting down...");
 #if MPVX_HAS_PLUGINS
     // First, so that nothing below waits for a plugin.
-    if (*plugin_host) {
-        (*plugin_host)->begin_shutdown();
-        player->set_media_observer({});
-        (*plugins_ui)->detach();
-    }
+    if (plugins) plugins->begin_shutdown();
 #endif
     flush_progress_and_frame(true);
     // A pending debounce and the remembered state go out before T3's own shutdown flush.
@@ -1811,9 +1884,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
 #endif
 
 #if MPVX_HAS_PLUGINS
-    if (*plugin_host) (*plugin_host)->shutdown();
-    plugins_ui->reset();
-    plugin_host->reset();
+    if (plugins) plugins->shutdown();
 #endif
 
     // These own each other through their callbacks. Android calls run() again in the same process

@@ -47,10 +47,15 @@ struct ManifestError {
 // The same, but returns everything that is wrong with it; the manifest is only usable if that's nothing.
 [[nodiscard]] std::vector<ManifestError> check_package(const std::filesystem::path& folder, Manifest& manifest);
 
+// The `fields` of ui.form: like settings, without folders, programs and buttons, but with the kind
+// "checklist" (§10.4). The error names the field.
+[[nodiscard]] std::expected<std::vector<FormField>, ManifestError> parse_form(std::string_view json);
+
 // SemVer 2.0 precedence: <0, 0 or >0. nullopt if either isn't a semantic version.
 [[nodiscard]] std::optional<int> compare_versions(std::string_view a, std::string_view b);
 
 [[nodiscard]] bool is_plugin_id(std::string_view s) noexcept;     // [a-z][a-z0-9-]{1,31}
+[[nodiscard]] bool is_command_id(std::string_view s) noexcept;    // [a-z][a-z0-9-]{0,23}
 [[nodiscard]] bool is_host_name(std::string_view s) noexcept;     // lowercase, at least two labels, no IP address
 [[nodiscard]] bool is_host_pattern(std::string_view s) noexcept;  // the same, or "*." and one of those
 // `host` in any case. "*.example.com" covers every depth below example.com, but not itself.

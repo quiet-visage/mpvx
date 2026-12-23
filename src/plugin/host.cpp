@@ -35,7 +35,6 @@ constexpr auto kLibraryInterval = 2s;      // between two library.changed
 constexpr int kMaxMissedDeadlines = 3;
 
 constexpr std::size_t kMaxLogLine = 2000;  // characters
-constexpr auto kLogInterval = 200ms;       // how often the app hears of new log lines
 
 // An app that has no player, or not everything yet.
 [[nodiscard]] AppBridge complete(AppBridge app) {
@@ -61,8 +60,13 @@ constexpr auto kLogInterval = 200ms;       // how often the app hears of new log
     fill(app.library, [](const LibraryQuery&) { return LibraryPage{}; });
     fill(app.open_media, [](const std::string&) -> Result<std::shared_ptr<RangeReader>> { return fail(ErrorCode::Unavailable, "The video can't be read."); });
     fill(app.add_subtitles, [](NewSubtitles) {});
+    fill(app.library_roots, [] { return std::vector<std::string>{}; });
+    fill(app.change_library_roots, [](std::vector<std::string>, std::vector<std::string>) {});
+    fill(app.sources_changed, [] {});
+    fill(app.metered, [] { return false; });
     fill(app.open_url, [](std::string) {});
     fill(app.notice, [](PluginNotice) {});
+    fill(app.notify, [](std::string, std::string) {});
     return app;
 }
 
@@ -111,8 +115,15 @@ Host::Host(HostOptions options, AppBridge app)
     , store_(options_.data_dir / "plugins")
     , packages_(IndexClient(options_.fetch ? options_.fetch : https_fetch(&quitting_), options_.index_keys.empty() ? index_keys() : options_.index_keys,
                             options_.state_dir / "plugins-index.json"),
-                store_, {options_.launcher, options_.bwrap}, &quitting_) {
+                store_, {options_.launcher, options_.bwrap}, &quitting_)
+    , cookies_([this](std::function<void()> fn) { loop_.post(std::move(fn)); }, options_.time_scale) {
     gate_->host = this;
+    hub_ = std::make_unique<RemoteHub>(
+        RemoteHub::Options{options_.cache_dir / "plugins", options_.app_schemes, options_.allow_loopback_http, options_.time_scale},
+        [this](const std::string& id, std::string method, Json params, Ms deadline, const std::atomic<bool>* cancel) {
+            return ask_and_wait(id, std::move(method), std::move(params), deadline, cancel);
+        },
+        [this](const std::string& id) { loop_.post([this, id] { needed(id); }); });
     loop_.post([this] { load(); });
 }
 
@@ -199,7 +210,11 @@ void Host::set_on_changed(std::function<void()> fn) {
 std::vector<PluginView> Host::plugins() const {
     std::lock_guard lock(views_mutex_);
     std::vector<PluginView> out;
-    for (const auto& [id, p] : published_) out.push_back(p.view);
+    for (const auto& [id, p] : published_) {
+        out.push_back(p.view);
+        out.back().page = p.page;
+        out.back().own_page = p.view.own_page || !p.page.empty();
+    }
     return out;
 }
 
@@ -223,6 +238,9 @@ std::vector<std::string> Host::problems(std::string_view id) const {
 void Host::begin_shutdown() {
     quitting_ = true;
     cancel_check_ = true;
+    if (Secrets* const s = secrets_ready_.load()) s->quit();
+    cookies_.quit();
+    hub_->close();
     std::lock_guard lock(app_mutex_);
     app_gone_ = true;
 }
@@ -252,6 +270,8 @@ void Host::shutdown() {
     installs_.stop();
     reader_.stop();
     worker_.stop();
+    if (Secrets* const s = secrets_ready_.load()) s->stop();
+    cookies_.stop();
     loop_.stop();
 }
 
@@ -290,7 +310,72 @@ void Host::load() {
         return instance_->prepare(".subtitles").transform([this](const fs::path& folder) { return folder / instance_->id(); });
     };
     media_ = std::make_unique<MediaAccess>(app_.open_media, subtitles, to_reader, to_loop);
-    api_ = std::make_unique<ApiContext>(ApiContext{app_, watch_, *items_, [this] { refresh_player(); }, to_loop, to_worker, to_reader, *media_});
+    sync_ = std::make_unique<RemoteSync>(RemoteSync::Deps{
+        .app = app_,
+        .hub = *hub_,
+        .post = [this, to_loop](Loop::Task task) { to_loop([this, task = std::move(task)] { with_app(task); }); },
+        .read = to_reader,
+        .after = [this](Ms delay, Loop::Task task) {
+            return loop_.at(Loop::Clock::now() + scaled(delay), [this, task = std::move(task)] { with_app(task); });
+        },
+        .cancel = [this](Loop::TimerId timer) { loop_.cancel(timer); },
+        .now = [] { return Loop::Clock::now(); },
+        .ask = [this](const std::string& id, std::string method, Json params, Ms deadline, OnReply reply) {
+            const auto it = sessions_.find(id);
+            if (it == sessions_.end() || !it->second->run || !it->second->run->ready) return;  // stopped() follows, or was there
+            ask(*it->second->run, std::move(method), std::move(params), [this, reply = std::move(reply)](Result<Json> r) {
+                with_app([&] { reply(std::move(r)); });
+            }, deadline);
+        },
+        .suggested = [this](const std::string& id) { return record(id).suggested; },
+        .remember = [this](const std::string& id, std::vector<std::string> added) {
+            save([id, added = std::move(added)](PluginsFile& f) {
+                for (const std::string& uri : added) {
+                    if (!std::ranges::contains(f.plugins[id].suggested, uri)) f.plugins[id].suggested.push_back(uri);
+                }
+            });
+        },
+    });
+    sign_in_ = std::make_unique<SignIn>(loop_, options_.time_scale);
+    const fs::path secrets_file = options_.state_dir / "plugin-secrets.json";
+    secrets_ = std::make_unique<Secrets>(Secrets::Deps{
+        .file = secrets_file,
+        .open = [secrets_file, in_file = options_.secrets_in_file] { return open_secret_store(secrets_file, in_file); },
+        .post = to_loop,
+        .in_file = [this] {
+            secrets_in_file_ = true;
+            for (const auto& [id, s] : sessions_) publish(*s);
+        },
+        .locked = [this] { with_app([this] { app_.notice({"", "Unlock your keyring to continue.", false}); }); },
+    });
+    secrets_ready_ = secrets_.get();
+    if (quitting_) secrets_->quit();
+    api_ = std::make_unique<ApiContext>(ApiContext{
+        .app = app_,
+        .watch = watch_,
+        .items = *items_,
+        .refresh_player = [this] { refresh_player(); },
+        .post = to_loop,
+        .work = to_worker,
+        .read = to_reader,
+        .media = *media_,
+        .sync = *sync_,
+        .dialogs = dialogs_,
+        .jobs = jobs_,
+        .secrets = *secrets_,
+        .sign_in = *sign_in_,
+        .cookies = cookies_,
+        .browser = [this] { return browser_; },
+        .granted = [this](const std::string& id, const std::string& grant) { return std::ranges::contains(record(id).cookies, grant); },
+        .grant = [this](const std::string& id, std::string grant) {
+            save([id, grant = std::move(grant)](PluginsFile& f) {
+                if (auto& all = f.plugins[id].cookies; !std::ranges::contains(all, grant)) all.push_back(grant);
+            });
+            if (const auto it = sessions_.find(id); it != sessions_.end()) publish(*it->second);
+        },
+        .set_page = [this](const std::string& id, std::vector<PageSection> page) { set_page(id, std::move(page)); },
+        .changed_soon = [this] { changed_soon(); },
+    });
 
     if (options_.dev) (void)add(options_.dev->folder, PluginOrigin::Development);
     const auto ids_in = [](const fs::path& parent) {
@@ -310,6 +395,12 @@ void Host::load() {
     }
     for (const std::string& id : ids_in(options_.data_dir / "plugins")) add_installed(id);
     if (auto saved = packages_.client().saved()) use_index(std::move(*saved));  // before anything on it starts
+    // The user's folders of plugins that are gone (§12.3).
+    for (const SchemeRule& rule : scheme_table().rules()) {
+        if (sessions_.contains(rule.owner) || std::ranges::contains(options_.app_schemes, rule.scheme)) continue;
+        (void)hub_->provider(rule.owner)->set_presence(RemotePresence::NotInstalled);
+    }
+    with_app([this] { app_.sources_changed(); });
     activate_wanted();
     with_app([this] { refresh_player(); });
     changed();
@@ -360,6 +451,9 @@ void Host::use_manifest(Session& s, const std::expected<Manifest, ManifestError>
     }
     s.manifest = *m;
     evaluate(s);
+    if (m->has(Permission::BrowserCookies) && !is_shipped(s.origin, s.id)) {  // E-93
+        return broken(BlockReason::BadPackage, "Only plugins that come with mpvx can use your browser's sign-ins.");
+    }
     SchemeTable table = scheme_table();
     for (const SchemeRule& rule : m->schemes) {
         if (table.add(rule)) continue;
@@ -371,6 +465,8 @@ void Host::use_manifest(Session& s, const std::expected<Manifest, ManifestError>
     s.defect = BlockReason::None;
     if (m->schemes.empty()) return;
     install_scheme_table(std::move(table));
+    hub_->provider(s.id)->use_manifest(m->name, m->stream_hosts);
+    if (const auto r = hub_->schemes_changed(); !r) problem(s, r.error().message);
     if (s.origin == PluginOrigin::Development) return;  // lasts for this run
     save([rules = m->schemes](PluginsFile& f) {
         for (const SchemeRule& rule : rules) {
@@ -392,6 +488,7 @@ bool Host::wanted(const Session& s) const {
     if (!app_ready_ || !s.manifest) return false;
     const auto record = file_.plugins.find(s.id);
     return s.manifest->activates_on("startup") || (record != file_.plugins.end() && record->second.autostart) ||
+           (s.manifest->activates_on("scheme") && needed_.contains(s.id)) ||
            (file_opened_ && s.manifest->activates_on("player"));
 }
 
@@ -664,7 +761,7 @@ void Host::open_channel(const std::shared_ptr<Run>& run) {
     h.on_notification = [this, w](Notification n) {
         if (const auto alive = w.lock()) on_notification(alive, std::move(n));
     };
-    h.on_cancel = [](const RequestId&) {};  // every method so far is answered at once
+    h.on_cancel = [this, id = run->session->id](const RequestId& request) { dialogs_.cancel(id, request); };  // nothing else waits for the user
     h.on_log = [this, r](std::string_view text) { say(*r->session, text); };
     h.on_invalid = [this, r](std::string_view text) { problem(*r->session, std::format("sent an invalid message: {}", text)); };
     h.on_fault = [this, r](std::string_view reason) { fault(*r, std::string(reason)); };
@@ -710,7 +807,10 @@ void Host::initialized(Run& run, const Json& result) {
         if (const auto out = watch_.current(e, now)) send_event(run, *out);
     }
     arm_ping(run);
-    for (Waiting& w : std::exchange(s.waiting, {})) send_command(run, std::move(w));
+    for (const Waiting& w : std::exchange(s.waiting, {})) {
+        loop_.cancel(w.timer);
+        w.send(run);
+    }
 }
 
 void Host::subscribe(Run& run, const std::vector<std::string>& events) {
@@ -785,7 +885,7 @@ void Host::on_request(const std::shared_ptr<Run>& run, Request r) {
     if (!run->ready) {
         return run->channel->reply(r.id, fail(ErrorCode::NotNow, "Answer \"initialize\" first."));
     }
-    run_method(run, r.method, std::move(r.params), [w = std::weak_ptr(run), id = r.id, uncounted = r.method == "player.read"](const Result<Json>& outcome) {
+    run_method(run, r.method, std::move(r.params), r.id, [w = std::weak_ptr(run), id = r.id, uncounted = r.method == "player.read"](const Result<Json>& outcome) {
         const auto alive = w.lock();
         if (!alive) return;
         alive->uncounted = uncounted;
@@ -796,7 +896,8 @@ void Host::on_request(const std::shared_ptr<Run>& run, Request r) {
 
 void Host::on_notification(const std::shared_ptr<Run>& run, Notification n) {
     if (!run->ready) return;
-    run_method(run, n.method, std::move(n.params), [this, w = std::weak_ptr(run), method = n.method](const Result<Json>& outcome) {
+    if (n.method == "library.page") return problem(*run->session, "sent \"library.page\" as a notification. Its answer tells when to send the next page.");  // E-14
+    run_method(run, n.method, std::move(n.params), std::nullopt, [this, w = std::weak_ptr(run), method = n.method](const Result<Json>& outcome) {
         const auto alive = w.lock();
         if (outcome || !alive) return;
         const auto code = outcome.error().code;
@@ -809,12 +910,12 @@ void Host::on_notification(const std::shared_ptr<Run>& run, Notification n) {
     });
 }
 
-void Host::run_method(const std::shared_ptr<Run>& run, std::string_view method, Json params, OnReply reply) {
+void Host::run_method(const std::shared_ptr<Run>& run, std::string_view method, Json params, std::optional<RequestId> request, OnReply reply) {
     Session& s = *run->session;
     const auto autostart = [this, id = s.id](bool on) { save([id, on](PluginsFile& f) { f.plugins[id].autostart = on; }); };
     const std::size_t unread = run->process ? run->process->uncounted() : 0;
     const bool open = with_app([&] {
-        dispatch(*api_, method, {s.manifest->permissions, std::move(params), reply, autostart, s.id, s.manifest->name, s.usage, unread});
+        dispatch(*api_, method, {s.manifest->permissions, std::move(params), reply, autostart, s.id, s.manifest->name, s.usage, unread, run->commands > 0, &*s.manifest, std::move(request)});
     });
     if (!open) reply(std::unexpected(closing()));
 }
@@ -949,6 +1050,16 @@ void Host::retire(Session& s) {
     for (Loop::TimerId* timer : {&run->tick, &run->ping, &run->step}) loop_.cancel(std::exchange(*timer, 0));
     ending_.push_back(run);
     run->channel->close(fail(ErrorCode::Unavailable, "The plugin has stopped.").error());
+    // Not from here: a plugin's call into the app may still be running.
+    if (s.manifest && !s.manifest->schemes.empty()) loop_.post([this, id = s.id] { with_app([&] { sync_->stopped(id); }); });
+    dialogs_.close(s.id);
+    if (sign_in_) sign_in_->cancel(s.id);
+    bool shown = jobs_.forget(s.id);
+    {
+        std::lock_guard lock(views_mutex_);
+        shown = !std::exchange(published_[s.id].page, {}).empty() || shown;
+    }
+    if (shown) changed_soon();
 }
 
 void Host::finish_if_idle() {
@@ -970,12 +1081,7 @@ void Host::say(const Session& s, std::string_view line) {
         log.push_back(std::move(text));
         if (log.size() > kMaxLogLines) log.pop_front();
     }
-    if (changed_soon_ == 0) {
-        changed_soon_ = loop_.at(Loop::Clock::now() + kLogInterval, [this] {
-            changed_soon_ = 0;
-            changed();
-        });
-    }
+    changed_soon();
 }
 
 void Host::problem(const Session& s, std::string_view text) {
@@ -1002,6 +1108,7 @@ void Host::trace(const Run& run, std::string_view arrow, std::string_view line) 
 }
 
 void Host::publish(const Session& s) {
+    set_presence(s);
     PluginView v;
     v.id = s.id;
     v.name = s.manifest ? s.manifest->name : s.id;
@@ -1015,6 +1122,7 @@ void Host::publish(const Session& s) {
         v.settings = s.settings.settings;
         v.actions = s.manifest->commands;
         v.links = s.manifest->links;
+        v.own_page = s.manifest->activates_on("settings");
     }
     v.source = record(s.id).repo;
     v.update = s.offer;
@@ -1029,6 +1137,10 @@ void Host::publish(const Session& s) {
     v.reason = v.state == PluginState::Blocked ? s.reason : BlockReason::None;
     v.message = s.message;
     v.commands = s.commands;
+    v.secrets_in_file = secrets_in_file_ && s.manifest && s.manifest->has(Permission::Secrets);
+    for (const std::string& grant : record(s.id).cookies) {
+        if (std::string site = grant.substr(0, grant.find(' ')); !std::ranges::contains(v.sites, site)) v.sites.push_back(std::move(site));
+    }
     {
         std::lock_guard lock(views_mutex_);
         published_[s.id].view = std::move(v);

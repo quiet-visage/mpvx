@@ -41,6 +41,7 @@ public:
     void unwatch(int fd);  // before closing it; also from inside its own callback
     TimerId at(Time when, Task task);
     void cancel(TimerId id);  // 0 and timers that ran already are ignored
+    [[nodiscard]] TimerId next_timer() const noexcept { return next_timer_; }  // what at() will return
 
 private:
     void run();

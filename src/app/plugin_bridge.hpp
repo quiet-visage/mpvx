@@ -25,6 +25,9 @@ void bridge_library(plugin::AppBridge& bridge, const std::shared_ptr<LibraryServ
 // Where the user's plugins are, and what config.toml says about them.
 void use_profile(plugin::HostOptions& options, const platform::AppDirs& dirs, const ConfigStore& config);
 
+// The browser whose sign-ins plugins may ask for (docs/plugin-system-spec.md §10.9).
+[[nodiscard]] plugin::BrowserSignIn browser_sign_in(const ConfigStore& config);
+
 // What a plugin's request does, on the GUI thread: the same as the user's own click.
 struct PluginActions {
     std::function<void()> stop;

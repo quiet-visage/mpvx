@@ -207,3 +207,28 @@ TEST_CASE("The installed scheme table replaces the built-in one", "[plugin][sche
     mpvx::install_scheme_table(SchemeTable::builtin());
     REQUIRE_FALSE(mpvx::scheme_table().known_scheme("foo://s/home"));
 }
+
+TEST_CASE("SchemeTable: from a history key back to a file, and addresses from IDs", "[plugin][scheme]") {
+    SchemeTable t = SchemeTable::builtin();
+    REQUIRE(t.parse_history_key("gdrive:abc") == RemoteUri{RemoteUriKind::File, "gdrive", "", "abc"});
+    for (const char* bad : {"gdrive:", "gdrive:a/b", "gdrive", "", "other:abc", "gdrive:a:b", "/home/a.mkv"}) {
+        INFO(bad);
+        REQUIRE_FALSE(t.parse_history_key(bad));
+    }
+    REQUIRE(t.file_uri("gdrive", "1", "abc") == "gdrive://1/file/abc");
+    REQUIRE(t.folder_uri("gdrive", "1", "abc") == "gdrive://1/folder/abc");
+    REQUIRE(t.file_uri("other", "1", "abc").empty());
+    REQUIRE(t.owner("gdrive://1/file/abc") == "gdrive");
+    REQUIRE(t.owner("gdrive:abc") == "gdrive");
+    for (const char* unknown : {"gdrive", "gdriv:abc", "/home/a.mkv", ""}) REQUIRE(t.owner(unknown).empty());
+
+    for (const char* form : {"foo:{space}:{id}", "foo:{id}:{space}", "foo:x-{space}-{id}.y", "foo:{space}-{id}"}) {
+        INFO(form);
+        REQUIRE(t.add({"foo", "foo://{space}/f/{id}", "foo://{space}/d/{id}", {}, form, "foo"}));
+        const auto key = t.history_key("foo://s/f/abc");
+        REQUIRE(key);
+        REQUIRE(t.parse_history_key(*key) == RemoteUri{RemoteUriKind::File, "foo", "s", "abc"});
+    }
+    REQUIRE(t.add({"foo", "foo://{space}/f/{id}", "foo://{space}/d/{id}", {}, "foo:{space}{id}", "foo"}));
+    REQUIRE_FALSE(t.parse_history_key("foo:sabc"));  // nobody can tell where the ID starts
+}

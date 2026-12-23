@@ -26,6 +26,8 @@ struct PluginRecord {
     std::string repo;                   // "owner/repo"
     std::int64_t repository{0};         // GitHub's number for it, if not listed
     std::vector<std::string> approved;  // what the user agreed to: approval_of()
+    std::vector<std::string> suggested;  // library folders it has added once (§9.1)
+    std::vector<std::string> cookies;    // cookie_grant()s of the user (§10.9)
     friend bool operator==(const PluginRecord&, const PluginRecord&) = default;
 };
 struct PluginsFile {

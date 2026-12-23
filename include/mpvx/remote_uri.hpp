@@ -57,6 +57,13 @@ public:
     [[nodiscard]] std::optional<RemoteUri> parse(std::string_view uri) const;
     [[nodiscard]] bool is_library_root(std::string_view uri) const;                    // Folder or Root
     [[nodiscard]] std::optional<std::string> history_key(std::string_view uri) const;  // File only
+    // The file that a history key names. `space` is empty if the rule's keys don't have it.
+    [[nodiscard]] std::optional<RemoteUri> parse_history_key(std::string_view key) const;
+    // The address of a file or folder; "" for an unknown scheme.
+    [[nodiscard]] std::string file_uri(std::string_view scheme, std::string_view space, std::string_view id) const;
+    [[nodiscard]] std::string folder_uri(std::string_view scheme, std::string_view space, std::string_view id) const;
+    // The plugin that an address or a history key belongs to; "" for an unknown scheme.
+    [[nodiscard]] std::string_view owner(std::string_view uri_or_key) const noexcept;
     [[nodiscard]] std::span<const SchemeRule> rules() const noexcept { return rules_; }
 
 private:

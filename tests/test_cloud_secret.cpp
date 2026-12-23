@@ -49,6 +49,31 @@ TEST_CASE("FileSecretStore: 0600, atomic replace, CRUD", "[cloud][secret]") {
     REQUIRE((st.st_mode & 0777) == 0600);
 }
 
+TEST_CASE("FileSecretStore: two stores on one file, large entries, and a damaged file", "[cloud][secret]") {
+    test::TempDir tmp("secrets-shared");
+    const auto path = tmp.path / "s.json";
+    FileSecretStore a(path), b(path);  // as in two windows
+    {
+        const auto fill = [](FileSecretStore& s, const std::string& kind) {
+            for (int i = 0; i < 30; ++i) (void)s.put(kind, std::to_string(i), "x", "");
+        };
+        std::jthread one(fill, std::ref(a), "one"), two(fill, std::ref(b), "two");
+    }
+    REQUIRE(a.keys("one")->size() == 30);
+    REQUIRE(a.keys("two")->size() == 30);
+    REQUIRE(a.keys("three")->empty());
+
+    const std::string large(16u << 10, '\x01');  // 6 bytes each in JSON
+    for (int i = 0; i < 64; ++i) REQUIRE(a.put("large", std::to_string(i), large, ""));
+    REQUIRE(b.get("large", "63") == large);
+    REQUIRE(b.get("one", "0") == "x");
+
+    std::ofstream(path) << "{\"version\":1,\"items\":[{";
+    REQUIRE(a.get("one", "0").error().code != ErrorCode::NotFound);
+    REQUIRE_FALSE(a.put("one", "0", "y", ""));  // it doesn't replace what it can't read
+    REQUIRE(test::read_text(path).ends_with("[{"));
+}
+
 TEST_CASE("write_private_file_atomic creates 0600 files", "[cloud][secret]") {
     test::TempDir tmp("private");
     const auto p = tmp.path / "x.json";
@@ -265,8 +290,49 @@ TEST_CASE("DbusSecretStore against a fake Secret Service", "[cloud][secret]") {
     REQUIRE(fake.prompts);
     REQUIRE(notified == 2);  // waiting, then done
 
+    REQUIRE(store.keys(kSecretClient) == std::vector<std::string>{"cid"});
+    REQUIRE(store.keys("other")->empty());
+
     REQUIRE(store.erase(kSecretRefresh, "acct"));
     REQUIRE(store.get(kSecretRefresh, "acct").error().code == ErrorCode::NotFound);
+}
+
+TEST_CASE("DbusSecretStore: a call that waits can be cancelled", "[cloud][secret]") {
+    // A keyring that never answers.
+    int fds[2];
+    REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, fds) == 0);
+    sd_bus* silent = nullptr;
+    sd_id128_t id{};
+    REQUIRE(sd_id128_randomize(&id) >= 0);
+    REQUIRE(sd_bus_new(&silent) >= 0);
+    REQUIRE(sd_bus_set_fd(silent, fds[0], fds[0]) >= 0);
+    REQUIRE(sd_bus_set_server(silent, 1, id) >= 0);
+    REQUIRE(sd_bus_set_anonymous(silent, 1) >= 0);
+    REQUIRE(sd_bus_add_filter(silent, nullptr, [](sd_bus_message*, void*, sd_bus_error*) { return 1; }, nullptr) >= 0);
+    REQUIRE(sd_bus_start(silent) >= 0);
+    std::atomic<bool> stop{false}, over{false};
+    std::jthread server([&] {
+        while (!over) {
+            (void)sd_bus_process(silent, nullptr);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    DbusSecretStore store([&]() -> sd_bus* {
+        sd_bus* cli = nullptr;
+        if (sd_bus_new(&cli) < 0 || sd_bus_set_fd(cli, fds[1], fds[1]) < 0 || sd_bus_start(cli) < 0) return nullptr;
+        return cli;
+    });
+    store.cancelled = [&] { return stop.load(); };
+    std::jthread quit([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        stop = true;
+    });
+    const auto began = std::chrono::steady_clock::now();
+    REQUIRE(store.get("kind", "key").error().code == ErrorCode::Cancelled);
+    REQUIRE(std::chrono::steady_clock::now() - began < std::chrono::seconds(2));
+    over = true;
+    server.join();
+    sd_bus_unref(silent);
 }
 
 #endif

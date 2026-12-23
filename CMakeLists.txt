@@ -202,6 +202,7 @@ set(MPVX_PLATFORM_SOURCES_linux
     src/platform/linux/url_opener_xdg.cpp
     src/platform/linux/file_dialog_linux.cpp
     src/platform/linux/debug_flag_env.cpp
+    src/platform/linux/desktop_linux.cpp
 )
 set(MPVX_PLATFORM_SOURCES_android
     src/platform/android/paths_context.cpp
@@ -213,6 +214,7 @@ set(MPVX_PLATFORM_SOURCES_android
     src/platform/android/content_fd.cpp
     src/platform/android/saf_tree_source.cpp
     src/platform/android/fonts_android.cpp
+    src/platform/android/desktop_android.cpp
 )
 target_sources(mpvx_core PRIVATE ${MPVX_PLATFORM_SOURCES_${MPVX_PLATFORM}})
 
@@ -275,6 +277,17 @@ target_compile_options(mpvx_core PUBLIC ${MPVX_REFLECTION_FLAG_LIST})
 # ==============================================================================
 if(MPVX_ENABLE_CLOUD OR MPVX_ENABLE_PLUGINS)
     add_subdirectory(sdk/cpp)
+
+    # The keyring, for plugins and for the built-in Google Drive
+    add_library(mpvx_secrets STATIC src/plugin/secret_store.cpp)
+    target_include_directories(mpvx_secrets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(mpvx_secrets PUBLIC mpvx_core mpvx::plugin_sdk PRIVATE mpvx_warnings)
+    if(TARGET PkgConfig::SYSTEMD)
+        target_link_libraries(mpvx_secrets PRIVATE PkgConfig::SYSTEMD)
+        target_compile_definitions(mpvx_secrets PRIVATE MPVX_HAVE_SDBUS=1)
+    else()
+        target_compile_definitions(mpvx_secrets PRIVATE MPVX_HAVE_SDBUS=0)
+    endif()
 endif()
 
 # ==============================================================================
@@ -284,21 +297,30 @@ endif()
 if(MPVX_ENABLE_PLUGINS)
     add_library(mpvx_plugin STATIC
         src/plugin/api.cpp
+        src/plugin/api_account.cpp
         src/plugin/api_library.cpp
         src/plugin/api_media.cpp
         src/plugin/api_player.cpp
+        src/plugin/api_source.cpp
+        src/plugin/api_ui.cpp
         src/plugin/check.cpp
         src/plugin/consent.cpp
+        src/plugin/cookies.cpp
+        src/plugin/dialogs.cpp
         src/plugin/exec.cpp
         src/plugin/host.cpp
         src/plugin/host_commands.cpp
         src/plugin/host_install.cpp
+        src/plugin/host_sources.cpp
+        src/plugin/host_ui.cpp
+        src/plugin/http_rules.cpp
         src/plugin/index.cpp
         src/plugin/index_client.cpp
         src/plugin/installer.cpp
         src/plugin/instance.cpp
         src/plugin/isolation.cpp
         src/plugin/item_ids.cpp
+        src/plugin/jobs.cpp
         src/plugin/loop.cpp
         src/plugin/manifest.cpp
         src/plugin/media_access.cpp
@@ -307,16 +329,23 @@ if(MPVX_ENABLE_PLUGINS)
         src/plugin/player_watch.cpp
         src/plugin/process.cpp
         src/plugin/registry.cpp
+        src/plugin/remote_hub.cpp
+        src/plugin/remote_index.cpp
+        src/plugin/remote_provider.cpp
+        src/plugin/remote_stream.cpp
+        src/plugin/remote_sync.cpp
         src/plugin/sandbox.cpp
+        src/plugin/secrets.cpp
         src/plugin/settings.cpp
+        src/plugin/sign_in.cpp
         src/plugin/supervisor.cpp
         src/plugin/trace.cpp
     )
     target_include_directories(mpvx_plugin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_definitions(mpvx_plugin PRIVATE MPVX_VERSION="${PROJECT_VERSION}")
     target_link_libraries(mpvx_plugin
-        PUBLIC mpvx_core mpvx::plugin_sdk
-        PRIVATE OpenSSL::Crypto mpvx_warnings
+        PUBLIC mpvx_core mpvx_secrets mpvx::plugin_sdk
+        PRIVATE CURL::libcurl OpenSSL::Crypto PkgConfig::PSL mpvx_warnings
     )
 
     # Runs bwrap (§7.1). Its own small program: only libc and system calls, never instrumented.
@@ -341,7 +370,6 @@ if(MPVX_ENABLE_CLOUD)
         src/cloud/json.cpp
         src/cloud/oauth.cpp
         src/cloud/token_provider.cpp
-        src/cloud/secret_store.cpp
         src/cloud/accounts.cpp
         src/cloud/drive_api.cpp
         src/cloud/drive_stream.cpp
@@ -354,7 +382,7 @@ if(MPVX_ENABLE_CLOUD)
     )
     target_include_directories(mpvx_cloud PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(mpvx_cloud
-        PUBLIC mpvx_core mpvx::plugin_sdk
+        PUBLIC mpvx_core mpvx_secrets mpvx::plugin_sdk
         PRIVATE CURL::libcurl OpenSSL::Crypto mpvx_warnings
     )
     if(TARGET PkgConfig::SYSTEMD)
@@ -391,8 +419,13 @@ set(MPVX_APP_SOURCES
 )
 if(MPVX_ENABLE_PLUGINS)
     list(APPEND MPVX_APP_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/app/plugin_app.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/app/plugin_bridge.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/app/plugin_controller.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/app/plugin_dialogs.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/app/plugin_pages.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/app/plugin_rows.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/app/plugin_sources.cpp
     )
 endif()
 # Video output backend, chosen by the gl_video capability (spec §3.4, §5.3.1).

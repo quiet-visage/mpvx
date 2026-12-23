@@ -65,6 +65,20 @@ void Host::allow_without_isolation(std::string_view id, bool allow) {
     });
 }
 
+void Host::set_browser(BrowserSignIn browser) {
+    loop_.post([this, browser = std::move(browser)] { browser_ = browser; });
+}
+
+// With every browser: the page doesn't tell them apart.
+void Host::forget_site(std::string_view id, std::string_view site) {
+    post_to(id, [this, start = std::string(site) + ' '](Session& s) {
+        save([id = s.id, start](PluginsFile& f) {
+            std::erase_if(f.plugins[id].cookies, [&](const std::string& grant) { return grant.starts_with(start); });
+        });
+        publish(s);
+    });
+}
+
 void Host::page_opened(std::string_view id) {
     post_to(id, [this](Session& s) {
         if (s.manifest && s.manifest->activates_on("settings") && !s.run) check(s, Event::Activate);
@@ -72,22 +86,40 @@ void Host::page_opened(std::string_view id) {
 }
 
 void Host::run_command(std::string_view id, std::string command, CommandContext context, Answer answer) {
-    loop_.post([this, id = std::string(id), w = Waiting{std::move(command), std::move(context), std::move(answer), {}}] {
-        if (w.context.path.empty() || w.context.folder || w.context.source == "link") return begin_command(id, w);
-        worker_.post([this, id, w]() mutable {
-            w.item = items_->id_for({w.context.path, {}});
-            loop_.post([this, id, w] { begin_command(id, w); });
+    loop_.post([this, id = std::string(id), c = Command{std::move(command), std::move(context), std::move(answer), {}}] {
+        if (c.context.path.empty() || c.context.folder || c.context.source == "link") return begin_command(id, c);
+        worker_.post([this, id, c]() mutable {
+            c.item = items_->id_for({c.context.path, {}});
+            loop_.post([this, id, c] { begin_command(id, c); });
         });
     });
 }
 
-void Host::begin_command(const std::string& id, Waiting w) {
+void Host::begin_command(const std::string& id, const Command& c) {
     const auto it = sessions_.find(id);
-    if (quitting_) return w.answer(std::unexpected(closing()));
-    if (it == sessions_.end() || !it->second->manifest) return w.answer(fail(ErrorCode::NotFound, "no such plugin", "This plugin isn't installed."));
+    if (quitting_) return c.answer(std::unexpected(closing()));
+    if (it == sessions_.end() || !it->second->manifest) return c.answer(fail(ErrorCode::NotFound, "no such plugin", "This plugin isn't installed."));
     Session& s = *it->second;
+    send_or_wait(s, {.send = [this, c](Run& run) { send_command(run, c); },
+                     .drop = [&s, answer = c.answer](const std::string& why) {
+                         answer(fail(ErrorCode::Unavailable, why, std::format("{}: {}", s.manifest ? s.manifest->name : s.id, why)));
+                     }});
+}
+
+void Host::send_or_wait(Session& s, Waiting w, std::optional<Loop::Time> until) {
     const PluginState state = s.supervisor.state();
-    if (s.run && s.run->ready && state == PluginState::Ready) return send_command(*s.run, std::move(w));
+    if (s.run && s.run->ready && state == PluginState::Ready) return w.send(*s.run);
+    if (until) {
+        w.timer = loop_.at(*until, [this, id = s.id, number = loop_.next_timer()] {
+            const auto it = sessions_.find(id);
+            if (it == sessions_.end()) return;
+            const auto late = std::ranges::find(it->second->waiting, number, &Waiting::timer);
+            if (late == it->second->waiting.end()) return;
+            const auto fn = std::move(late->late);
+            it->second->waiting.erase(late);
+            fn();
+        });
+    }
     s.waiting.push_back(std::move(w));
     if (!s.supervisor.enabled()) return drop_waiting(s, "It is turned off.");
     if (state == PluginState::Failed) return drop_waiting(s, "It stopped after repeated errors.");
@@ -95,27 +127,33 @@ void Host::begin_command(const std::string& id, Waiting w) {
 }
 
 void Host::drop_waiting(Session& s, const std::string& why) {
-    const std::string name = s.manifest ? s.manifest->name : s.id;
-    for (const Waiting& w : std::exchange(s.waiting, {})) w.answer(fail(ErrorCode::Unavailable, why, std::format("{}: {}", name, why)));
+    for (const Waiting& w : std::exchange(s.waiting, {})) {
+        loop_.cancel(w.timer);
+        w.drop(why);
+    }
 }
 
-void Host::send_command(Run& run, Waiting w) {
+void Host::send_command(Run& run, const Command& c) {
     const Manifest& m = *run.session->manifest;
     wire::CommandRunParams p;
-    p.command = w.command;
-    p.context.source = w.context.source;
-    if (const std::string& path = w.context.path; !path.empty()) {
+    p.command = c.command;
+    p.context.source = c.context.source;
+    if (!c.context.args.empty()) p.args = glz::raw_json(c.context.args);
+    if (!c.context.job.empty()) p.context.job = c.context.job;
+    if (const std::string& path = c.context.path; !path.empty()) {
         const bool own = std::ranges::any_of(m.schemes, [&](const SchemeRule& r) { return path.starts_with(r.scheme + "://"); });
-        const bool visible = own || w.context.source == "link" || m.has(Permission::PlayerPaths);
-        if (w.context.folder) {
+        const bool visible = own || c.context.source == "link" || m.has(Permission::PlayerPaths);
+        if (c.context.folder) {
             if (visible) p.context.folder = path;
         } else {
-            if (!w.item.empty()) p.context.item = w.item;
+            if (!c.item.empty()) p.context.item = c.item;
             if (visible) p.context.uri = path;
         }
     }
+    ++run.commands;
     ask(run, "command.run", wire::encode(p),
-        [this, &run, answer = std::move(w.answer)](const Result<Json>& r) {
+        [this, &run, answer = c.answer](const Result<Json>& r) {
+            --run.commands;
             const Manifest& manifest = *run.session->manifest;
             if (!r) {
                 Error e = r.error();

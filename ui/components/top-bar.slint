@@ -4,6 +4,8 @@ import { GlassSurface } from "glass-surface.slint";
 import { KeyCap } from "settings/keycap.slint";
 import { CloudUi } from "../cloud.slint";
 import { TransfersPill } from "transfers-popover.slint";
+import { PluginUi } from "../plugins.slint";
+import { JobsPill } from "jobs-popover.slint";
 
 // Capsule button inside the rail (Now Playing, sort): elevation on hover/press, no accent (§8.1).
 component RailPill inherits Rectangle {
@@ -321,6 +323,10 @@ export component TopBar inherits Rectangle {
 
             // Transfers (google-drive-spec §7.12): part of the row so it never covers its neighbours.
             if CloudUi.transfers.length > 0 && !root.settings-open : TransfersPill {
+                y: (parent.height - self.height) / 2;
+            }
+
+            if PluginUi.jobs.length > 0 && !root.settings-open : JobsPill {
                 y: (parent.height - self.height) / 2;
             }
 

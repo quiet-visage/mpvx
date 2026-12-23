@@ -419,10 +419,18 @@ void Host::erase(const std::string& id, bool with_data) {
     drop_waiting(*it->second, "It was removed.");
     const PluginSettings values = std::move(it->second->values);
     const bool enabled = it->second->supervisor.enabled();
+    const bool has_secrets = !it->second->manifest || it->second->manifest->has(Permission::Secrets);
     sessions_.erase(it);
     {
         std::lock_guard lock(views_mutex_);
         published_.erase(id);
+    }
+    // Its library folders stay in the user's list (§12.3), but not what was in them.
+    if (std::ranges::contains(scheme_table().rules(), id, &SchemeRule::owner)) {
+        const auto provider = hub_->provider(id);
+        (void)provider->set_presence(RemotePresence::NotInstalled);
+        for (const std::string& space : provider->index().spaces()) provider->index().forget(space);
+        with_app([this] { app_.sources_changed(); });
     }
     save([id, with_data](PluginsFile& f) {
         // What stays says whose data it is.
@@ -434,7 +442,15 @@ void Host::erase(const std::string& id, bool with_data) {
         }
     });
     std::vector<fs::path> folders{options_.cache_dir / "plugins" / id};
-    if (with_data) folders.push_back(options_.state_dir / "plugins" / id);
+    if (with_data) {
+        folders.push_back(options_.state_dir / "plugins" / id);
+    }
+    if (with_data && has_secrets) {
+        secrets_->forget(id, [this, id](const Result<void>& r) {
+            if (r) return;
+            with_app([&] { app_.notice({"", std::format("The passwords of \"{}\" are still in your keyring: they couldn't be deleted.", id), false}); });
+        });
+    }
     installs_.post([this, id, folders = std::move(folders)] {
         store_.remove(id);
         std::ranges::for_each(folders, remove_tree);
