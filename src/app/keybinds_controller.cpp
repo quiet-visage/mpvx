@@ -469,10 +469,14 @@ void KeybindsController::commit(KeyChord chord, std::optional<int> take_from) {
 
 void KeybindsController::remove(int row, int slot) {
     cancel_capture();
-    Bindings b = bindings(row);
-    if (slot < 0 || static_cast<std::size_t>(slot) >= b.size()) return;
-    b.erase(b.begin() + slot);
-    store({{row, b}});
+    const Bindings before = bindings(row);
+    const auto removed = static_cast<std::size_t>(slot);
+    if (slot < 0 || removed >= before.size()) return;
+    Bindings after;
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        if (i != removed) after.push_back(before[i]);
+    }
+    store({{row, after}});
 }
 
 void KeybindsController::reset(int row) {

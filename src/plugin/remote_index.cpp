@@ -83,6 +83,7 @@ void RemoteIndex::Tree::remove(const std::string& id) {
     if (it == nodes.end()) return;
     for (const std::string& p : it->second.parents) {
         const auto siblings = children.find(p);
+        if (siblings == children.end()) continue;
         std::erase(siblings->second, id);
         if (siblings->second.empty()) children.erase(siblings);
     }

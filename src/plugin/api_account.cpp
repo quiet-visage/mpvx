@@ -48,7 +48,8 @@ void erase(ApiContext& c, Call call) {
 
 void list(ApiContext& c, Call call) {
     c.secrets.keys(call.id, [reply = std::move(call.reply)](Result<std::vector<std::string>> r) {
-        r ? reply(wire::encode(wire::SecretListResult{std::move(*r)})) : reply(std::unexpected(r.error()));
+        if (!r) return reply(std::unexpected(r.error()));
+        reply(wire::encode(wire::SecretListResult{*std::move(r)}));
     });
 }
 
