@@ -1,6 +1,6 @@
 # Plugin System (Out-of-Process JSON-RPC): Supervisor, Sandbox, Distribution & Google Drive Extraction — Technical Specification
 
-> **Document Status:** `IN IMPLEMENTATION` (hardened 2026-12-22). Phases 0 to 2 are implemented on the branch `plugin-system`; what was found and changed on the way is in §30, tagged **[I-n]**. Decisions marked **(owner)** in §1.3 are settled; the rest are proposals to review. Open questions are in §21 and §29. Amendments from hardening are tagged **[H-n]** and listed in §23.  
+> **Document Status:** `IN IMPLEMENTATION` (hardened 2026-12-22). Phases 0 to 3 are implemented on the branch `plugin-system`; what was found and changed on the way is in §30, tagged **[I-n]**. Decisions marked **(owner)** in §1.3 are settled; the rest are proposals to review. Open questions are in §21 and §29. Amendments from hardening are tagged **[H-n]** and listed in §23.  
 > **Related Specs:** [Google Drive Spec](google-drive-spec.md) · [Android Port Spec](android-port-spec.md) · [Configuration UI Spec](configuration-ui-spec.md) · [Video Picker UI Spec](video-picker-ui-spec.md) · [Playlists & Queue Spec](playlists-queue-spec.md)  
 > **Target Toolchain & Dependencies:** C++26 with static reflection (GCC `16.2.1`; clang-p2996 for Android), Slint `1.19.0`, `libmpv` 2.5, libcurl ≥ 8, OpenSSL, glaze 9.1.0 (all already used by `mpvx_cloud`). **New, runtime, Linux only:** `bubblewrap`, a required dependency of mpvx packages **[H-48]** (§16); 0.12.0 or later is recommended **[H-1]** (§7.1).
 
@@ -2367,5 +2367,15 @@ Where the code differs from the text above, this section is right.
 | I-22 | §10.3 | The tables of `[plugin-<id>]` and the shortcuts are read again from the kept lines of `config.toml` (I-7). A value that isn't allowed is shown with the reason, and the default is used. | |
 | I-23 | §12.3 | The banners for folders of a missing plugin come in Phase 4. Until then such folders are listed as missing in Settings › Library. | Only then can a plugin have folders. |
 | I-24 | §12.2 | `player.read_file` is emphasized as well. A plugin that isn't on the list has a sentence that nobody reviewed it, and its button is red. | §7.2 calls the permission a risk; the dialog looked the same for both kinds. |
+| I-25 | §10.7 | `player.add_subtitles` refuses text that doesn't start like its `format`: `[Script Info]` for `ass`, `WEBVTT` for `vtt`, a number and a line with `-->`, or that line alone, for `srt`. The error is `-32602`. | mpv recognizes a file by its content, not its name. Text that starts like a playlist or an EDL file could have made mpv open any file or address for a plugin without network access. |
+| I-26 | §5.6 | `folder` of an item is the ID of the folder it is in, for `library.list`. It is missing if that folder isn't in the library. Folders have IDs of their own: they can be listed, but not opened or queued. | The stub had a string without saying what it holds, and a path isn't allowed there. |
+| I-27 | §5.6 | `cursor` is a position in the list. If the library changes between two pages, an entry can be missing or appear twice. `library.changed` tells the plugin to start again. | Keeping a list for each plugin would need a limit and a time to forget it. |
+| I-28 | §5.6 | `library.continue_watching` leaves out web addresses. | An address can contain a password or a private link, and `title` would show it if the page has no title. |
+| I-29 | §5.6 | `library.changed` is sent at most every 2 s. The last change is never lost. | A folder that is being copied changes many times a second. |
+| I-30 | §10.4 | `ui.toast` comes in Phase 3, before the rest of `ui.*`. The text has the plugin's name in front. | The MCP plugin needs it (§14.3), and the user should see who is talking. |
+| I-31 | §10.6 | `player.read` uses the same rules as the pictures on the seek bar: a video on Drive isn't read on a metered connection, or if the user turned those pictures off for Drive. The error is `not_now` for both. | It is the same traffic, and the user has already decided about it. |
+| I-32 | §14.1 | The bridge connects when the first tool is used, not when it starts, and looks for a window again after its window was closed. The toast therefore appears at the first use. | MCP clients start all their servers at once, whether they use them or not. |
+| I-33 | §14.2 | One more tool, `list_folder`. | Without it, the folders that `search_library` finds would be of no use. |
+| I-34 | §14.3 | The plugin passes on only the 15 methods that its tools need, whoever connects to its socket. | |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.
