@@ -131,7 +131,7 @@ endif()
 
 # Plugins (docs/plugin-system-spec.md §19.4, §28.1).
 if(MPVX_ENABLE_PLUGINS)
-    foreach(name IN ITEMS plugin_envelope plugin_manifest scheme_template supervisor)
+    foreach(name IN ITEMS plugin_envelope plugin_index plugin_manifest scheme_template supervisor)
         mpvx_fuzz_executable(mpvx_fuzz_${name} fuzz_${name}.cpp $<TARGET_OBJECTS:mpvx_fuzz_driver>)
         target_link_libraries(mpvx_fuzz_${name} PRIVATE mpvx_plugin mpvx_glaze)
         add_test(NAME fuzz_${name}_smoke

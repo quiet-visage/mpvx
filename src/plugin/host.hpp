@@ -10,9 +10,11 @@
 #include "plugin/item_ids.hpp"
 #include "plugin/loop.hpp"
 #include "plugin/manifest.hpp"
+#include "plugin/packages.hpp"
 #include "plugin/player_watch.hpp"
 #include "plugin/process.hpp"
 #include "plugin/registry.hpp"
+#include "plugin/settings.hpp"
 #include "plugin/supervisor.hpp"
 #include "sdk/channel.hpp"
 
@@ -36,6 +38,7 @@ namespace mpvx::plugin {
 
 inline constexpr int kProtocol = 1;
 inline constexpr std::size_t kMaxLogLines = 500;
+[[nodiscard]] inline Error closing() { return fail(ErrorCode::Unavailable, "mpvx is closing").error(); }
 
 class Host final : public PluginHost {
 public:
@@ -54,6 +57,18 @@ public:
     void set_on_changed(std::function<void()> fn) override;
     void set_enabled(std::string_view id, bool on) override;
     void restart(std::string_view id) override;
+    void set_settings(std::string_view id, PluginSettings values) override;
+    void allow_without_isolation(std::string_view id, bool allow) override;
+    void page_opened(std::string_view id) override;
+    void run_command(std::string_view id, std::string command, CommandContext context, Answer answer) override;
+    [[nodiscard]] Catalog catalog() const override;
+    void refresh_catalog() override;
+    void install(std::string_view id, ConsentAnswer answer) override;
+    void install_unlisted(std::string_view repo, ConsentAnswer answer) override;
+    void review(std::string_view id, ConsentAnswer answer) override;
+    void approve(std::uint64_t ticket, Answer answer) override;
+    void discard(std::uint64_t ticket) override;
+    void remove(std::string_view id, bool with_data) override;
 
     // What the plugin did wrong so far, for --plugin-check. Any thread.
     [[nodiscard]] std::vector<std::string> problems(std::string_view id) const;
@@ -63,6 +78,19 @@ private:
     using OnReply = std::function<void(Result<Json>)>;
 
     struct Session;
+    // What happens to a plugin as soon as nothing of it runs any more.
+    struct Change {
+        bool remove{false}, with_data{false};
+        std::filesystem::path folder;  // the version to use from now on
+        PluginOrigin origin{PluginOrigin::Index};
+        bool start{false};
+    };
+    struct Waiting {  // a command for a plugin that is starting
+        std::string command;
+        CommandContext context;
+        Answer answer;
+        std::string item;  // the ID of context.path
+    };
     // One process, from its start to its end. After a fault it stays until the process is gone.
     struct Run {
         Session* session{nullptr};
@@ -92,8 +120,19 @@ private:
         bool allowed_without{false};  // to run without isolation
         bool isolated{true};
         bool checking{false};
+        std::uint64_t generation{0};  // counts versions, for checks that end after a change
+        bool trial{false};            // see PluginRecord
+        std::string offer;            // a newer version
+        PluginSettings values;        // from config.toml
+        PluginSettingsState settings;
+        std::vector<Waiting> waiting;
+        std::optional<Change> change;
         std::shared_ptr<Run> run;
         Loop::TimerId backoff{0};
+    };
+    struct Ticket {
+        Candidate candidate;
+        bool installed{false};  // it is in its place already and only needs approval
     };
     struct CheckResult {
         std::string runtime_problem;
@@ -118,7 +157,10 @@ private:
 
     // Loading
     void load();
-    void add(std::filesystem::path folder, PluginOrigin origin);
+    Session* add(std::filesystem::path folder, PluginOrigin origin);
+    void add_installed(const std::string& id);
+    [[nodiscard]] std::filesystem::path bundled_folder(std::string_view id) const;
+    [[nodiscard]] PluginRecord record(std::string_view id) const;
     void reload(Session& s);
     void use_manifest(Session& s, const std::expected<Manifest, ManifestError>& m);
     void save(std::function<void(PluginsFile&)> change);
@@ -137,6 +179,29 @@ private:
     void initialize(Run& run);
     void initialized(Run& run, const Json& result);
     void subscribe(Run& run, const std::vector<std::string>& events);
+    // Installing: worker threads do what takes time
+    void check_index(bool asked);
+    void index_checked(const Installed<Index>& r, const std::map<std::string, std::string>& releases);
+    void use_index(Index index);
+    [[nodiscard]] std::string offer_for(const Session& s) const;
+    [[nodiscard]] bool revoked(const Session& s) const;
+    [[nodiscard]] static std::string revoked_text(const Session& s);
+    void ask_consent(Installed<Candidate> c, const ConsentAnswer& answer);
+    [[nodiscard]] std::string conflict(const Candidate& c) const;
+    [[nodiscard]] Consent consent_for(std::uint64_t ticket, const Candidate& c, const std::vector<std::string>& approved) const;
+    void commit(Candidate c, Answer answer);
+    void committed(const Candidate& c, const std::filesystem::path& folder);
+    void change(Session& s, Change c);
+    void continue_changes();
+    void replace_version(Session& s, const Change& c);
+    void erase(const std::string& id, bool with_data);
+    void proved(Session& s);     // the new version has started
+    void roll_back(Session& s);  // it didn't
+    // Settings and commands
+    void evaluate(Session& s);
+    void begin_command(const std::string& id, Waiting w);
+    void send_command(Run& run, Waiting w);
+    void drop_waiting(Session& s, const std::string& why);
     // T10
     void begin_check();
     [[nodiscard]] std::string python_problem(std::string_view needed);
@@ -186,6 +251,7 @@ private:
     mutable std::mutex views_mutex_;
     std::map<std::string, Published, std::less<>> published_;  // under views_mutex_
     std::vector<std::string> notes_;                           // under views_mutex_
+    Catalog catalog_;                                          // under views_mutex_
     std::mutex on_changed_mutex_;
     std::function<void()> on_changed_;  // under on_changed_mutex_
 
@@ -215,8 +281,17 @@ private:
     std::atomic<std::uint64_t> check_running_{0};  // its number; 0 = none
     std::atomic<bool> cancel_check_{false};
 
+    std::optional<Index> index_;
+    bool checking_index_{false};
+    std::optional<Loop::Time> index_checked_;
+    std::map<std::uint64_t, Ticket> tickets_;
+    std::uint64_t last_ticket_{0};
+    const PluginStore store_;
+    Packages packages_;  // only on installs_
+
     // Last, so that they end first.
     Worker worker_;
+    Worker installs_;  // downloads take long, and mustn't keep plugins from starting
     Loop loop_;
 };
 

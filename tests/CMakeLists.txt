@@ -68,9 +68,13 @@ if(MPVX_ENABLE_PLUGINS)
         test_plugin_channel.cpp
         test_plugin_example.cpp
         test_plugin_host.cpp
+        test_plugin_index.cpp
+        test_plugin_install.cpp
+        test_plugin_installer.cpp
         test_plugin_isolation.cpp
         test_plugin_manifest.cpp
         test_plugin_media.cpp
+        test_plugin_packages.cpp
         test_plugin_player.cpp
         test_plugin_process.cpp
         test_plugin_registry.cpp
@@ -84,6 +88,7 @@ if(MPVX_ENABLE_PLUGINS)
         MPVX_VERSION="${PROJECT_VERSION}"
         MPVX_PLUGIN_LAUNCH="$<TARGET_FILE:mpvx-plugin-launch>"
         MPVX_FAKE_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/support/fake-plugin.py"
+        MPVX_INDEX_TOOL="${CMAKE_SOURCE_DIR}/scripts/plugin-index/plugin-index.py"
         MPVX_EXAMPLES="${CMAKE_SOURCE_DIR}/examples")
 endif()
 target_link_libraries(mpvx_tests

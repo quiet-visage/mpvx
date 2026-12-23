@@ -6,6 +6,8 @@
 #include "mpvx/media_state.hpp"
 #include "mpvx/remote_uri.hpp"
 
+#include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -16,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace mpvx::plugin {
@@ -87,16 +90,95 @@ enum class PluginState : uint8_t { Stopped, Blocked, Starting, Ready, Backoff, F
 enum class BlockReason : uint8_t { None, NoSandbox, MissingRuntime, NotApproved, Incompatible, Revoked, BadPackage };
 enum class PluginOrigin : uint8_t { Bundled, Index, Unlisted, Development };
 
+enum class PluginSettingKind : uint8_t { Toggle, Choice, Number, Text, Folder, Executable, Button };
+
+struct PluginSettingOption {
+    std::string value;
+    std::string label;
+};
+
+using PluginSettingValue = std::variant<bool, double, std::string>;
+using PluginSettings = std::map<std::string, PluginSettingValue>;  // by key
+
+struct PluginSetting {
+    std::string key;
+    PluginSettingKind kind{PluginSettingKind::Toggle};
+    std::string label, help, group;
+    PluginSettingValue fallback;  // the manifest's `default`; "" for Folder, Executable and Button
+    std::vector<PluginSettingOption> options;                // Choice
+    double min{0}, max{0}, step{0};                          // Number
+    std::string placeholder;                                 // Text
+    std::size_t max_length{kMaxTextSetting};                 // Text, in bytes
+    std::string command;                                     // Button
+
+    static constexpr std::size_t kMaxTextSetting = 4096;     // the TOML reader's limit
+};
+
+struct PluginCommand {
+    std::string id;
+    std::string label;
+    std::vector<std::string> contexts;  // player, item, link, global
+    std::string shortcut;               // "" = none
+};
+
+struct SettingView {
+    PluginSetting setting;
+    PluginSettingValue value;
+    std::string problem;  // why the value in config.toml isn't used
+};
+
+struct PermissionLine {  // §7.2
+    std::string text;
+    bool emphasized{false};
+    bool added{false};  // an update asks for it
+};
+
 struct PluginView {
-    std::string id, name, version;
+    std::string id, name, version, author, description, homepage;
     PluginOrigin origin{PluginOrigin::Bundled};
+    std::string source;  // "owner/repo" on GitHub, if it was installed from there
+    std::string update;  // the newer version that can be installed; "" = none
+    bool removable{false};
+    bool can_allow{false};        // the user may let it run without isolation (§7.4)
+    bool allowed_without{false};  // and has
     bool enabled{false};
     bool isolated{true};
     PluginState state{PluginState::Stopped};
     BlockReason reason{BlockReason::None};
     std::string message;   // the reason and its fix, for Settings
     std::string commands;  // what the user can run once to fix it, with a Copy button
-    std::vector<Permission> permissions;
+    std::vector<PermissionLine> permissions;
+    std::vector<SettingView> settings;
+    std::vector<PluginCommand> actions;
+    std::vector<std::string> links;  // opened addresses that its `link` command takes; "*" only at the end
+};
+
+// What the user is asked before a plugin is installed, or may run again (§12.2).
+struct Consent {
+    std::uint64_t ticket{0};  // for approve() and discard()
+    std::string id, name, author, version;
+    std::string replaces;  // the installed version; "" = a new plugin
+    std::string source;    // "owner/repo"
+    PluginOrigin origin{PluginOrigin::Index};
+    bool old_list{false};  // the list of plugins has expired
+    std::vector<PermissionLine> permissions;
+};
+
+struct CatalogEntry {
+    std::string id, name, description, repo, version;
+    bool official{false};
+};
+struct Catalog {
+    bool loading{false};
+    std::string problem;                  // why the list isn't there or is old
+    std::vector<CatalogEntry> available;  // not installed yet, official ones first
+};
+
+// Where a command was chosen (§5.6). Empty strings are left out.
+struct CommandContext {
+    std::string source;  // player, item, link, global, settings, page, job or error
+    std::string path;    // of the video or folder it is about, for `item`, `uri` or `folder`
+    bool folder{false};
 };
 
 struct QueueEntry {
@@ -141,8 +223,17 @@ struct AppBridge {
     std::function<void(std::size_t index, std::string path, Answer answer)> queue_remove;  // both must match
     std::function<void(Answer answer)> queue_clear;
     std::function<WatchInfo(const std::string& path)> watch_info;
+    std::function<void(std::string url)> open_url;  // in the browser
     std::function<void(PluginNotice)> notice;
 };
+
+struct FetchReply {
+    long status{0};  // 0 = the server can't be reached
+    std::function<std::string(std::string_view name)> header = [](std::string_view) { return std::string(); };  // lowercase name
+};
+// GET `url`. A 2xx body goes to `sink`, which returns false to stop. Blocking.
+using Fetch = std::function<FetchReply(const std::string& url, std::chrono::milliseconds timeout, const std::function<bool(std::string_view)>& sink)>;
+using PublicKey = std::array<std::uint8_t, 32>;  // Ed25519
 
 struct DevPlugin {  // --plugin-dev
     std::filesystem::path folder;
@@ -151,11 +242,15 @@ struct DevPlugin {  // --plugin-dev
 
 struct HostOptions {
     // Each is ".../mpvx".
-    std::filesystem::path state_dir, cache_dir, data_dir, runtime_dir;
+    std::filesystem::path config_dir, state_dir, cache_dir, data_dir, runtime_dir;
     std::filesystem::path bundled_dir;  // the plugins installed with mpvx, one folder each
     std::filesystem::path bwrap{"/usr/bin/bwrap"};
     std::filesystem::path launcher;       // mpvx-plugin-launch
     std::map<std::string, bool> enabled;  // the switches in config.toml
+    std::map<std::string, PluginSettings> settings;  // the rest of the plugins' tables there
+    bool check_updates{true};                        // once a day, if the user installed any plugin
+    Fetch fetch;                                     // for tests, in place of the internet
+    std::vector<PublicKey> index_keys;               // for tests, in place of the ones compiled in
     std::optional<DevPlugin> dev;
     std::function<void(std::string_view line)> trace;  // gets the messages of `dev`, without secrets; on T9
     double time_scale{1.0};                            // for tests: multiplies every deadline and delay
@@ -182,6 +277,24 @@ public:
     virtual void set_on_changed(std::function<void()> fn) = 0;                          // called on T9
     virtual void set_enabled(std::string_view id, bool on) = 0;
     virtual void restart(std::string_view id) = 0;
+    virtual void set_settings(std::string_view id, PluginSettings values) = 0;  // everything in its table
+    virtual void allow_without_isolation(std::string_view id, bool allow) = 0;
+    // Its page in Settings was opened, which some plugins start for.
+    virtual void page_opened(std::string_view id) = 0;
+    using Answer = AppBridge::Answer;
+    virtual void run_command(std::string_view id, std::string command, CommandContext context, Answer answer) = 0;
+
+    // --- Installing (§11.4). Answers come on T9, exactly once ---
+    [[nodiscard]] virtual Catalog catalog() const = 0;
+    virtual void refresh_catalog() = 0;  // when the Plugins page is opened
+    // nullopt: there was nothing to ask, and it is installed.
+    using ConsentAnswer = std::function<void(Result<std::optional<Consent>>)>;
+    virtual void install(std::string_view id, ConsentAnswer answer) = 0;           // from the list; also an update
+    virtual void install_unlisted(std::string_view repo, ConsentAnswer answer) = 0;  // "owner/repo"
+    virtual void review(std::string_view id, ConsentAnswer answer) = 0;             // one that is NotApproved
+    virtual void approve(std::uint64_t ticket, Answer answer) = 0;
+    virtual void discard(std::uint64_t ticket) = 0;
+    virtual void remove(std::string_view id, bool with_data) = 0;
 };
 
 // --plugin-check: prints every problem and what worked to stderr. The exit code.

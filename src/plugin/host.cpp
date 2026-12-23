@@ -1,5 +1,6 @@
 #include "plugin/host.hpp"
 
+#include "plugin/consent.hpp"
 #include "plugin/trace.hpp"
 #include "plugin/wire/codec.hpp"
 #include "plugin/wire/lifecycle.hpp"
@@ -34,8 +35,6 @@ constexpr int kMaxMissedDeadlines = 3;
 constexpr std::size_t kMaxLogLine = 2000;  // characters
 constexpr auto kLogInterval = 200ms;       // how often the app hears of new log lines
 
-[[nodiscard]] Error closing() { return fail(ErrorCode::Unavailable, "mpvx is closing").error(); }
-
 // An app that has no player, or not everything yet.
 [[nodiscard]] AppBridge complete(AppBridge app) {
     const auto fill = [](auto& fn, auto fallback) {
@@ -57,6 +56,7 @@ constexpr auto kLogInterval = 200ms;       // how often the app hears of new log
     fill(app.queue_remove, [](std::size_t, std::string, AppBridge::Answer answer) { answer(fail(ErrorCode::NotNow, "There is no queue.")); });
     fill(app.queue_clear, [](AppBridge::Answer answer) { answer(fail(ErrorCode::NotNow, "There is no queue.")); });
     fill(app.watch_info, [](const std::string&) { return WatchInfo{}; });
+    fill(app.open_url, [](std::string) {});
     fill(app.notice, [](PluginNotice) {});
     return app;
 }
@@ -99,7 +99,14 @@ std::shared_ptr<PluginHost> PluginHost::create(HostOptions options, AppBridge ap
 void install_saved_schemes(const fs::path& state_dir) { install_scheme_table(saved_schemes(Registry(state_dir).load())); }
 
 Host::Host(HostOptions options, AppBridge app)
-    : options_(std::move(options)), registry_(options_.state_dir), app_(complete(std::move(app))), gate_(std::make_shared<Gate>()) {
+    : options_(std::move(options))
+    , registry_(options_.state_dir)
+    , app_(complete(std::move(app)))
+    , gate_(std::make_shared<Gate>())
+    , store_(options_.data_dir / "plugins")
+    , packages_(IndexClient(options_.fetch ? options_.fetch : https_fetch(&quitting_), options_.index_keys.empty() ? index_keys() : options_.index_keys,
+                            options_.state_dir / "plugins-index.json"),
+                store_, {options_.launcher, options_.bwrap}, &quitting_) {
     gate_->host = this;
     loop_.post([this] { load(); });
 }
@@ -118,6 +125,7 @@ void Host::app_ready() {
     loop_.post([this] {
         app_ready_ = true;
         activate_wanted();
+        check_index(false);
     });
 }
 
@@ -206,6 +214,7 @@ void Host::shutdown() {
         std::lock_guard lock(gate_->mutex);
         gate_->host = nullptr;
     }
+    installs_.stop();
     worker_.stop();
     loop_.stop();
 }
@@ -239,26 +248,37 @@ void Host::load() {
     items_ = std::make_unique<ItemIds>(file_.salt);
     api_ = std::make_unique<ApiContext>(ApiContext{app_, watch_, *items_, [this] { refresh_player(); }, to_loop, to_worker});
 
-    if (options_.dev) add(options_.dev->folder, PluginOrigin::Development);
-    std::vector<fs::path> folders;
-    std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(options_.bundled_dir, ec)) {
-        if (entry.is_directory(ec)) folders.push_back(entry.path());
+    if (options_.dev) (void)add(options_.dev->folder, PluginOrigin::Development);
+    const auto ids_in = [](const fs::path& parent) {
+        std::set<std::string> ids;
+        std::error_code ec;
+        for (const auto& entry : fs::directory_iterator(parent, ec)) {
+            if (std::string name = entry.path().filename().string(); is_plugin_id(name) && entry.is_directory(ec)) ids.insert(std::move(name));
+        }
+        return ids;
+    };
+    // Of a plugin that comes with mpvx and was updated, the higher version runs (E-74).
+    for (const std::string& id : ids_in(options_.bundled_dir)) {
+        const auto m = load_package(options_.bundled_dir / id);
+        const std::string own = record(id).active;
+        if (m && !own.empty() && compare_versions(own, m->version).value_or(0) > 0) add_installed(id);
+        (void)add(options_.bundled_dir / id, PluginOrigin::Bundled);
     }
-    std::ranges::sort(folders);
-    for (fs::path& folder : folders) add(std::move(folder), PluginOrigin::Bundled);
+    for (const std::string& id : ids_in(options_.data_dir / "plugins")) add_installed(id);
+    if (auto saved = packages_.client().saved()) use_index(std::move(*saved));  // before anything on it starts
     activate_wanted();
     with_app([this] { refresh_player(); });
     changed();
 }
 
-void Host::add(fs::path folder, PluginOrigin origin) {
+// nullptr: a plugin with this ID is there already.
+Host::Session* Host::add(fs::path folder, PluginOrigin origin) {
     auto s = std::make_unique<Session>();
     s->origin = origin;
     s->folder = std::move(folder);
     const auto m = load_package(s->folder);
     s->id = m ? m->id : s->folder.filename().string();
-    if (sessions_.contains(s->id)) return;  // --plugin-dev replaces the installed one
+    if (sessions_.contains(s->id)) return nullptr;  // --plugin-dev replaces the installed one
 
     const bool dev = origin == PluginOrigin::Development;
     const auto on = options_.enabled.find(s->id);
@@ -266,9 +286,11 @@ void Host::add(fs::path folder, PluginOrigin origin) {
     const bool failed = !dev && m && record != file_.plugins.end() && record->second.failed_version == m->version;
     s->supervisor = Supervisor(dev || on == options_.enabled.end() || on->second, failed);
     s->allowed_without = dev ? !options_.dev->isolated : record != file_.plugins.end() && record->second.no_isolation;
+    if (const auto values = options_.settings.find(s->id); values != options_.settings.end()) s->values = values->second;
     Session& added = *sessions_.emplace(s->id, std::move(s)).first->second;
     use_manifest(added, m);
     publish(added);
+    return &added;
 }
 
 // Also after the developer changed it.
@@ -293,6 +315,7 @@ void Host::use_manifest(Session& s, const std::expected<Manifest, ManifestError>
         return broken(BlockReason::BadPackage, std::format("{}: {}", where, m.error().message));
     }
     s.manifest = *m;
+    evaluate(s);
     SchemeTable table = scheme_table();
     for (const SchemeRule& rule : m->schemes) {
         if (table.add(rule)) continue;
@@ -345,6 +368,11 @@ void Host::check(Session& s, Event then) {
     if (quitting_ || s.checking || !s.supervisor.enabled()) return;
     if (s.defect != BlockReason::None) return block(s, s.defect, s.defect_text);
     const Manifest& m = *s.manifest;
+    const bool installed = s.origin == PluginOrigin::Index || s.origin == PluginOrigin::Unlisted;
+    if (installed && !covers(record(s.id).approved, approval_of(m))) {
+        return block(s, BlockReason::NotApproved, std::format("{} needs your approval before it can run.", m.name));
+    }
+    if (revoked(s)) return block(s, BlockReason::Revoked, revoked_text(s));
     if (m.protocol != kProtocol) return block(s, BlockReason::Incompatible, std::format("{} needs a different version of mpvx.", m.name));
     const auto spec = sandbox_spec(s);
     if (!spec) return block(s, BlockReason::BadPackage, spec.error());
@@ -352,7 +380,7 @@ void Host::check(Session& s, Event then) {
     s.checking = true;
     const bool python = m.runtime == Manifest::Runtime::Python3;
     const bool sandbox = isolation_for(s.origin, s.id, s.allowed_without, true) == Isolation::Isolated;
-    worker_.post([this, id = s.id, then, python, needed = m.min_version, sandbox, spec = *spec] {
+    worker_.post([this, id = s.id, generation = s.generation, then, python, needed = m.min_version, sandbox, spec = *spec] {
         begin_check();
         CheckResult r;
         if (python) r.runtime_problem = python_problem(needed);
@@ -362,8 +390,9 @@ void Host::check(Session& s, Event then) {
             find_notes();
         }
         check_running_ = 0;
-        loop_.post([this, id, then, r = std::move(r)] {
-            if (const auto it = sessions_.find(id); it != sessions_.end()) checked(*it->second, then, r);
+        loop_.post([this, id, generation, then, r = std::move(r)] {
+            const auto it = sessions_.find(id);
+            if (it != sessions_.end() && it->second->generation == generation) checked(*it->second, then, r);
         });
     });
 }
@@ -442,6 +471,9 @@ void Host::block(Session& s, BlockReason reason, std::string message, std::strin
     s.commands = std::move(commands);
     if (s.supervisor.enabled()) problem(s, s.message);
     apply(s, Event::Block);
+    // A new version that can't run here at all. Not `NoSandbox`: the old one couldn't either.
+    const bool its_fault = reason == BlockReason::MissingRuntime || reason == BlockReason::Incompatible || reason == BlockReason::BadPackage;
+    if (s.trial && its_fault) roll_back(s);
 }
 
 // Tells the state machine, and does what it says.
@@ -466,6 +498,12 @@ void Host::apply(Session& s, Event e) {
         });
     }
     publish(s);
+    using enum PluginState;
+    if (e == Event::InitReply && step.state == Ready) proved(s);
+    if (s.trial && (step.state == Backoff || step.state == Failed)) roll_back(s);
+    if (step.state == Blocked) drop_waiting(s, s.message);
+    if (step.state == Failed) drop_waiting(s, "It stopped after repeated errors.");
+    if (!s.supervisor.enabled()) drop_waiting(s, "It is turned off.");
     if (step.begin_stop && s.run) begin_stop(s.run);
     if (step.spawn) spawn(s);
 }
@@ -479,6 +517,8 @@ std::expected<SandboxSpec, std::string> Host::sandbox_spec(const Session& s) con
     spec.state_dir = options_.state_dir / "plugins" / s.id;
     spec.cache_data_dir = options_.cache_dir / "plugins" / s.id / "data";
     spec.network = s.manifest->has(Permission::Network);
+    spec.read_write = s.settings.read_write;
+    spec.read_only = s.settings.read_only;
     std::string problem;
     for (const fs::path& folder : {spec.state_dir, spec.cache_data_dir}) {
         if (problem.empty()) problem = make_private_folder(folder);
@@ -527,6 +567,7 @@ ProcessSpec Host::process_spec(const Session& s, SandboxSpec sandbox) const {
 }
 
 void Host::spawn(Session& s) {
+    evaluate(s);  // a folder may be gone, or a symlink now
     auto sandbox = sandbox_spec(s);
     if (!sandbox) {
         problem(s, sandbox.error());
@@ -591,6 +632,7 @@ void Host::initialize(Run& run) {
     p.instance = instance_->id();
     p.paths = {run.paths[0], run.paths[1], run.paths[2]};
     for (const Permission permission : m.permissions) p.permissions.emplace_back(permission_name(permission));
+    p.settings = glz::raw_json(settings_json(run.session->settings.settings));
     ask(run, "initialize", wire::encode(p),
         [this, &run](const Result<Json>& r) {
             if (run.over || run.session->supervisor.state() != PluginState::Starting) return;
@@ -621,6 +663,7 @@ void Host::initialized(Run& run, const Json& result) {
         if (const auto out = watch_.current(e, now)) send_event(run, *out);
     }
     arm_ping(run);
+    for (Waiting& w : std::exchange(s.waiting, {})) send_command(run, std::move(w));
 }
 
 void Host::subscribe(Run& run, const std::vector<std::string>& events) {
@@ -817,6 +860,7 @@ void Host::exited(Run& run, int code, int signal) {
     // Not from inside its own callback.
     loop_.post([this, r = &run] {
         std::erase_if(ending_, [&](const auto& e) { return e.get() == r; });
+        continue_changes();
         finish_if_idle();
     });
 }
@@ -883,15 +927,30 @@ void Host::publish(const Session& s) {
     PluginView v;
     v.id = s.id;
     v.name = s.manifest ? s.manifest->name : s.id;
-    v.version = s.manifest ? s.manifest->version : "";
     v.origin = s.origin;
+    if (s.manifest) {
+        v.version = s.manifest->version;
+        v.author = s.manifest->author;
+        v.description = s.manifest->description;
+        v.homepage = s.manifest->homepage;
+        v.permissions = permission_lines(*s.manifest, {});
+        v.settings = s.settings.settings;
+        v.actions = s.manifest->commands;
+        v.links = s.manifest->links;
+    }
+    v.source = record(s.id).repo;
+    v.update = s.offer;
+    v.removable = s.origin == PluginOrigin::Index || s.origin == PluginOrigin::Unlisted;
+    // §7.4: a reviewed plugin runs without isolation only where there is none.
+    v.can_allow = s.origin == PluginOrigin::Unlisted || (s.reason == BlockReason::NoSandbox && !is_shipped(s.origin, s.id)) ||
+                  (s.allowed_without && s.origin != PluginOrigin::Development);
+    v.allowed_without = s.allowed_without;
     v.enabled = s.supervisor.enabled();
     v.isolated = s.isolated;
-    v.state = s.supervisor.state();
+    v.state = s.change && s.run ? PluginState::Stopping : s.supervisor.state();
     v.reason = v.state == PluginState::Blocked ? s.reason : BlockReason::None;
     v.message = s.message;
     v.commands = s.commands;
-    if (s.manifest) v.permissions = s.manifest->permissions;
     {
         std::lock_guard lock(views_mutex_);
         published_[s.id].view = std::move(v);

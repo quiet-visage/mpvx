@@ -11,43 +11,12 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <variant>
 #include <vector>
 
 namespace mpvx::plugin {
 
 inline constexpr std::size_t kMaxManifestBytes = 256u << 10;
 inline constexpr std::string_view kManifestName = "mpvx-plugin.json";
-
-enum class PluginSettingKind : uint8_t { Toggle, Choice, Number, Text, Folder, Executable, Button };
-
-struct PluginSettingOption {
-    std::string value;
-    std::string label;
-};
-
-using PluginSettingValue = std::variant<bool, double, std::string>;
-
-struct PluginSetting {
-    std::string key;
-    PluginSettingKind kind{PluginSettingKind::Toggle};
-    std::string label, help, group;
-    PluginSettingValue fallback;  // the manifest's `default`; "" for Folder, Executable and Button
-    std::vector<PluginSettingOption> options;                // Choice
-    double min{0}, max{0}, step{0};                          // Number
-    std::string placeholder;                                 // Text
-    std::size_t max_length{kMaxTextSetting};                 // Text, in bytes
-    std::string command;                                     // Button
-
-    static constexpr std::size_t kMaxTextSetting = 4096;     // the TOML reader's limit
-};
-
-struct PluginCommand {
-    std::string id;
-    std::string label;
-    std::vector<std::string> contexts;  // player, item, link, global
-    std::string shortcut;               // "" = none
-};
 
 struct Manifest {
     int manifest{1};

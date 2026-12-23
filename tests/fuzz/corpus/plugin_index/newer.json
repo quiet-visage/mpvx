@@ -1,0 +1,33 @@
+{
+  "index": 1,
+  "serial": 9,
+  "expires": "2027-03-23T00:00:00Z",
+  "plugins": [
+    {
+      "id": "chapter-skipper",
+      "name": "Chapter Skipper",
+      "description": "Skips chapters by name.",
+      "repo": "quiet-visage/mpvx-plugin-chapter-skipper",
+      "official": true,
+      "versions": [
+        {
+          "version": "1.0.0",
+          "protocol": 1,
+          "min_mpvx": "0.1.0",
+          "permissions": [
+            "player.observe",
+            "player.control"
+          ],
+          "assets": {
+            "linux-x86_64": {
+              "url": "https://github.com/quiet-visage/mpvx-plugin-chapter-skipper/releases/download/v1.0.0/chapter-skipper-1.0.0-any.tar.gz",
+              "size": 4096,
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          }
+        }
+      ],
+      "revoked": ["0.9.0"]
+    }
+  ]
+}

@@ -1,7 +1,8 @@
 # A plugin that misbehaves on request, for tests/test_plugin_host.cpp.
 #
 # fake.json next to it says how: {"mode": "…", "subscribe": […], "send": [messages to send once it
-# runs]}. Everything it receives is written to <state>/received, one JSON object per line.
+# runs], "command": {"result": …} or {"error": …}}. Everything it receives is written to
+# <state>/received, one JSON object per line.
 import json, os, pathlib, subprocess, sys, time
 
 here = pathlib.Path(__file__).parent
@@ -92,6 +93,8 @@ def main():
             received.write(line)
         if msg.get("method") == "ping" and mode != "no-pong":
             send(id=msg["id"], result={})
+        if msg.get("method") == "command.run":
+            send(id=msg["id"], **config.get("command", {"result": None}))
         if msg.get("method") == "shutdown":
             if mode == "ignores-shutdown":
                 forever()

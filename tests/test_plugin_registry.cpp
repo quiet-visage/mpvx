@@ -36,14 +36,25 @@ TEST_CASE("plugins.json: changes are kept, private, and readable again", "[plugi
     TempDir tmp("registry");
     const Registry r(tmp.path / "state");
     REQUIRE(r.load() == PluginsFile{});
-    REQUIRE(r.update([](PluginsFile& f) {
+    PluginRecord foo;
+    foo.failed_version = "1.0.0";
+    foo.autostart = true;
+    foo.active = "1.1.0";
+    foo.previous = "1.0.0";
+    foo.trial = true;
+    foo.repo = "owner/foo";
+    foo.repository = 123456789012;
+    foo.approved = {"network", "stream:example.org"};
+    REQUIRE(r.update([&](PluginsFile& f) {
         f.schemes.push_back(kFoo);
-        f.plugins["foo"] = {"1.0.0", true, false};
+        f.plugins["foo"] = foo;
+        f.index_serial = 42;
     }));
     const PluginsFile saved = r.load();
     REQUIRE(saved.salt.size() == 32);
     REQUIRE(saved.schemes == std::vector{kFoo});
-    REQUIRE(saved.plugins.at("foo") == PluginRecord{"1.0.0", true, false});
+    REQUIRE(saved.plugins.at("foo") == foo);
+    REQUIRE(saved.index_serial == 42);
     REQUIRE(mode_of(tmp.path / "state/plugins.json") == 0600);
     // The salt never changes: item IDs depend on it.
     REQUIRE(r.update([](PluginsFile& f) { f.plugins.clear(); }));

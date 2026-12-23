@@ -18,12 +18,22 @@ struct PluginRecord {
     std::string failed_version;  // given up on (§6.3); "" = none
     bool autostart{false};       // plugin.set_autostart
     bool no_isolation{false};    // the user lets it run without (§7.4)
+    // The version in the user's folder; "" = none.
+    std::string active;
+    std::string previous;               // to go back to
+    bool trial{false};                  // `active` hasn't been ready yet
+    bool listed{false};                 // from the signed list
+    std::string repo;                   // "owner/repo"
+    std::int64_t repository{0};         // GitHub's number for it, if not listed
+    std::vector<std::string> approved;  // what the user agreed to: approval_of()
     friend bool operator==(const PluginRecord&, const PluginRecord&) = default;
 };
 struct PluginsFile {
     std::string salt;                 // for item IDs (§5.6)
     std::vector<SchemeRule> schemes;  // kept after a plugin is removed (§3.4)
     std::map<std::string, PluginRecord> plugins;
+    std::uint64_t index_serial{0};  // of the newest list seen
+    std::int64_t update_check{0};   // the last one, in seconds since 1970
     friend bool operator==(const PluginsFile&, const PluginsFile&) = default;
 };
 

@@ -286,17 +286,25 @@ if(MPVX_ENABLE_PLUGINS)
         src/plugin/api.cpp
         src/plugin/api_player.cpp
         src/plugin/check.cpp
+        src/plugin/consent.cpp
         src/plugin/host.cpp
+        src/plugin/host_commands.cpp
+        src/plugin/host_install.cpp
+        src/plugin/index.cpp
+        src/plugin/index_client.cpp
+        src/plugin/installer.cpp
         src/plugin/instance.cpp
         src/plugin/isolation.cpp
         src/plugin/item_ids.cpp
         src/plugin/loop.cpp
         src/plugin/manifest.cpp
         src/plugin/outbox.cpp
+        src/plugin/packages.cpp
         src/plugin/player_watch.cpp
         src/plugin/process.cpp
         src/plugin/registry.cpp
         src/plugin/sandbox.cpp
+        src/plugin/settings.cpp
         src/plugin/supervisor.cpp
         src/plugin/trace.cpp
     )
