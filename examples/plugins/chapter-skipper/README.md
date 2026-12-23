@@ -60,5 +60,40 @@ are developing, add `--plugin-no-sandbox`.
    mpvx --plugin-check my-plugin
    ```
 
+## Add settings and a command
+
+Neither needs a user interface of your own. Add this to `mpvx-plugin.json`, and Settings shows a
+switch on the plugin's page, and the player's menu has a new entry:
+
+```json
+"settings": [
+  { "key": "credits", "kind": "toggle", "label": "Skip credits too", "default": true }
+],
+"commands": [
+  { "id": "undo", "label": "Go back before the skip", "contexts": ["player"], "shortcut": "Ctrl+Shift+Z" }
+]
+```
+
+`initialize` then carries `"settings": {"credits": true}`, and `settings.changed` arrives when the
+user changes something. Choosing the entry, or pressing its key, sends the request `command.run` with
+`"command": "undo"`. Answer it with `{}` when it is done, or with an error whose message the user sees.
+
+## Publish it
+
+1. Put the plugin in a public GitHub repository.
+2. Pack the files so that `mpvx-plugin.json` is at the top of the archive, not in a folder:
+
+   ```sh
+   tar -C my-plugin -czf my-plugin-1.0.0-any.tar.gz mpvx-plugin.json main.py
+   ```
+
+   `any` means it runs everywhere, as a script does. For a compiled program make one archive for each
+   system, ending in `-linux-x86_64.tar.gz` or `-linux-aarch64.tar.gz`. Links aren't allowed in it.
+3. Make a release whose tag is the version, such as `v1.0.0`, and add the archive to it.
+
+Anyone can now install it with **Settings › Plugins › Install from GitHub**, after agreeing to its
+permissions. For the next version, raise `version` and make another release; mpvx offers it as an
+update. New permissions ask the user again.
+
 Every message, permission and limit is described in the
 [plugin specification](../../../docs/plugin-system-spec.md), from §4 on.

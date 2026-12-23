@@ -1,6 +1,6 @@
 # Plugin System (Out-of-Process JSON-RPC): Supervisor, Sandbox, Distribution & Google Drive Extraction — Technical Specification
 
-> **Document Status:** `IN IMPLEMENTATION` (hardened 2026-12-22). Phases 0 and 1 are implemented on the branch `plugin-system`; what was found and changed on the way is in §30, tagged **[I-n]**. Decisions marked **(owner)** in §1.3 are settled; the rest are proposals to review. Open questions are in §21 and §29. Amendments from hardening are tagged **[H-n]** and listed in §23.  
+> **Document Status:** `IN IMPLEMENTATION` (hardened 2026-12-22). Phases 0 to 2 are implemented on the branch `plugin-system`; what was found and changed on the way is in §30, tagged **[I-n]**. Decisions marked **(owner)** in §1.3 are settled; the rest are proposals to review. Open questions are in §21 and §29. Amendments from hardening are tagged **[H-n]** and listed in §23.  
 > **Related Specs:** [Google Drive Spec](google-drive-spec.md) · [Android Port Spec](android-port-spec.md) · [Configuration UI Spec](configuration-ui-spec.md) · [Video Picker UI Spec](video-picker-ui-spec.md) · [Playlists & Queue Spec](playlists-queue-spec.md)  
 > **Target Toolchain & Dependencies:** C++26 with static reflection (GCC `16.2.1`; clang-p2996 for Android), Slint `1.19.0`, `libmpv` 2.5, libcurl ≥ 8, OpenSSL, glaze 9.1.0 (all already used by `mpvx_cloud`). **New, runtime, Linux only:** `bubblewrap`, a required dependency of mpvx packages **[H-48]** (§16); 0.12.0 or later is recommended **[H-1]** (§7.1).
 
@@ -2356,5 +2356,16 @@ Where the code differs from the text above, this section is right.
 | I-11 | §16 | The options can be given in any order. `--plugin-no-sandbox` doesn't work with `--plugin-check`. | §16 lists it only for `--plugin-dev`. |
 | I-12 | §16 | The SDK's headers are in `sdk/cpp/include/sdk/`. `transport.hpp` moves to Phase 4. | It gets its first user there, the in-process plugin of §13.5. |
 | I-13 | §12.1 | In Phase 1 the page shows switch, state, reason, commands, log and **Restart**. Permissions, homepage and **Remove** come with installing. | §20 |
+| I-14 | §11.4 | Where isolation doesn't work, nothing can be installed. mpvx checks that before it downloads anything, and says why. | `tar` would have to unpack an unknown archive without a sandbox. |
+| I-15 | §27.2 | Downloads and unpacking have their own worker thread, besides the one for checks. | A slow download would have delayed the start of every plugin. |
+| I-16 | §11.3, §11.5 | The last good list is `$XDG_STATE_HOME/mpvx/plugins-index.json`, with its `.sig`. Until mpvx has public keys, there is no list, and the page says so. | |
+| I-17 | §11.4 | An ID belongs to the repository it was first installed from. Another one with that ID is refused until the first is removed, and its data too. An unlisted plugin can't take the ID of a bundled one. | The data, the settings and the approvals of one plugin would have gone to another. |
+| I-18 | §7.2, §11.4 | The user's approval includes `stream_hosts`, `auth_hosts` and `links`, not only the permissions. A new host asks again. | [H-21] asks for this. |
+| I-19 | §11.4 | After an update the new version is on trial until it is `Ready` once. Its first failure brings back the previous version, with a notice. The newer one stays on offer, so the user can try again. | "Fails before reaching `Ready`" didn't say how many attempts it gets. |
+| I-20 | §10.4 | The user's own shortcuts come before the defaults of plugins. A command for `item` only acts on the playing video. One for `link` only isn't on the Keybinds page, because a key has no link. | §10.4 doesn't say which plugin gets a shortcut that two want. |
+| I-21 | §10.4 | An opened address goes to the first plugin that is turned on, has it in `links` and has a `link` command. mpvx then doesn't open it itself. | |
+| I-22 | §10.3 | The tables of `[plugin-<id>]` and the shortcuts are read again from the kept lines of `config.toml` (I-7). A value that isn't allowed is shown with the reason, and the default is used. | |
+| I-23 | §12.3 | The banners for folders of a missing plugin come in Phase 4. Until then such folders are listed as missing in Settings › Library. | Only then can a plugin have folders. |
+| I-24 | §12.2 | `player.read_file` is emphasized as well. A plugin that isn't on the list has a sentence that nobody reviewed it, and its button is red. | §7.2 calls the permission a risk; the dialog looked the same for both kinds. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.
