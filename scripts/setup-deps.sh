@@ -60,3 +60,9 @@ for lib in *.so.*; do
 done
 
 echo "Successfully set up dependencies at ${DEPS_DIR}"
+
+# mpvx isolates plugins with it (docs/plugin-system-spec.md §16). It must come from the system.
+if [[ ! -x /usr/bin/bwrap ]]; then
+    echo "Plugins need bubblewrap. Installing it with sudo..."
+    sudo dnf install -y bubblewrap || echo "Install the package \"bubblewrap\" to use plugins." >&2
+fi

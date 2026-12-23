@@ -1,6 +1,6 @@
 # Plugin System (Out-of-Process JSON-RPC): Supervisor, Sandbox, Distribution & Google Drive Extraction — Technical Specification
 
-> **Document Status:** `HARDENED DRAFT` (2026-12-22). Nothing here is implemented. Decisions marked **(owner)** in §1.3 are settled; the rest are proposals to review. Open questions are in §21 and §29. Amendments from hardening are tagged **[H-n]** and listed in §23.  
+> **Document Status:** `IN IMPLEMENTATION` (hardened 2026-12-22). Phases 0 and 1 are implemented on the branch `plugin-system`; what was found and changed on the way is in §30, tagged **[I-n]**. Decisions marked **(owner)** in §1.3 are settled; the rest are proposals to review. Open questions are in §21 and §29. Amendments from hardening are tagged **[H-n]** and listed in §23.  
 > **Related Specs:** [Google Drive Spec](google-drive-spec.md) · [Android Port Spec](android-port-spec.md) · [Configuration UI Spec](configuration-ui-spec.md) · [Video Picker UI Spec](video-picker-ui-spec.md) · [Playlists & Queue Spec](playlists-queue-spec.md)  
 > **Target Toolchain & Dependencies:** C++26 with static reflection (GCC `16.2.1`; clang-p2996 for Android), Slint `1.19.0`, `libmpv` 2.5, libcurl ≥ 8, OpenSSL, glaze 9.1.0 (all already used by `mpvx_cloud`). **New, runtime, Linux only:** `bubblewrap`, a required dependency of mpvx packages **[H-48]** (§16); 0.12.0 or later is recommended **[H-1]** (§7.1).
 
@@ -2323,3 +2323,38 @@ The numbers continue from §21. Each names the behaviour written above, so tests
 | The stubs compile | Passes (§27) |
 
 **Tests for Phases 0 and 2 can be written now.** So can those for Phase 1 **[H-46]**, now that question 5 is closed; whether they pass on a default Ubuntu is P0-V2. Those for Phase 3 can be written too **[H-47]**. **[H-51]** Nothing in Phase 4 waits for a decision any more. What remains are checks on real systems and accounts: P0-V2, P0-V4, P0-V7 and questions 9 and 10.
+
+---
+
+## 30. Implementation Notes
+
+Where the code differs from the text above, this section is right.
+
+### 30.1 Results of the Phase 0 Checks
+
+| ID | Result |
+| :--- | :--- |
+| P0-V1 | Confirmed: glaze 9.1.0 with reflection compiles to arm64 objects with clang-p2996. Types used for JSON must be in a named namespace, not local to a function: clang can't reflect types without linkage. |
+| P0-V2 | Confirmed on Fedora 45, on the host (Silverblue) and in a Toolbx container. **Open:** Ubuntu 24.04 and 26.04. |
+| P0-V5 | Open. |
+| P0-V7 | Confirmed: yt-dlp saves and merges a YouTube video inside the sandbox. |
+
+### 30.2 Decisions and Corrections
+
+| Tag | Section | What | Why |
+| :--- | :--- | :--- | :--- |
+| I-1 | §3.4 | The saved scheme rules are installed before `config.toml` is read. A well-formed address whose scheme nobody describes is kept and shown as missing, and so are such keys in the watch history. | `normalize_library_roots` drops folders it doesn't know, and the next save would have made that permanent. A damaged `plugins.json` would have cost the user their folders, against §12.3. |
+| I-2 | §3.4 | A rule whose file, folder and root templates can match the same address is refused. `mpvx` and `ytdl` are reserved as well. | The kind of an address must not depend on the order of the checks. |
+| I-3 | §27.2 | `PluginHost::create(options, app)` also takes an `AppBridge`: the functions through which the host reaches the player, the queue and the window. New: `app_ready()`, `media_changed()`, `notes()`, and `PluginView::commands`, `HostOptions::{enabled, dev, trace}`. `register_schemes`, `make_source`, `last_stream_error`, `run_command` and the index options come with the phases that need them. | The stubs had no way to do anything in the app. |
+| I-4 | §5.6 | `Player` has a second observer besides its callbacks, `set_media_observer`, and `media_state()`, one consistent picture of what is playing. | `set_callbacks` holds one set, which the app uses. |
+| I-5 | §5.6 | `queue.clear` keeps the current entry. `queue.add` to an empty queue plays the item. | Both are what the user's own controls do. |
+| I-6 | §5.4 | `player.ended` is sent once per file, also when a file is replaced or stopped. | mpv reports the end of the old file after the new one was asked for. |
+| I-7 | §10.3 | `[plugin-<id>]` tables stay with the unknown tables of `config.toml`, and mpvx reads and changes single keys in them. Only `enabled` is known without the plugin. | Keeps tables of plugins that aren't installed byte for byte, without a second mechanism. |
+| I-8 | §7.1 | `/etc/resolv.conf` is resolved, and its folder is bound only if it is one of the known ones. | It can be a link to any place. |
+| I-9 | §7.3 | `check_grant` returns the resolved path, and that is what gets bound. | The path could be changed between the check and its use. |
+| I-10 | §16 | `mpvx-plugin-launch` is linked without the C++ library, and is never built with sanitizers. | It has an AppArmor profile that allows user namespaces, so it should contain as little as possible. |
+| I-11 | §16 | The options can be given in any order. `--plugin-no-sandbox` doesn't work with `--plugin-check`. | §16 lists it only for `--plugin-dev`. |
+| I-12 | §16 | The SDK's headers are in `sdk/cpp/include/sdk/`. `transport.hpp` moves to Phase 4. | It gets its first user there, the in-process plugin of §13.5. |
+| I-13 | §12.1 | In Phase 1 the page shows switch, state, reason, commands, log and **Restart**. Permissions, homepage and **Remove** come with installing. | §20 |
+
+A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.
