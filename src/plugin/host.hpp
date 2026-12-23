@@ -49,6 +49,7 @@ public:
 
     void app_ready() override;
     void media_changed() override;
+    void library_changed() override;
     void begin_shutdown() override;
     void shutdown() override;
     [[nodiscard]] std::vector<PluginView> plugins() const override;
@@ -72,6 +73,9 @@ public:
 
     // What the plugin did wrong so far, for --plugin-check. Any thread.
     [[nodiscard]] std::vector<std::string> problems(std::string_view id) const;
+    // For --plugin-exec: how to run a plugin with these arguments, or why it can't run. Waits for
+    // the checks. This Host mustn't be running anything, and must stay alive while the plugin runs.
+    [[nodiscard]] std::expected<ProcessSpec, std::string> prepare(const std::string& id, std::vector<std::string> args);
 
 private:
     using Ms = std::chrono::milliseconds;
@@ -101,7 +105,8 @@ private:
         bool killed{false};  // by mpvx
         std::array<std::string, 3> paths;  // state, cache and run, as the plugin sees them
         std::set<PlayerEvent> events;
-        bool wants_ping{false};
+        bool wants_library{false}, wants_ping{false};
+        bool uncounted{false};  // the reply being sent has its own limit
         Loop::Time heard;  // when it last sent something
         std::string log_part;
         LineSplitter trace_lines;
@@ -126,6 +131,8 @@ private:
         PluginSettings values;        // from config.toml
         PluginSettingsState settings;
         std::vector<Waiting> waiting;
+        std::shared_ptr<Usage> usage{std::make_shared<Usage>()};
+        std::function<void(std::string problem)> prepared;  // instead of starting it
         std::optional<Change> change;
         std::shared_ptr<Run> run;
         Loop::TimerId backoff{0};
@@ -173,7 +180,7 @@ private:
     void block(Session& s, BlockReason reason, std::string message, std::string commands = {});
     void apply(Session& s, Event e);
     [[nodiscard]] std::expected<SandboxSpec, std::string> sandbox_spec(const Session& s) const;
-    [[nodiscard]] ProcessSpec process_spec(const Session& s, SandboxSpec sandbox) const;
+    [[nodiscard]] ProcessSpec process_spec(const Session& s, SandboxSpec sandbox, std::vector<std::string> args = {}) const;
     void spawn(Session& s);
     void open_channel(const std::shared_ptr<Run>& run);
     void initialize(Run& run);
@@ -218,6 +225,7 @@ private:
     void refresh_player();
     void broadcast(const std::vector<PlayerWatch::Out>& events);
     void send_event(Run& run, const PlayerWatch::Out& event);
+    void send_library_changed();
 
     // Ending
     void begin_stop(const std::shared_ptr<Run>& run);
@@ -245,7 +253,7 @@ private:
     AppBridge app_;
     bool app_gone_{false};  // under app_mutex_
     std::atomic<bool> quitting_{false};
-    std::atomic<bool> media_dirty_{false};
+    std::atomic<bool> media_dirty_{false}, library_dirty_{false};
     std::shared_ptr<Gate> gate_;  // for answers from the app that come late
 
     mutable std::mutex views_mutex_;
@@ -266,7 +274,11 @@ private:
     std::unique_ptr<Instance> instance_;
     std::unique_ptr<ItemIds> items_;
     PlayerWatch watch_;
+    std::unique_ptr<MediaAccess> media_;
     std::unique_ptr<ApiContext> api_;
+    std::uint64_t media_load_{0};
+    std::optional<Loop::Time> library_sent_;
+    Loop::TimerId library_soon_{0};
     Loop::TimerId clock_{0};
     Loop::TimerId changed_soon_{0};
     Loop::TimerId check_timer_{0};
@@ -292,6 +304,7 @@ private:
     // Last, so that they end first.
     Worker worker_;
     Worker installs_;  // downloads take long, and mustn't keep plugins from starting
+    Worker reader_;    // T11: videos and the library, which can be on slow disks and networks
     Loop loop_;
 };
 

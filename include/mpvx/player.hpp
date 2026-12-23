@@ -90,7 +90,9 @@ public:
     // Track Selection & External Subtitles
     [[nodiscard]] Result<void> set_subtitle_track(int sid); // sid <= 0 sets "no"
     // select = false adds the track with "auto" (preferred-language selection decides).
-    [[nodiscard]] Result<void> add_subtitle_file(std::string_view path, bool select = true);
+    // Without a title, the track menu shows the file's name.
+    [[nodiscard]] Result<void> add_subtitle_file(std::string_view path, bool select = true, std::string_view title = {},
+                                                 std::string_view language = {});
     [[nodiscard]] Result<void> set_audio_track(int aid);
     [[nodiscard]] std::vector<MediaTrack> tracks() const;
 

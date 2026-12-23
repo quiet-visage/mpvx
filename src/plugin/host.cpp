@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <future>
 #include <print>
 #include <system_error>
 #include <utility>
@@ -30,6 +31,7 @@ constexpr auto kPingAfter = 30s;
 constexpr auto kShutdownDeadline = 2s;
 constexpr auto kExitDeadline = 1s;
 constexpr auto kIsolationDeadline = 5s;
+constexpr auto kLibraryInterval = 2s;      // between two library.changed
 constexpr int kMaxMissedDeadlines = 3;
 
 constexpr std::size_t kMaxLogLine = 2000;  // characters
@@ -56,6 +58,9 @@ constexpr auto kLogInterval = 200ms;       // how often the app hears of new log
     fill(app.queue_remove, [](std::size_t, std::string, AppBridge::Answer answer) { answer(fail(ErrorCode::NotNow, "There is no queue.")); });
     fill(app.queue_clear, [](AppBridge::Answer answer) { answer(fail(ErrorCode::NotNow, "There is no queue.")); });
     fill(app.watch_info, [](const std::string&) { return WatchInfo{}; });
+    fill(app.library, [](const LibraryQuery&) { return LibraryPage{}; });
+    fill(app.open_media, [](const std::string&) -> Result<std::shared_ptr<RangeReader>> { return fail(ErrorCode::Unavailable, "The video can't be read."); });
+    fill(app.add_subtitles, [](NewSubtitles) {});
     fill(app.open_url, [](std::string) {});
     fill(app.notice, [](PluginNotice) {});
     return app;
@@ -137,6 +142,36 @@ void Host::media_changed() {
     });
 }
 
+void Host::library_changed() {
+    if (quitting_ || library_dirty_.exchange(true)) return;
+    loop_.post([this] {
+        library_dirty_ = false;
+        send_library_changed();
+    });
+}
+
+std::expected<ProcessSpec, std::string> Host::prepare(const std::string& id, std::vector<std::string> args) {
+    // The check may answer after the function posted here has returned, so everything is copied.
+    const auto answer = std::make_shared<std::promise<std::expected<ProcessSpec, std::string>>>();
+    auto done = answer->get_future();
+    loop_.post([this, id, args = std::move(args), answer] {
+        const auto refuse = [answer](std::string why) { answer->set_value(std::unexpected(std::move(why))); };
+        const auto it = sessions_.find(id);
+        if (it == sessions_.end()) return refuse(std::format("The plugin \"{}\" isn't installed.", id));
+        Session& s = *it->second;
+        if (!s.supervisor.enabled()) return refuse(std::format("{} is turned off in Settings › Plugins.", s.manifest ? s.manifest->name : id));
+        s.prepared = [this, &s, args, answer, refuse](std::string problem) {
+            if (!problem.empty()) return refuse(std::move(problem));
+            evaluate(s);  // a folder may be gone
+            auto sandbox = sandbox_spec(s);
+            if (!sandbox) return refuse(sandbox.error());
+            answer->set_value(process_spec(s, std::move(*sandbox), args));
+        };
+        check(s, Event::Activate);
+    });
+    return done.get();
+}
+
 void Host::set_enabled(std::string_view id, bool on) {
     post_to(id, [this, on](Session& s) {
         apply(s, on ? Event::Enable : Event::Disable);
@@ -215,6 +250,7 @@ void Host::shutdown() {
         gate_->host = nullptr;
     }
     installs_.stop();
+    reader_.stop();
     worker_.stop();
     loop_.stop();
 }
@@ -244,9 +280,17 @@ void Host::load() {
         std::lock_guard lock(gate->mutex);
         if (gate->host) gate->host->worker_.post(std::move(task));
     };
+    const auto to_reader = [gate = gate_](std::function<void()> task) {
+        std::lock_guard lock(gate->mutex);
+        if (gate->host) gate->host->reader_.post(std::move(task));
+    };
     instance_ = std::make_unique<Instance>(options_.runtime_dir);
     items_ = std::make_unique<ItemIds>(file_.salt);
-    api_ = std::make_unique<ApiContext>(ApiContext{app_, watch_, *items_, [this] { refresh_player(); }, to_loop, to_worker});
+    const auto subtitles = [this] {
+        return instance_->prepare(".subtitles").transform([this](const fs::path& folder) { return folder / instance_->id(); });
+    };
+    media_ = std::make_unique<MediaAccess>(app_.open_media, subtitles, to_reader, to_loop);
+    api_ = std::make_unique<ApiContext>(ApiContext{app_, watch_, *items_, [this] { refresh_player(); }, to_loop, to_worker, to_reader, *media_});
 
     if (options_.dev) (void)add(options_.dev->folder, PluginOrigin::Development);
     const auto ids_in = [](const fs::path& parent) {
@@ -454,6 +498,7 @@ void Host::checked(Session& s, Event then, const CheckResult& r) {
     if (how == Isolation::Blocked) return block(s, BlockReason::NoSandbox, blocked_text(*s.manifest, *r.isolation), r.isolation->commands);
 
     s.isolated = how == Isolation::Isolated;
+    if (s.prepared) return std::exchange(s.prepared, {})("");
     s.reason = BlockReason::None;
     s.message.clear();
     s.commands.clear();
@@ -466,6 +511,7 @@ void Host::checked(Session& s, Event then, const CheckResult& r) {
 }
 
 void Host::block(Session& s, BlockReason reason, std::string message, std::string commands) {
+    if (s.prepared) return std::exchange(s.prepared, {})(message);
     s.reason = reason;
     s.message = std::move(message);
     s.commands = std::move(commands);
@@ -493,7 +539,7 @@ void Host::apply(Session& s, Event e) {
     }
     if (failed && before != PluginState::Failed) {
         // Not from here: a plugin's call into the app may still be running.
-        loop_.post([this, notice = PluginNotice{s.id, s.manifest ? s.manifest->name : s.id, "stopped after repeated errors.", true}] {
+        loop_.post([this, notice = PluginNotice{s.id, std::format("{} stopped after repeated errors.", s.manifest ? s.manifest->name : s.id), true}] {
             with_app([&] { app_.notice(notice); });
         });
     }
@@ -535,12 +581,13 @@ std::expected<SandboxSpec, std::string> Host::sandbox_spec(const Session& s) con
     return result;
 }
 
-ProcessSpec Host::process_spec(const Session& s, SandboxSpec sandbox) const {
+ProcessSpec Host::process_spec(const Session& s, SandboxSpec sandbox, std::vector<std::string> args) const {
     const bool python = s.manifest->runtime == Manifest::Runtime::Python3;
     const fs::path root = s.isolated ? fs::path("/plugin") : s.folder;
     std::vector<std::string> command;
     if (python) command.push_back(python_);
     command.push_back((root / s.manifest->entry).string());
+    command.append_range(std::move(args));
 
     ProcessSpec p;
     if (s.isolated) {
@@ -609,7 +656,7 @@ void Host::open_channel(const std::shared_ptr<Run>& run) {
     Channel::Handlers h;
     h.send = [this, r](std::string line) {
         trace(*r, "→", line);
-        if (r->process) r->process->send_reply(std::move(line));
+        if (r->process) r->process->send_reply(std::move(line), !r->uncounted);
     };
     h.on_request = [this, w](Request q) {
         if (const auto alive = w.lock()) on_request(alive, std::move(q));
@@ -672,6 +719,9 @@ void Host::subscribe(Run& run, const std::vector<std::string>& events) {
         const auto event = player_event_from(name);
         if (name == "ping") {
             run.wants_ping = true;
+        } else if (name == "library.changed") {
+            run.wants_library = s.manifest->has(Permission::LibraryRead);
+            if (!run.wants_library) problem(s, "can't get \"library.changed\" without the permission \"library.read\"");
         } else if (!event) {
             say(s, std::format("skipped the unknown event \"{}\"", name));
         } else if (!s.manifest->has(Permission::PlayerObserve)) {
@@ -735,8 +785,12 @@ void Host::on_request(const std::shared_ptr<Run>& run, Request r) {
     if (!run->ready) {
         return run->channel->reply(r.id, fail(ErrorCode::NotNow, "Answer \"initialize\" first."));
     }
-    run_method(run, r.method, std::move(r.params), [w = std::weak_ptr(run), id = r.id](const Result<Json>& outcome) {
-        if (const auto alive = w.lock()) alive->channel->reply(id, outcome);
+    run_method(run, r.method, std::move(r.params), [w = std::weak_ptr(run), id = r.id, uncounted = r.method == "player.read"](const Result<Json>& outcome) {
+        const auto alive = w.lock();
+        if (!alive) return;
+        alive->uncounted = uncounted;
+        alive->channel->reply(id, outcome);
+        alive->uncounted = false;
     });
 }
 
@@ -758,7 +812,10 @@ void Host::on_notification(const std::shared_ptr<Run>& run, Notification n) {
 void Host::run_method(const std::shared_ptr<Run>& run, std::string_view method, Json params, OnReply reply) {
     Session& s = *run->session;
     const auto autostart = [this, id = s.id](bool on) { save([id, on](PluginsFile& f) { f.plugins[id].autostart = on; }); };
-    const bool open = with_app([&] { dispatch(*api_, method, {s.manifest->permissions, std::move(params), reply, autostart}); });
+    const std::size_t unread = run->process ? run->process->uncounted() : 0;
+    const bool open = with_app([&] {
+        dispatch(*api_, method, {s.manifest->permissions, std::move(params), reply, autostart, s.id, s.manifest->name, s.usage, unread});
+    });
     if (!open) reply(std::unexpected(closing()));
 }
 
@@ -766,6 +823,7 @@ void Host::run_method(const std::shared_ptr<Run>& run, std::string_view method, 
 void Host::refresh_player() {
     if (sessions_.empty()) return;
     broadcast(watch_.update(app_.media(), Loop::Clock::now()));
+    if (std::exchange(media_load_, watch_.load()) != watch_.load()) media_->closed();
     if (watch_.load() == 0 || std::exchange(file_opened_, true)) return;
     loop_.post([this] { activate_wanted(); });
 }
@@ -794,6 +852,26 @@ void Host::send_event(Run& run, const PlayerWatch::Out& event) {
         run.process->send_state(name, std::move(line));
     } else if (!run.process->send(std::move(line))) {
         say(*run.session, "is too slow: \"player.ended\" was dropped");
+    }
+}
+
+// Not more often than kLibraryInterval: a sync can change the library many times a second.
+void Host::send_library_changed() {
+    if (library_soon_ != 0) return;
+    const auto now = Loop::Clock::now();
+    if (library_sent_ && now < *library_sent_ + scaled(kLibraryInterval)) {
+        library_soon_ = loop_.at(*library_sent_ + scaled(kLibraryInterval), [this] {
+            library_soon_ = 0;
+            send_library_changed();
+        });
+        return;
+    }
+    library_sent_ = now;
+    const std::string line = encode(Notification{"library.changed", "{}"});
+    for (const auto& [id, s] : sessions_) {
+        if (!s->run || !s->run->ready || !s->run->wants_library) continue;
+        trace(*s->run, "→", line);
+        s->run->process->send_state("library.changed", line);
     }
 }
 

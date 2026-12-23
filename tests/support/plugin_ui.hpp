@@ -33,6 +33,7 @@ struct FakeHost : plugin::PluginHost {
 
     void app_ready() override {}
     void media_changed() override {}
+    void library_changed() override {}
     void begin_shutdown() override {}
     void shutdown() override {}
     std::vector<plugin::PluginView> plugins() const override { return views; }

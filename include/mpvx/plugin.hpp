@@ -3,6 +3,7 @@
 // Plugins (docs/plugin-system-spec.md): separate, sandboxed programs that talk JSON-RPC 2.0 with
 // mpvx over stdin and stdout. This is all the app sees of them: no glaze or curl types.
 
+#include "mpvx/library_query.hpp"
 #include "mpvx/media_state.hpp"
 #include "mpvx/remote_uri.hpp"
 
@@ -20,6 +21,10 @@
 #include <string_view>
 #include <variant>
 #include <vector>
+
+namespace mpvx {
+class RangeReader;
+}
 
 namespace mpvx::plugin {
 
@@ -198,13 +203,17 @@ struct YtdlData {
     std::string json, format;  // "" if yt-dlp didn't open the current file
 };
 struct PluginNotice {
-    std::string id, name, text;
+    std::string id, text;  // the text names the plugin
     bool can_restart{false};
+};
+struct NewSubtitles {
+    std::string path, title, language;
+    bool select{false};
 };
 
 // What plugins can see and do in the app. PluginHost calls these on its own thread, so none of
-// them may block, except watch_info, which is called on a worker thread. An `answer` is called
-// exactly once, on any thread. Paths can be addresses.
+// them may block, except watch_info, library and open_media, which are called on worker threads.
+// An `answer` is called exactly once, on any thread. Paths can be addresses.
 struct AppBridge {
     using Answer = std::function<void(Result<void>)>;
     std::function<MediaState()> media;
@@ -223,6 +232,9 @@ struct AppBridge {
     std::function<void(std::size_t index, std::string path, Answer answer)> queue_remove;  // both must match
     std::function<void(Answer answer)> queue_clear;
     std::function<WatchInfo(const std::string& path)> watch_info;
+    std::function<LibraryPage(const LibraryQuery&)> library;
+    std::function<Result<std::shared_ptr<RangeReader>>(const std::string& path)> open_media;  // to read the open file
+    std::function<void(NewSubtitles)> add_subtitles;                                          // to the open file
     std::function<void(std::string url)> open_url;  // in the browser
     std::function<void(PluginNotice)> notice;
 };
@@ -265,6 +277,8 @@ public:
     virtual void app_ready() = 0;
     // Something in AppBridge::media changed. Cheap; any thread, also mpv's.
     virtual void media_changed() = 0;
+    // Videos or folders were added, removed or synced. Cheap; any thread.
+    virtual void library_changed() = 0;
 
     // First step of quitting: pending and new requests fail with Unavailable, so no mpv thread
     // stays blocked, and AppBridge isn't called any more. Call it before the player is destroyed.

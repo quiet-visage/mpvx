@@ -16,6 +16,7 @@ public:
     struct Item {
         std::string path;  // or address
         std::string title;
+        bool folder{false};
     };
 
     // `salt`: random, one per installation. Without it, an ID could be compared with the hash of a

@@ -62,6 +62,7 @@ public:
     void send_reply(std::string line, bool counted = true);
 
     [[nodiscard]] bool full() const noexcept { return outbox_.full(); }
+    [[nodiscard]] std::size_t uncounted() const noexcept { return outbox_.uncounted(); }  // replies it hasn't read
 
     void close_input();  // what is queued is still written, then the plugin sees the end of its input
     void kill();

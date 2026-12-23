@@ -136,7 +136,7 @@ void Host::use_index(Index index) {
         s->offer = offer_for(*s);
         if (s->supervisor.enabled() && s->reason != BlockReason::Revoked && revoked(*s)) {
             block(*s, BlockReason::Revoked, revoked_text(*s));
-            loop_.post([this, notice = PluginNotice{s->id, s->manifest->name, "was stopped, because this version has been withdrawn.", false}] {
+            loop_.post([this, notice = PluginNotice{s->id, std::format("{} was stopped, because this version has been withdrawn.", s->manifest->name), false}] {
                 with_app([&] { app_.notice(notice); });
             });
         }
@@ -485,7 +485,7 @@ void Host::roll_back(Session& s) {
     if (!old) return;
     const std::string failed = s.manifest ? s.manifest->version : r.active;
     problem(s, std::format("version {} didn't start, so {} is used again", failed, old->version));
-    loop_.post([this, notice = PluginNotice{s.id, old->name, std::format("went back to version {}, because {} didn't start.", old->version, failed), false}] {
+    loop_.post([this, notice = PluginNotice{s.id, std::format("{} went back to version {}, because {} didn't start.", old->name, old->version, failed), false}] {
         with_app([&] { app_.notice(notice); });
     });
     // Its origin is that of the record: an update can come from the list for one that didn't.

@@ -230,3 +230,19 @@ TEST_CASE("Outbox: a plugin that doesn't read", "[plugin][outbox]") {
     REQUIRE_FALSE(data.full());
     REQUIRE(data.push("event\n", t0));
 }
+
+TEST_CASE("Outbox: replies to player.read have their own limit", "[plugin][outbox]") {
+    Outbox o;
+    const std::string big(kMaxOutbox + 5, 'x');
+    for (int i = 0; i < 4; ++i) o.push_reply(big, false, t0);
+    REQUIRE(o.uncounted() == 4);
+    REQUIRE_FALSE(o.full());
+    REQUIRE(o.push("event\n", t0));
+    o.written(big.size() - 1, t0);
+    REQUIRE(o.uncounted() == 4);  // until all of it was read
+    o.written(1, t0);
+    REQUIRE(o.uncounted() == 3);
+    for (int i = 0; i < 3; ++i) o.written(big.size(), t0);
+    REQUIRE(o.uncounted() == 0);
+    REQUIRE(o.front() == "event\n");
+}

@@ -73,5 +73,6 @@ TEST_CASE("Trace: secrets are replaced, everything else stays", "[plugin][trace]
     const std::string harmless = R"({"error":{"code":-32004,"message":"no"},"paths":{"state":"/state"}})";
     REQUIRE(redact(harmless) == harmless);
     REQUIRE(redact("plain text") == "plain text");
+    REQUIRE(redact(std::format(R"({{"result":{{"data":"{}","size":9}}}})", std::string(3000, 'A'))) == R"({"result":{"data":"«3000 bytes»","size":9}})");
     REQUIRE(redact(R"({"value":"hunter2")") == "«18 bytes that aren't valid JSON»");
 }

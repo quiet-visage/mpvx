@@ -32,6 +32,7 @@ public:
     void written(std::size_t bytes, Time now);
 
     [[nodiscard]] bool empty() const noexcept { return lines_.empty(); }
+    [[nodiscard]] std::size_t uncounted() const noexcept { return uncounted_; }  // lines, not bytes
     // Also when the last refused line still wouldn't fit.
     [[nodiscard]] bool full() const noexcept { return counted_ >= kMaxOutbox || (refused_ > 0 && counted_ + refused_ > kMaxOutbox); }
     // A plugin that keeps it full for kOutboxPatience hangs.
@@ -49,6 +50,7 @@ private:
     std::deque<Line> lines_;
     std::size_t offset_{0};   // written of the first line
     std::size_t counted_{0};  // bytes of the counted lines
+    std::size_t uncounted_{0};
     std::size_t refused_{0};  // size of the last refused line, until it would fit
     std::optional<Time> full_since_;
 };

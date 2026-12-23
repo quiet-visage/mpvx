@@ -74,6 +74,7 @@ if(MPVX_ENABLE_PLUGINS)
         test_plugin_isolation.cpp
         test_plugin_manifest.cpp
         test_plugin_media.cpp
+        test_plugin_media_access.cpp
         test_plugin_packages.cpp
         test_plugin_player.cpp
         test_plugin_process.cpp
@@ -89,6 +90,7 @@ if(MPVX_ENABLE_PLUGINS)
         MPVX_VERSION="${PROJECT_VERSION}"
         MPVX_PLUGIN_LAUNCH="$<TARGET_FILE:mpvx-plugin-launch>"
         MPVX_FAKE_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/support/fake-plugin.py"
+        MPVX_MEDIA_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/support/media-plugin.py"
         MPVX_INDEX_TOOL="${CMAKE_SOURCE_DIR}/scripts/plugin-index/plugin-index.py"
         MPVX_EXAMPLES="${CMAKE_SOURCE_DIR}/examples")
 endif()

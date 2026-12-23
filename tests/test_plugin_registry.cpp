@@ -124,8 +124,11 @@ TEST_CASE("Runtime folders: private, one per window, and cleaned up", "[plugin][
     REQUIRE(fs::exists(root / "foo" / b.id()));
 
     const std::string id = a->id();
+    REQUIRE(a->prepare(".subtitles") == root / ".subtitles");  // mpvx's own
+    REQUIRE(fs::exists(root / ".subtitles" / id));
     a.reset();
     REQUIRE_FALSE(fs::exists(root / "foo" / id));
+    REQUIRE_FALSE(fs::exists(root / ".subtitles" / id));
     REQUIRE(fs::exists(root / "foo" / b.id()));
 }
 

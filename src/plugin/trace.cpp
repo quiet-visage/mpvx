@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <format>
+#include <string>
 
 namespace mpvx::plugin {
 
@@ -13,11 +16,16 @@ namespace {
 constexpr auto kSecretMembers = std::to_array<std::string_view>({"headers", "cookies", "value", "code", "code_verifier", "token",
                                                                  "access_token", "refresh_token", "password", "secret", "client_secret"});
 
+// Longer than any text somebody would read in a log: subtitles, or a part of a video.
+constexpr std::size_t kMaxShown = 2000;
+
 void hide(glz::generic& v) {
     if (v.is_object()) {
         for (auto& [name, member] : v.get_object()) {
             if (std::ranges::contains(kSecretMembers, name) && !member.is_number() && !member.is_boolean() && !member.is_null()) {
                 member = std::string("«redacted»");
+            } else if (member.is_string() && member.get_string().size() > kMaxShown) {
+                member = std::format("«{} bytes»", member.get_string().size());
             } else {
                 hide(member);
             }

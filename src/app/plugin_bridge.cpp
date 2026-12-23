@@ -19,6 +19,37 @@ void bridge_player(plugin::AppBridge& bridge, const std::shared_ptr<Player>& pla
         (void)player->set_property_async(property, id ? std::to_string(*id) : "no");
     };
     bridge.ytdl = [player] { return plugin::YtdlData{player->ytdl_json(), player->ytdl_format()}; };
+    bridge.add_subtitles = [player](const plugin::NewSubtitles& s) { (void)player->add_subtitle_file(s.path, s.select, s.title, s.language); };
+}
+
+void bridge_library(plugin::AppBridge& bridge, const std::shared_ptr<LibraryService>& library) {
+    using File = std::shared_ptr<RangeReader>;
+    bridge.library = [library](const LibraryQuery& query) { return library->query(query); };
+    bridge.watch_info = [library](const std::string& path) {
+        const auto entry = library->get_watch_entry(path);
+        return entry ? plugin::WatchInfo{entry->duration_sec, entry->position_sec, entry->watched} : plugin::WatchInfo{};
+    };
+    bridge.open_media = [library](const std::string& path) -> plugin::Result<File> {
+        auto file = library->open_range(path);
+        if (file) return File(std::move(*file));
+        switch (file.error()) {
+            case OpenRangeError::NotAFile: return plugin::fail(plugin::ErrorCode::Unavailable, "This video isn't a single file.");
+            case OpenRangeError::Metered:
+                return plugin::fail(plugin::ErrorCode::NotNow, "Remote videos aren't read on metered networks, or while thumbnails of them are turned off.");
+            case OpenRangeError::Unavailable: break;
+        }
+        return plugin::fail(plugin::ErrorCode::Unavailable, "The video can't be read.");
+    };
+}
+
+void use_profile(plugin::HostOptions& options, const platform::AppDirs& dirs, const ConfigStore& config) {
+    options.config_dir = config.path().parent_path();
+    options.state_dir = dirs.state;
+    options.cache_dir = dirs.cache;
+    options.data_dir = dirs.data;
+    options.enabled = config.plugin_switches();
+    options.settings = config.plugin_values();
+    options.check_updates = config.config().plugins.check_updates;
 }
 
 void bridge_queue(plugin::AppBridge& bridge, std::shared_ptr<PlaybackQueue> queue, PluginActions actions,

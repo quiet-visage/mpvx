@@ -19,19 +19,6 @@ constexpr double kMaxSpeed = 4.0;
 
 const Json kDone = "null";
 
-// A command is for the file that is open now, and for the one the plugin means.
-[[nodiscard]] Result<void> check_open(ApiContext& c, std::optional<std::uint64_t> load) {
-    c.refresh_player();
-    const std::uint64_t open = c.watch.load();
-    Result<void> r;
-    if (load && *load != open) {
-        r = fail(ErrorCode::Stale, std::format("File {} is no longer open.", *load));
-    } else if (open == 0) {
-        r = fail(ErrorCode::NotNow, "Nothing is open.");
-    }
-    return r;
-}
-
 // Decodes the parameters, runs `fn` and replies: with what it returns, or null for Result<void>.
 template <class Params, class F>
 void answer(Call& call, F&& fn) {
@@ -142,7 +129,7 @@ void open(ApiContext& c, Call call) {
             return {};
         }
         const auto item = c.items.find(*p.item);
-        if (!item) return fail(ErrorCode::NotFound, "There is no such item.");
+        if (!item || item->folder) return fail(ErrorCode::NotFound, "There is no such video.");
         c.app.open(item->path);
         return {};
     });
@@ -195,7 +182,7 @@ void queue_add(ApiContext& c, Call call) {
     const auto p = wire::decode<wire::QueueAddParams>(call.params);
     if (!p) return call.reply(std::unexpected(p.error()));
     auto item = c.items.find(p->item);
-    if (!item) return call.reply(fail(ErrorCode::NotFound, "There is no such item."));
+    if (!item || item->folder) return call.reply(fail(ErrorCode::NotFound, "There is no such video."));
     c.app.queue_add(std::move(item->path), std::move(item->title), p->next.value_or(false), answer_on_loop(c, call));
 }
 
@@ -211,6 +198,18 @@ void queue_remove(ApiContext& c, Call call) {
 void queue_clear(ApiContext& c, Call call) { c.app.queue_clear(answer_on_loop(c, call)); }
 
 } // namespace
+
+Result<void> check_open(ApiContext& c, std::optional<std::uint64_t> load) {
+    c.refresh_player();
+    const std::uint64_t open = c.watch.load();
+    Result<void> r;
+    if (load && *load != open) {
+        r = fail(ErrorCode::Stale, std::format("File {} is no longer open.", *load));
+    } else if (open == 0) {
+        r = fail(ErrorCode::NotNow, "Nothing is open.");
+    }
+    return r;
+}
 
 bool can_be_opened(std::string_view uri) noexcept {
     return uri.starts_with('/') || uri.starts_with("https://") || uri.starts_with("http://") || is_remote_uri(uri);

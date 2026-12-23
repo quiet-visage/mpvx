@@ -16,7 +16,7 @@ void Outbox::refresh(Time now) {
 
 void Outbox::add(Line line, Time now) {
     if (line.text.empty()) return;
-    if (line.counted) counted_ += line.text.size();
+    line.counted ? counted_ += line.text.size() : ++uncounted_;
     lines_.push_back(std::move(line));
     refresh(now);
 }
@@ -49,7 +49,7 @@ std::string_view Outbox::front() const noexcept {
 void Outbox::written(std::size_t bytes, Time now) {
     offset_ += bytes;
     if (lines_.empty() || offset_ < lines_.front().text.size()) return;
-    if (lines_.front().counted) counted_ -= lines_.front().text.size();
+    lines_.front().counted ? counted_ -= lines_.front().text.size() : --uncounted_;
     lines_.pop_front();
     offset_ = 0;
     refresh(now);

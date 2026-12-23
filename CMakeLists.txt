@@ -284,6 +284,8 @@ endif()
 if(MPVX_ENABLE_PLUGINS)
     add_library(mpvx_plugin STATIC
         src/plugin/api.cpp
+        src/plugin/api_library.cpp
+        src/plugin/api_media.cpp
         src/plugin/api_player.cpp
         src/plugin/check.cpp
         src/plugin/consent.cpp
@@ -298,6 +300,7 @@ if(MPVX_ENABLE_PLUGINS)
         src/plugin/item_ids.cpp
         src/plugin/loop.cpp
         src/plugin/manifest.cpp
+        src/plugin/media_access.cpp
         src/plugin/outbox.cpp
         src/plugin/packages.cpp
         src/plugin/player_watch.cpp

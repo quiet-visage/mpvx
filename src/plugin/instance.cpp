@@ -51,7 +51,7 @@ Instance::~Instance() {
     if (lock_ < 0) return;
     std::error_code ec;
     for (const auto& plugin : fs::directory_iterator(root_, ec)) {
-        if (!plugin.path().filename().string().starts_with('.')) fs::remove_all(plugin.path() / id_, ec);
+        if (plugin.path().filename() != ".instances") fs::remove_all(plugin.path() / id_, ec);
     }
     fs::remove(lock_file(root_, id_), ec);
     ::close(lock_);

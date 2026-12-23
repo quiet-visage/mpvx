@@ -179,6 +179,15 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             }
         });
     };
+#if MPVX_HAS_PLUGINS
+    // Filled once the play path exists, as plugins use it. GUI thread only.
+    auto plugin_host = std::make_shared<std::shared_ptr<mpvx::plugin::PluginHost>>();
+    lib_callbacks.on_changed = [plugin_host]() {
+        slint::invoke_from_event_loop([plugin_host]() {
+            if (*plugin_host) (*plugin_host)->library_changed();
+        });
+    };
+#endif
     // Before the first scan: thumbnails and watch-history policy must hold from the first frame.
     if (!cfg.library.thumbnails) library->set_thumbnails_enabled(false);
     library->set_watch_history_config(mpvx::app::watch_history_config(cfg));
@@ -249,8 +258,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     config_store->on_dirty = [config_persistence]() { config_persistence->schedule(); };
 
 #if MPVX_HAS_PLUGINS
-    // Both filled once the play path exists, as plugins use it.
-    auto plugin_host = std::make_shared<std::shared_ptr<mpvx::plugin::PluginHost>>();
+    // Filled together with plugin_host.
     auto plugins_ui = std::make_shared<std::shared_ptr<mpvx::app::PluginController>>();
 #endif
     // Settings › Cloud, folder browser, save dialog, transfers (docs/google-drive-spec.md §8.2).
@@ -1608,11 +1616,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
                 .queue_edited = [sync_queue_ui]() { (*sync_queue_ui)(); },
             },
             [](std::function<void()> fn) { slint::invoke_from_event_loop(std::move(fn)); });
-        bridge.watch_info = [library](const std::string& path) {
-            const auto entry = library->get_watch_entry(path);
-            return entry ? mpvx::plugin::WatchInfo{entry->duration_sec, entry->position_sec, entry->watched}
-                         : mpvx::plugin::WatchInfo{};
-        };
+        mpvx::app::bridge_library(bridge, library);
         bridge.open_url = [library](const std::string& url) { library->open_path(url); };
         bridge.notice = [settings_weak, plugin_host](mpvx::plugin::PluginNotice notice) {
             slint::invoke_from_event_loop([settings_weak, plugin_host, notice = std::move(notice)]() {
@@ -1625,13 +1629,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             });
         };
         mpvx::plugin::HostOptions options = *ports.plugins;
-        options.state_dir = dirs.state;
-        options.cache_dir = dirs.cache;
-        options.data_dir = dirs.data;
-        options.config_dir = config_store->path().parent_path();
-        options.enabled = config_store->plugin_switches();
-        options.settings = config_store->plugin_values();
-        options.check_updates = config_store->config().plugins.check_updates;
+        mpvx::app::use_profile(options, dirs, *config_store);
         *plugin_host = mpvx::plugin::PluginHost::create(std::move(options), std::move(bridge));
         player->set_media_observer([host = *plugin_host]() { host->media_changed(); });
         *plugins_ui = mpvx::app::PluginController::install(

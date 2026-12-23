@@ -5,9 +5,15 @@
 
 #include "mpvx/plugin.hpp"
 #include "plugin/item_ids.hpp"
+#include "plugin/media_access.hpp"
 #include "plugin/player_watch.hpp"
 
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -23,6 +29,21 @@ struct ApiContext {
     std::function<void()> refresh_player;             // brings `watch` up to date
     std::function<void(std::function<void()>)> post;  // to T9, from any thread
     std::function<void(std::function<void()>)> work;  // to T10, from any thread: for what may block
+    std::function<void(std::function<void()>)> read;  // to T11, from any thread: for what may take long
+    MediaAccess& media;
+};
+
+inline constexpr std::size_t kMaxReads = 4;  // unanswered player.read requests of a plugin (§10.6)
+inline constexpr int kMaxSubtitles = 20;     // of a plugin, for one video (§10.7)
+inline constexpr std::size_t kMaxToastLength = 200;
+inline constexpr std::chrono::seconds kToastInterval{5};
+
+// What a plugin has used of its limits. On T9.
+struct Usage {
+    std::size_t reads{0};  // player.read requests that mpvx is working on
+    std::uint64_t subtitles_load{0};
+    int subtitles{0};  // for that video
+    std::optional<std::chrono::steady_clock::time_point> toast;
 };
 
 struct Call {
@@ -30,6 +51,9 @@ struct Call {
     Json params;
     std::function<void(Result<Json>)> reply;  // exactly once, on T9, now or later
     std::function<void(bool)> set_autostart;
+    std::string id{}, name{};  // the plugin's
+    std::shared_ptr<Usage> usage{std::make_shared<Usage>()};
+    std::size_t unread{0};  // answers to player.read that the plugin hasn't taken yet
 
     [[nodiscard]] bool may(Permission p) const noexcept;
 };
@@ -42,12 +66,17 @@ struct Method {
 
 [[nodiscard]] std::span<const Method> plugin_methods();
 [[nodiscard]] std::span<const Method> player_methods();
+[[nodiscard]] std::span<const Method> library_methods();
+[[nodiscard]] std::span<const Method> media_methods();
 [[nodiscard]] const Method* find_method(std::string_view name) noexcept;
 
 // Looks the method up, checks the permissions and runs it.
 void dispatch(ApiContext& context, std::string_view method, Call call);
 
 [[nodiscard]] std::unexpected<Error> permission_denied(Permission p);
+
+// Whether a file is open, and the one the plugin means. Brings `watch` up to date.
+[[nodiscard]] Result<void> check_open(ApiContext& c, std::optional<std::uint64_t> load);
 
 // An absolute path, http(s), or an address of a known scheme: nothing else goes to mpv, whose own
 // schemes include fd:// and edl:// (E-29).

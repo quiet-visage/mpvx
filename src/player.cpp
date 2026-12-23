@@ -527,10 +527,11 @@ Result<void> Player::set_subtitle_track(int sid) {
     return {};
 }
 
-Result<void> Player::add_subtitle_file(std::string_view path, bool select) {
+Result<void> Player::add_subtitle_file(std::string_view path, bool select, std::string_view title, std::string_view language) {
     if (!mpv_) return std::unexpected(PlayerError{-1, "Player not initialized"});
-    std::string path_str(path);
-    const char* cmd[] = {"sub-add", path_str.c_str(), select ? "select" : "auto", nullptr};
+    const std::string path_str(path), title_str(title), language_str(language);
+    // mpv treats "" as not given.
+    const char* cmd[] = {"sub-add", path_str.c_str(), select ? "select" : "auto", title_str.c_str(), language_str.c_str(), nullptr};
     int status = mpv_command_async(mpv_, 0, cmd);
     if (status < 0) return std::unexpected(PlayerError{status, mpv_error_string(status)});
     return {};

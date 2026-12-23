@@ -1,12 +1,18 @@
 // What plugins may ask for (docs/plugin-system-spec.md §5.6, §7.2, §26 E-18 to E-35).
+#include "mpvx/library_source.hpp"
 #include "plugin/api.hpp"
+#include "support/test_util.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <cstring>
 #include <deque>
+#include <filesystem>
 #include <format>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -19,8 +25,30 @@ using mpvx::MediaTrack;
 
 namespace {
 
+// A file in memory, which counts how often it was opened.
+struct FakeFile final : mpvx::RangeReader {
+    std::string bytes;
+    bool broken{false};
+    std::optional<std::size_t> read_at(std::uint64_t offset, std::span<std::byte> out) override {
+        if (broken) return std::nullopt;
+        const std::size_t n = std::min(out.size(), bytes.size() - static_cast<std::size_t>(offset));
+        std::memcpy(out.data(), bytes.data() + offset, n);
+        return n;
+    }
+    std::uint64_t size() const noexcept override { return bytes.size(); }
+};
+
 // An app that records what it was told.
 struct FakeApp {
+    mpvx::test::TempDir tmp{"plugin-api"};
+    mpvx::LibraryPage library;
+    std::vector<mpvx::LibraryQuery> queries;
+    std::shared_ptr<FakeFile> file = std::make_shared<FakeFile>();
+    Result<void> can_open;
+    std::vector<std::string> opened;
+    std::vector<NewSubtitles> subtitles;
+    std::shared_ptr<Usage> usage = std::make_shared<Usage>();
+    std::size_t unread{0};
     MediaState media;
     std::vector<std::string> done;
     std::deque<std::function<void()>> posted;
@@ -31,8 +59,9 @@ struct FakeApp {
     AppBridge bridge;
     PlayerWatch watch;
     ItemIds items{"salt"};
-    ApiContext context{bridge, watch, items, [this] { (void)watch.update(media, {}); }, [this](std::function<void()> f) { posted.push_back(std::move(f)); },
-                       [this](std::function<void()> f) { posted.push_back(std::move(f)); }};
+    std::function<void(std::function<void()>)> post = [this](std::function<void()> f) { posted.push_back(std::move(f)); };
+    MediaAccess access{[this](const std::string& path) { return bridge.open_media(path); }, [this]() -> std::expected<std::filesystem::path, std::string> { return tmp.path; }, post, post};
+    ApiContext context{bridge, watch, items, [this] { (void)watch.update(media, {}); }, post, post, post, access};
     std::vector<Permission> all;
 
     FakeApp() {
@@ -53,6 +82,14 @@ struct FakeApp {
         bridge.queue_add = [this, log](std::string p, std::string t, bool next, AppBridge::Answer a) { log(std::format("add {} {} {}", p, t, next)); a(queue_answer); };
         bridge.queue_remove = [this, log](std::size_t i, std::string p, AppBridge::Answer a) { log(std::format("remove {} {}", i, p)); a(queue_answer); };
         bridge.watch_info = [this](const std::string& path) { return watched[path]; };
+        bridge.library = [this](const mpvx::LibraryQuery& q) { queries.push_back(q); return library; };
+        bridge.open_media = [this](const std::string& path) -> Result<std::shared_ptr<mpvx::RangeReader>> {
+            opened.push_back(path);
+            if (!can_open) return std::unexpected(can_open.error());
+            return file;
+        };
+        bridge.add_subtitles = [this](NewSubtitles s) { subtitles.push_back(std::move(s)); };
+        bridge.notice = [=](PluginNotice n) { log("notice " + n.text); };
         bridge.queue_clear = [this, log](AppBridge::Answer a) { log("clear"); a(queue_answer); };
     }
     void open_file(std::uint64_t load) {
@@ -70,16 +107,22 @@ struct FakeApp {
             media.tracks.push_back(std::move(t));
         }
     }
-    // Every request gets exactly one reply.
-    Result<Json> ask(std::string_view method, Json params = "", std::optional<std::vector<Permission>> may = {}) {
-        std::vector<Result<Json>> replies;
-        const auto permissions = may.value_or(all);
-        dispatch(context, method, {permissions, std::move(params), [&](Result<Json> r) { replies.push_back(std::move(r)); }, [this](bool on) { done.push_back(on ? "autostart" : "no autostart"); }});
+    void send(std::vector<Result<Json>>& replies, std::string_view method, Json params, const std::vector<Permission>& may) {
+        dispatch(context, method, {may, std::move(params), [&](Result<Json> r) { replies.push_back(std::move(r)); }, [this](bool on) { done.push_back(on ? "autostart" : "no autostart"); },
+                                   "foo", "Foo", usage, unread});
+    }
+    void run_posted() {
         while (!posted.empty()) {
             auto f = std::move(posted.front());
             posted.pop_front();
             f();
         }
+    }
+    // Every request gets exactly one reply.
+    Result<Json> ask(std::string_view method, Json params = "", std::optional<std::vector<Permission>> may = {}) {
+        std::vector<Result<Json>> replies;
+        send(replies, method, std::move(params), may.value_or(all));
+        run_posted();
         REQUIRE(replies.size() == 1);
         return replies[0];
     }
@@ -98,13 +141,13 @@ TEST_CASE("API: every method is refused without each of its permissions", "[plug
     app.open_file(1);
     std::set<std::string_view> names;
     int checked = 0;
-    for (const auto methods : {plugin_methods(), player_methods()}) {
+    for (const auto methods : {plugin_methods(), player_methods(), library_methods(), media_methods()}) {
         for (const Method& m : methods) {
             INFO(m.name);
             REQUIRE(names.insert(m.name).second);
             REQUIRE(find_method(m.name) == &m);
-            // Only plugin.* may do without: new methods can't be forgotten.
-            REQUIRE((!m.needs.empty() || m.name.starts_with("plugin.")));
+            // Only these may do without: new methods can't be forgotten.
+            REQUIRE((!m.needs.empty() || m.name.starts_with("plugin.") || m.name == "ui.toast"));
             for (const Permission missing : m.needs) {
                 auto may = app.all;
                 std::erase(may, missing);
@@ -118,8 +161,8 @@ TEST_CASE("API: every method is refused without each of its permissions", "[plug
             REQUIRE((with || with.error().code != ErrorCode::PermissionDenied));
         }
     }
-    REQUIRE(names.size() == 18);
-    REQUIRE(checked == 20);
+    REQUIRE(names.size() == 24);
+    REQUIRE(checked == 25);
     REQUIRE(app.error("player.fly", "{}", std::vector<Permission>{}) == ErrorCode::MethodNotFound);  // E-19
 }
 
@@ -262,4 +305,173 @@ TEST_CASE("API: autostart needs no permission", "[plugin][api]") {
     REQUIRE(app.ask("plugin.set_autostart", R"({"enabled":false})", std::vector<Permission>{}));
     REQUIRE(app.error("plugin.set_autostart", "{}") == ErrorCode::InvalidParams);
     REQUIRE(app.done == std::vector<std::string>{"autostart", "no autostart"});
+}
+
+TEST_CASE("API: the library, without a path in sight", "[plugin][api][library]") {
+    FakeApp app;
+    app.library.entries = {{"/videos/Show", "Show", "/videos", true, 0, 0, false}, {"/videos/a.mkv", "A", "/videos", false, 100, 12, false}, {"/videos/b.mkv", "B", "", false, 0, 0, true}};
+    const std::string show = app.items.id_for({"/videos/Show", "", true}), root = app.items.id_for({"/videos", "", true});
+    const std::string a = app.items.id_for({"/videos/a.mkv", ""}), b = app.items.id_for({"/videos/b.mkv", ""});
+    const auto all = *app.ask("library.list");
+    REQUIRE(all == std::format(R"({{"items":[{{"item":"{}","title":"Show","kind":"folder","folder":"{}"}},{{"item":"{}","title":"A","kind":"video","duration":100,"position":12,"watched":false,"folder":"{}"}},{{"item":"{}","title":"B","kind":"video","watched":true}}]}})",
+                               show, root, a, root, b));
+    REQUIRE(app.queries[0].kind == mpvx::LibraryQuery::Kind::List);
+    REQUIRE(app.queries[0].folder.empty());
+    REQUIRE(app.queries[0].limit == 50);  // E-31
+
+    app.library.more = true;
+    REQUIRE(app.ask("library.list", std::format(R"({{"folder":"{}","cursor":"6","limit":9999}})", show))->ends_with(R"(],"cursor":"9"})"));
+    REQUIRE(app.queries[1].folder == "/videos/Show");
+    REQUIRE(app.queries[1].offset == 6);
+    REQUIRE(app.queries[1].limit == 500);
+    REQUIRE(app.error("library.list", std::format(R"({{"folder":"{}"}})", a)) == ErrorCode::NotFound);  // a video
+    REQUIRE(app.error("library.list", R"({"folder":"/videos"})") == ErrorCode::NotFound);
+    for (const auto bad : {R"({"cursor":"x"})", R"({"cursor":"-1"})", R"({"cursor":""})", R"({"cursor":"3 "})", R"({"limit":0})", R"({"limit":-5})"}) {
+        INFO(bad);
+        REQUIRE(app.error("library.list", bad) == ErrorCode::InvalidParams);
+    }
+    REQUIRE(app.ask("library.search", R"({"query":"show","limit":3})"));
+    REQUIRE(app.queries.back().text == "show");
+    REQUIRE(app.queries.back().limit == 3);
+    REQUIRE(app.error("library.search", "{}") == ErrorCode::InvalidParams);
+    REQUIRE(app.ask("library.continue_watching"));
+    REQUIRE(app.queries.back().kind == mpvx::LibraryQuery::Kind::ContinueWatching);
+    REQUIRE(app.error("library.continue_watching", R"({"limit":0})") == ErrorCode::InvalidParams);
+
+    // What it found can be played, but a folder can't.
+    REQUIRE(app.ask("player.open", std::format(R"({{"item":"{}"}})", a)));
+    REQUIRE(app.error("player.open", std::format(R"({{"item":"{}"}})", show)) == ErrorCode::NotFound);
+    REQUIRE(app.error("queue.add", std::format(R"({{"item":"{}"}})", show)) == ErrorCode::NotFound);
+}
+
+TEST_CASE("API: reading the playing video", "[plugin][api][media]") {
+    FakeApp app;
+    app.file->bytes = "Hello, world";
+    REQUIRE(app.error("player.read", R"({"load":1,"offset":0,"length":5})") == ErrorCode::Stale);  // nothing is open
+    app.open_file(7);  // a plugin counts the files itself: for it, this is 1
+    REQUIRE(*app.ask("player.read", R"({"load":1,"offset":0,"length":5})") == R"({"data":"SGVsbG8=","size":12})");
+    REQUIRE(*app.ask("player.read", R"({"load":1,"offset":7,"length":100})") == R"({"data":"d29ybGQ=","size":12})");
+    for (const auto offset : {"12", "13", "18446744073709551615"}) {
+        REQUIRE(*app.ask("player.read", std::format(R"({{"load":1,"offset":{},"length":5}})", offset)) == R"({"data":"","size":12})");
+    }
+    REQUIRE(app.opened == std::vector<std::string>{"/videos/a.mkv"});  // once
+    REQUIRE(app.error("player.read", R"({"load":1,"offset":0,"length":0})") == ErrorCode::InvalidParams);
+    REQUIRE(app.error("player.read", R"({"load":1,"offset":-1,"length":5})") == ErrorCode::InvalidParams);
+    REQUIRE(app.error("player.read", R"({"load":9,"offset":0,"length":5})") == ErrorCode::Stale);
+
+    // A longer read is cut to 1 MiB.
+    app.open_file(8);
+    app.file->bytes = std::string((1u << 20) + 5, 'x');
+    const auto big = *app.ask("player.read", R"({"load":2,"offset":0,"length":99999999})");
+    REQUIRE(big.size() == std::string_view(R"({"data":"","size":1048581})").size() + ((1u << 20) + 2) / 3 * 4);
+    REQUIRE(app.opened.size() == 2);
+    app.file->broken = true;
+    REQUIRE(app.error("player.read", R"({"load":2,"offset":0,"length":5})") == ErrorCode::Unavailable);
+    app.file->broken = false;
+
+    // Four at a time, and answers that the plugin hasn't taken count too.
+    std::vector<Result<Json>> replies;
+    for (int i = 0; i < 5; ++i) app.send(replies, "player.read", R"({"load":2,"offset":0,"length":5})", app.all);
+    REQUIRE(replies.size() == 1);
+    REQUIRE(replies[0].error().code == ErrorCode::NotNow);
+    app.run_posted();
+    REQUIRE(replies.size() == 5);
+    REQUIRE(std::ranges::count_if(replies, [](const auto& r) { return r.has_value(); }) == 4);
+    app.unread = 4;
+    REQUIRE(app.error("player.read", R"({"load":2,"offset":0,"length":5})") == ErrorCode::NotNow);
+    app.unread = 3;
+    REQUIRE(app.ask("player.read", R"({"load":2,"offset":0,"length":5})"));
+
+    // An online video isn't a file. The next try asks again.
+    app.open_file(9);
+    app.can_open = fail(ErrorCode::Unavailable, "This video isn't a single file.");
+    app.unread = 0;
+    REQUIRE(app.error("player.read", R"({"load":3,"offset":0,"length":5})") == ErrorCode::Unavailable);
+    app.can_open = {};
+    REQUIRE(app.ask("player.read", R"({"load":3,"offset":0,"length":5})"));
+}
+
+TEST_CASE("API: adding subtitles", "[plugin][api][media]") {
+    FakeApp app;
+    constexpr std::string_view srt = R"("format":"srt","text":"1\n00:00:01,000 --> 00:00:02,000\nHello\n")";
+    const auto params = [&](std::string_view more, int load = 1) { return std::format(R"({{"load":{},{},{}}})", load, more, srt); };
+    REQUIRE(app.error("player.add_subtitles", params(R"("title":"T")")) == ErrorCode::Stale);
+    app.open_file(1);
+    REQUIRE(app.ask("player.add_subtitles", params(R"("title":"../../English/x","language":"eng","select":true)")) == Json("null"));
+    REQUIRE(app.subtitles.size() == 1);
+    const NewSubtitles first = app.subtitles[0];
+    REQUIRE(first.title == "../../English/x · Foo");
+    REQUIRE(first.language == "eng");
+    REQUIRE(first.select);
+    REQUIRE(std::filesystem::path(first.path).parent_path() == app.tmp.path);  // whatever the title says
+    REQUIRE(first.path.ends_with(".srt"));
+    REQUIRE(mpvx::test::read_text(first.path) == "1\n00:00:01,000 --> 00:00:02,000\nHello\n");
+    REQUIRE(app.ask("player.add_subtitles", params(R"("title":"T")")));
+    REQUIRE_FALSE(app.subtitles[1].select);
+    REQUIRE(app.subtitles[1].path != first.path);
+
+    for (const auto bad : {R"("title":"")", R"("title":"a\nb")", R"("title":"T","language":"e g")", R"("title":"T","language":"")"}) {
+        INFO(bad);
+        REQUIRE(app.error("player.add_subtitles", params(bad)) == ErrorCode::InvalidParams);
+    }
+    REQUIRE(app.error("player.add_subtitles", R"({"load":1,"title":"T","format":"exe","text":"1"})") == ErrorCode::InvalidParams);
+    REQUIRE(app.error("player.add_subtitles", R"({"load":1,"title":"T","format":"vtt","text":"1\n00:00:01,000 --> 00:00:02,000\nHello\n"})") == ErrorCode::InvalidParams);
+    for (int i = 2; i < kMaxSubtitles; ++i) REQUIRE(app.ask("player.add_subtitles", params(R"("title":"T")")));
+    REQUIRE(app.error("player.add_subtitles", params(R"("title":"T")")) == ErrorCode::NotNow);
+
+    // The next video starts from zero, and the files of the last one are gone.
+    app.open_file(2);
+    app.access.closed();
+    app.run_posted();
+    for (const NewSubtitles& s : app.subtitles) REQUIRE_FALSE(std::filesystem::exists(s.path));
+    REQUIRE(app.ask("player.add_subtitles", params(R"("title":"T")", 2)));
+
+    // Another video was opened while the file was being written.
+    std::vector<Result<Json>> replies;
+    const std::size_t before = app.subtitles.size();
+    app.send(replies, "player.add_subtitles", params(R"("title":"T")", 2), app.all);
+    app.open_file(3);
+    app.run_posted();
+    REQUIRE(replies.at(0).error().code == ErrorCode::Stale);
+    REQUIRE(app.subtitles.size() == before);
+}
+
+TEST_CASE("Subtitles must look like their format, so that mpv doesn't take them for a playlist", "[plugin][api][media]") {
+    REQUIRE(looks_like_subtitles("srt", "\xEF\xBB\xBF\r\n1\r\n00:00:01,000 --> 00:00:02,000\r\nHello"));
+    REQUIRE(looks_like_subtitles("srt", "00:00:01.000 --> 00:00:02.000 X1:0\nHello"));
+    REQUIRE(looks_like_subtitles("vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nHello"));
+    REQUIRE(looks_like_subtitles("vtt", "WEBVTT - Title\n"));
+    REQUIRE(looks_like_subtitles("ass", "\n[Script Info]\nTitle: a"));
+    for (const auto format : {"srt", "vtt", "ass"}) {
+        for (const auto text : {"", "\n\n", "# mpv EDL v0\n/etc/passwd\n", "#EXTM3U\nhttps://example.com/\n", "ffconcat version 1.0\nfile '/etc/passwd'\n",
+                                "[playlist]\nFile1=https://example.com/\n", "v=0\nc=IN IP4 1.2.3.4\n", "FILE \"/etc/passwd\" WAVE\n", "WEBVTTX", "1\n#EXTM3U\n",
+                                "https://example.com/ --> 00:00:01\n", "1"}) {
+            INFO(format << ": " << text);
+            REQUIRE_FALSE(looks_like_subtitles(format, text));
+        }
+    }
+    REQUIRE_FALSE(looks_like_subtitles("sub", "1\n00:00:01,000 --> 00:00:02,000\n"));
+}
+
+TEST_CASE("Base64", "[plugin][api][media]") {
+    REQUIRE(base64("").empty());
+    REQUIRE(base64("f") == "Zg==");
+    REQUIRE(base64("fo") == "Zm8=");
+    REQUIRE(base64("foo") == "Zm9v");
+    REQUIRE(base64(std::string_view("\0\xFF", 2)) == "AP8=");
+}
+
+TEST_CASE("API: a short message in the window", "[plugin][api]") {
+    FakeApp app;
+    const std::vector<Permission> none;
+    const auto toast = [](std::string_view text) { return std::format(R"({{"text":"{}"}})", text); };
+    REQUIRE(app.error("ui.toast", toast(""), none) == ErrorCode::InvalidParams);
+    std::string longest;
+    for (std::size_t i = 0; i < kMaxToastLength; ++i) longest += "é";
+    REQUIRE(app.error("ui.toast", toast(longest + "x"), none) == ErrorCode::InvalidParams);
+    REQUIRE(app.ask("ui.toast", toast(longest), none));
+    REQUIRE(app.done == std::vector<std::string>{"notice Foo: " + longest});
+    REQUIRE(app.error("ui.toast", toast("again"), none) == ErrorCode::NotNow);
+    *app.usage->toast -= kToastInterval;
+    REQUIRE(app.ask("ui.toast", toast("again"), none));
 }

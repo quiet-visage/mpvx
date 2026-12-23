@@ -193,6 +193,32 @@ TEST_CASE("Host: requests, notifications and permissions", "[plugin][host]") {
     REQUIRE(f.view().state == PluginState::Ready);
 }
 
+TEST_CASE("Host: changes of the library, not too often and only with permission", "[plugin][host]") {
+    Fixture f;  // at most one in 0.6 s
+    f.start_fake(R"("subscribe":["library.changed"])");
+    REQUIRE(f.wait_state(PluginState::Ready));
+    const auto received = [&] {
+        const std::string all = f.received();
+        std::size_t n = 0;
+        for (std::size_t at = 0; (at = all.find(R"("method":"library.changed","params":{}})", at)) != std::string::npos; ++at) ++n;
+        return n;
+    };
+    REQUIRE(received() == 0);
+    const auto t0 = Clock::now();
+    for (int i = 0; i < 20; ++i) {
+        f.host->library_changed();
+        std::this_thread::sleep_for(5ms);
+    }
+    REQUIRE(wait_until([&] { return received() == 2; }));  // the first, and all the others
+    REQUIRE(Clock::now() - t0 >= 600ms);
+    std::this_thread::sleep_for(700ms);
+    REQUIRE(received() == 2);
+
+    Fixture other;
+    other.start_fake(R"("subscribe":["library.changed"])", R"(["player.observe"])");
+    REQUIRE(other.wait_log(R"(without the permission "library.read")"));
+}
+
 TEST_CASE("Host: nothing works before the plugin is initialized", "[plugin][host]") {
     Fixture f;
     f.start_fake(R"("mode":"asks-early")");
@@ -265,7 +291,7 @@ TEST_CASE("Host: five failures in a row, then Restart", "[plugin][host]") {
     REQUIRE(f.wait_state(PluginState::Failed, "gdrive"));
     REQUIRE(f.starts("gdrive") == 5);
     REQUIRE(wait_until([&] { std::lock_guard lock(f.mu); return f.notices.size() == 1; }));
-    REQUIRE(f.notices[0].name == "Fake");
+    REQUIRE(f.notices[0].text.starts_with("Fake "));
     REQUIRE(f.notices[0].can_restart);
     f.host->shutdown();
 

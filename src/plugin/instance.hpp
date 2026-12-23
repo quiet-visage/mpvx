@@ -20,7 +20,8 @@ public:
 
     [[nodiscard]] const std::string& id() const noexcept { return id_; }
     // Makes <runtime_dir>/<plugin>/<id> and returns <runtime_dir>/<plugin>. Deletes the folders there
-    // that belong to windows which are gone.
+    // that belong to windows which are gone. A name that starts with a dot is for mpvx itself: no
+    // plugin sees that folder.
     [[nodiscard]] std::expected<std::filesystem::path, std::string> prepare(std::string_view plugin);
 
 private:
