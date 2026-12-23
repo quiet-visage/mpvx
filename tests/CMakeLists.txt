@@ -37,7 +37,13 @@ else()
 endif()
 target_include_directories(mpvx_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 if(MPVX_ENABLE_CLOUD)
+    # The plugin's own tests, which move to its repository with it.
+    set(_GDRIVE_TESTS ${CMAKE_SOURCE_DIR}/plugins/gdrive/tests)
     target_sources(mpvx_tests PRIVATE
+        ${_GDRIVE_TESTS}/test_gdrive_accounts.cpp
+        ${_GDRIVE_TESTS}/test_gdrive_library.cpp
+        ${_GDRIVE_TESTS}/test_gdrive_saving.cpp
+        ${_GDRIVE_TESTS}/test_gdrive_streams.cpp
         test_sdk_client.cpp
         support/fake_google.cpp
         test_cloud_json.cpp
@@ -50,9 +56,11 @@ if(MPVX_ENABLE_CLOUD)
         test_cloud_index.cpp
         test_cloud_ytdlp.cpp
         test_cloud_transfer.cpp
-        test_cloud_ui.cpp
     )
-    target_link_libraries(mpvx_tests PRIVATE mpvx_cloud CURL::libcurl mpvx_glaze)
+    if(NOT MPVX_GDRIVE_PLUGIN)
+        target_sources(mpvx_tests PRIVATE test_cloud_ui.cpp)
+    endif()
+    target_link_libraries(mpvx_tests PRIVATE mpvx_cloud mpvx_gdrive CURL::libcurl mpvx_glaze)
     if(TARGET PkgConfig::SYSTEMD)
         target_link_libraries(mpvx_tests PRIVATE PkgConfig::SYSTEMD)
         target_compile_definitions(mpvx_tests PRIVATE MPVX_HAVE_SDBUS=1)
@@ -106,6 +114,15 @@ if(MPVX_ENABLE_PLUGINS)
         MPVX_VIDEO_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/support/video-plugin.py"
         MPVX_INDEX_TOOL="${CMAKE_SOURCE_DIR}/scripts/plugin-index/plugin-index.py"
         MPVX_EXAMPLES="${CMAKE_SOURCE_DIR}/examples")
+endif()
+if(MPVX_ENABLE_CLOUD AND MPVX_ENABLE_PLUGINS)
+    # Like mpvx-gdrive, but it talks to a server of the test.
+    add_executable(mpvx-gdrive-test support/gdrive_test_main.cpp)
+    target_link_libraries(mpvx-gdrive-test PRIVATE mpvx_gdrive mpvx_glaze mpvx_warnings)
+    set_target_properties(mpvx-gdrive-test PROPERTIES SKIP_BUILD_RPATH ON)
+    target_sources(mpvx_tests PRIVATE test_plugin_gdrive.cpp)
+    add_dependencies(mpvx_tests mpvx-gdrive-test)
+    target_compile_definitions(mpvx_tests PRIVATE MPVX_GDRIVE_TEST_PROGRAM="$<TARGET_FILE:mpvx-gdrive-test>")
 endif()
 target_link_libraries(mpvx_tests
     PRIVATE

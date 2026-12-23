@@ -27,6 +27,7 @@ mpvx/
 ├── scripts/                  # Dependency setup, UI lint, fuzzing, signing the plugin list, Android helpers
 ├── include/mpvx/             # Public headers of the core, cloud and plugin libraries
 ├── sdk/cpp/                  # What mpvx and plugins written in C++ share
+├── plugins/gdrive/           # Google Drive: the plugin, and the code it shares with the built-in version
 ├── examples/plugins/         # Example plugins, with a tutorial
 ├── src/
 │   ├── *.cpp                 # mpvx_core: player, renderer, library, config, keymap, playlists

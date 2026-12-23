@@ -1,0 +1,90 @@
+{
+  "manifest": 1,
+  "id": "gdrive",
+  "name": "Google Drive",
+  "version": "1.0.0",
+  "description": "Play videos from Google Drive, show its folders in your library, and save online videos to it.",
+  "author": "mpvx",
+  "license": "GPL-3.0-or-later",
+  "homepage": "https://github.com/quiet-visage/mpvx-plugin-gdrive",
+  "protocol": 1,
+  "run": { "runtime": "native", "entry": "bin/mpvx-gdrive" },
+  "activation": ["scheme", "settings", "command"],
+  "permissions": ["network", "secrets", "sign_in", "browser_cookies", "library.provide", "player.ytdl", "notifications"],
+  "schemes": [
+    {
+      "scheme": "gdrive",
+      "file": "gdrive://{space}/file/{id}",
+      "folder": "gdrive://{space}/folder/{id}",
+      "roots": ["gdrive://{space}/root", "gdrive://{space}/drive/{id}", "gdrive://{space}/shared-with-me"],
+      "history_key": "gdrive:{id}"
+    }
+  ],
+  "stream_hosts": ["www.googleapis.com", "*.googleusercontent.com"],
+  "auth_hosts": ["accounts.google.com", "console.cloud.google.com"],
+  "links": ["https://drive.google.com/*", "https://docs.google.com/file/*", "https://docs.google.com/uc*"],
+  "settings": [
+    {
+      "key": "save_format", "kind": "text", "label": "Save format", "group": "Saving", "default": "", "placeholder": "bv*+ba/b",
+      "help": "yt-dlp's format for saved videos. Empty saves the best quality."
+    },
+    {
+      "key": "save_container", "kind": "choice", "label": "Container", "group": "Saving", "default": "mkv",
+      "help": "Used when video and audio are merged.",
+      "options": [{ "value": "mkv", "label": "MKV" }, { "value": "mp4", "label": "MP4" }]
+    },
+    {
+      "key": "save_subtitles", "kind": "toggle", "label": "Save subtitles", "group": "Saving", "default": true,
+      "help": "Embed subtitles in the saved video."
+    },
+    {
+      "key": "subtitle_languages", "kind": "text", "label": "Subtitle languages", "group": "Saving", "default": "", "placeholder": "en, pt-BR", "max_length": 200,
+      "help": "Codes, separated by commas. Empty means English."
+    },
+    { "key": "max_active_transfers", "kind": "number", "label": "Simultaneous transfers", "group": "Saving", "default": 1, "min": 1, "max": 3, "step": 1 },
+    {
+      "key": "resume_transfers_on_start", "kind": "toggle", "label": "Resume transfers at startup", "group": "Saving", "default": true,
+      "help": "Unfinished transfers continue when mpvx starts."
+    },
+    {
+      "key": "staging_dir", "kind": "folder", "label": "Staging folder", "group": "Saving",
+      "help": "Where videos are prepared before the upload. Empty uses the cache folder."
+    },
+    {
+      "key": "ytdlp_path", "kind": "executable", "label": "yt-dlp", "group": "Programs",
+      "help": "Empty uses the installed one. Outside /usr, only yt-dlp's standalone program works."
+    },
+    {
+      "key": "js_runtime", "kind": "executable", "label": "JavaScript runtime", "group": "Programs",
+      "help": "Some sites, such as YouTube, need one: deno, node, bun or quickjs. Empty uses an installed one."
+    },
+    {
+      "key": "frame_thumbnails", "kind": "toggle", "label": "Thumbnails from video frames", "group": "Library", "default": true,
+      "help": "If Drive has no preview image, mpvx takes a picture from the video. This uses some bandwidth."
+    }
+  ],
+  "commands": [
+    { "id": "save-current", "label": "Save to Google Drive…", "contexts": ["player"] },
+    { "id": "open-in-drive", "label": "Open in Google Drive", "contexts": ["item"] },
+    { "id": "save-link", "label": "Save a video to Google Drive…", "contexts": ["global"] },
+    { "id": "add-folder", "label": "Add a folder from Google Drive…", "contexts": ["global"] },
+    { "id": "import-client", "label": "Import client_secret.json" },
+    { "id": "enter-client", "label": "Enter an OAuth client" },
+    { "id": "rename-client", "label": "Rename an OAuth client" },
+    { "id": "remove-client", "label": "Remove an OAuth client" },
+    { "id": "sign-in", "label": "Add a Google account" },
+    { "id": "reconnect", "label": "Reconnect a Google account" },
+    { "id": "allow-anywhere", "label": "Allow saving to any folder" },
+    { "id": "use-account", "label": "Save to this account by default" },
+    { "id": "set-target", "label": "Choose the default folder" },
+    { "id": "remove-account", "label": "Remove a Google account" },
+    { "id": "pause", "label": "Pause a transfer" },
+    { "id": "resume", "label": "Resume a transfer" },
+    { "id": "retry", "label": "Try a transfer again" },
+    { "id": "cancel", "label": "Cancel a transfer" },
+    { "id": "remove", "label": "Remove a transfer from the list" },
+    { "id": "open-file", "label": "Open a saved video in Google Drive" },
+    { "id": "play-anyway", "label": "Play a file that Google has flagged" },
+    { "id": "open-step", "label": "Open a page of Google Cloud" }
+  ]
+}
