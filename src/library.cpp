@@ -2186,8 +2186,13 @@ void LibraryService::attach_media_meta(ThumbnailUpdate& u, bool may_compute) {
     // Spatial bleed (§6): tiny and pure, computed before any lock, worker thread only.
     if (may_compute && u.has_pixels && u.pixels.width() > 0 && u.pixels.height() > 0) {
         slint::SharedPixelBuffer<slint::Rgba8Pixel> bleed(kBleedWidth, kBleedHeight);
-        compute_bleed(reinterpret_cast<const uint8_t*>(u.pixels.begin()), u.pixels.width(), u.pixels.height(),
-                      u.pixels.width(), reinterpret_cast<uint8_t*>(bleed.begin()));
+        // as_const: the pixels are shared with the L1 cache, and a mutable begin() would copy them.
+        compute_bleed(reinterpret_cast<const uint8_t*>(std::as_const(u.pixels).begin()), u.pixels.width(),
+                      u.pixels.height(), u.pixels.width(), reinterpret_cast<uint8_t*>(bleed.begin()));
+        {
+            std::lock_guard lock(queue_mutex_);
+            if (auto it = l1_pixels_.find(u.cache_key); it != l1_pixels_.end()) it->second.bleed = bleed;
+        }
         u.bleed = std::move(bleed);
         u.has_bleed = true;
     }
@@ -2203,7 +2208,7 @@ void LibraryService::attach_media_meta(ThumbnailUpdate& u, bool may_compute) {
         // Lazy ambient for thumbnails cached before ambient existed (glass spec §6.1, §14 E1).
         if (may_compute && u.has_pixels && ambient_state(rec.reserved) == kAmbientNotComputed &&
             u.pixels.width() > 0 && u.pixels.height() > 0) {
-            rec.reserved = compute_ambient_rgba(reinterpret_cast<const uint8_t*>(u.pixels.begin()),
+            rec.reserved = compute_ambient_rgba(reinterpret_cast<const uint8_t*>(std::as_const(u.pixels).begin()),
                                                 u.pixels.width(), u.pixels.height(), u.pixels.width());
             index_dirty_ = true;
             // Batch lazy fills: at most one index flush every 2 s (§14 E2).
@@ -2466,7 +2471,7 @@ void LibraryService::invalidate_playback_frame_on_scanner(std::string_view path)
     {
         std::lock_guard lock(queue_mutex_);
         if (auto it = l1_pixels_.find(cache_key); it != l1_pixels_.end()) {
-            lru_order_.erase(it->second.second);
+            lru_order_.erase(it->second.lru);
             l1_pixels_.erase(it);
         }
         scheduler_.release_key(cache_key);
@@ -2655,14 +2660,17 @@ void LibraryService::request_thumbnail(std::string_view cache_key_hex, std::stri
     const uint64_t key = *key_opt;
     const uint64_t epoch = nav_epoch_.load(std::memory_order_acquire);
 
-    // Fast path: check L1 pixel cache under queue_mutex_ (no I/O)
+    // Fast path: check L1 pixel cache under queue_mutex_ (no I/O). An entry without its bleed
+    // yet goes through a worker, which computes it.
     std::optional<slint::SharedPixelBuffer<slint::Rgba8Pixel>> hit_pixels;
+    slint::SharedPixelBuffer<slint::Rgba8Pixel> hit_bleed;
     bool enqueued = false;
     {
         std::lock_guard lock(queue_mutex_);
-        if (auto it = l1_pixels_.find(key); it != l1_pixels_.end()) {
-            lru_order_.splice(lru_order_.begin(), lru_order_, it->second.second);
-            hit_pixels = it->second.first;
+        if (auto it = l1_pixels_.find(key); it != l1_pixels_.end() && it->second.bleed.width() > 0) {
+            lru_order_.splice(lru_order_.begin(), lru_order_, it->second.lru);
+            hit_pixels = it->second.pixels;
+            hit_bleed = it->second.bleed;
         } else {
             enqueued = scheduler_.push_viewport(ThumbnailJob{
                 epoch,
@@ -2687,6 +2695,8 @@ void LibraryService::request_thumbnail(std::string_view cache_key_hex, std::stri
                 true,
                 std::move(*hit_pixels),
             };
+            u.bleed = std::move(hit_bleed);
+            u.has_bleed = true;
             attach_media_meta(u, /*may_compute=*/false);  // before outbox_mutex_
             std::lock_guard ob_lock(outbox_mutex_);
             pending_ui_updates_.push_back(std::move(u));
@@ -4078,8 +4088,9 @@ void LibraryService::process_captured_frame(const CapturedFrameJob& job, bool no
     {
         std::lock_guard lock(queue_mutex_);
         if (auto it = l1_pixels_.find(cache_key); it != l1_pixels_.end()) {
-            it->second.first = thumb;
-            lru_order_.splice(lru_order_.begin(), lru_order_, it->second.second);
+            it->second.pixels = thumb;
+            it->second.bleed = {};  // of the previous frame
+            lru_order_.splice(lru_order_.begin(), lru_order_, it->second.lru);
         } else {
             if (l1_pixels_.size() >= kL1PixelCacheCapacity && !lru_order_.empty()) {
                 const uint64_t evict_key = lru_order_.back();
@@ -4087,12 +4098,12 @@ void LibraryService::process_captured_frame(const CapturedFrameJob& job, bool no
                 l1_pixels_.erase(evict_key);
             }
             lru_order_.push_front(cache_key);
-            l1_pixels_.emplace(cache_key, std::make_pair(thumb, lru_order_.begin()));
+            l1_pixels_.emplace(cache_key, L1Entry{thumb, {}, lru_order_.begin()});
         }
     }
 
     const uint32_t ambient = compute_ambient_rgba(
-        reinterpret_cast<const uint8_t*>(thumb.begin()), thumb.width(), thumb.height(), thumb.width());
+        reinterpret_cast<const uint8_t*>(std::as_const(thumb).begin()), thumb.width(), thumb.height(), thumb.width());
     double dur_sec = 0.0;
     {
         std::lock_guard lock(state_mutex_);
@@ -4275,8 +4286,8 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
         {
             std::lock_guard lock(queue_mutex_);
             if (auto it = l1_pixels_.find(job->cache_key); it != l1_pixels_.end()) {
-                lru_order_.splice(lru_order_.begin(), lru_order_, it->second.second);
-                pixels = it->second.first;
+                lru_order_.splice(lru_order_.begin(), lru_order_, it->second.lru);
+                pixels = it->second.pixels;
             }
         }
 
@@ -4528,7 +4539,7 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
                     l1_pixels_.erase(evict_key);
                 }
                 lru_order_.push_front(job->cache_key);
-                l1_pixels_.emplace(job->cache_key, std::make_pair(*pixels, lru_order_.begin()));
+                l1_pixels_.emplace(job->cache_key, L1Entry{*pixels, {}, lru_order_.begin()});
             }
         }
 
@@ -4551,6 +4562,13 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
                 };
                 // Before outbox_mutex_: attach takes state_mutex_ (and cmd_mutex_ to flush).
                 attach_media_meta(u, /*may_compute=*/true);
+                {
+                    // The picker drops thumbnails that are off screen, so a card may ask for this
+                    // one again. Before the hand-over: no request made after it may be ignored.
+                    // Jobs that failed keep their key and aren't retried in this view.
+                    std::lock_guard lock(queue_mutex_);
+                    scheduler_.release_key(u.cache_key);
+                }
                 std::lock_guard lock(outbox_mutex_);
                 pending_ui_updates_.push_back(std::move(u));
                 should_schedule = take_ui_flush_slot_locked();

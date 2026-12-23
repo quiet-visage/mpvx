@@ -202,7 +202,7 @@ struct ThumbnailUpdate {
     // 32×18 spatial ambient bleed (glass spec §6), computed on the worker only.
     bool has_bleed{false};
     slint::SharedPixelBuffer<slint::Rgba8Pixel> bleed{};
-    // True when a playback-captured thumbnail was reverted (evicts cached_images_ on GUI thread).
+    // True when a playback-captured thumbnail was reverted (evicts the picker's copy on the GUI thread).
     bool invalidated{false};
 };
 
@@ -619,7 +619,12 @@ private:
     std::optional<ThumbnailJob> hero_job_;  // guarded by queue_mutex_
     ThumbnailScheduler scheduler_;
     std::list<uint64_t> lru_order_;
-    std::unordered_map<uint64_t, std::pair<slint::SharedPixelBuffer<slint::Rgba8Pixel>, std::list<uint64_t>::iterator>> l1_pixels_;
+    struct L1Entry {
+        slint::SharedPixelBuffer<slint::Rgba8Pixel> pixels;
+        slint::SharedPixelBuffer<slint::Rgba8Pixel> bleed;  // empty until a worker computed it
+        std::list<uint64_t>::iterator lru;
+    };
+    std::unordered_map<uint64_t, L1Entry> l1_pixels_;
 
     // Coalesced outbox to GUI thread (protected by outbox_mutex_, <50ns swap only)
     std::mutex outbox_mutex_;

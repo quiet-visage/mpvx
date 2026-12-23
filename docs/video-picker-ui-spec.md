@@ -330,6 +330,7 @@ Every video file is uniquely identified by a 64-bit fingerprint computed from it
    - Stores `slint::SharedPixelBuffer<slint::Rgba8Pixel>` (`<slint/private/slint_image.h>`) keyed by `uint64_t cache_key`.
    - **Capacity Cap:** Bounded to `128` thumbnails at `320×180×4` bytes (`230.4 KB` per frame $\approx 29.5\text{ MB}$ maximum RAM).
    - **Copy-Free Sharing:** Per `<slint/private/slint_image.h>`, `SharedPixelBuffer` wraps a reference-counted `slint::SharedVector<Rgba8Pixel>` (`m_data`). Copying a `SharedPixelBuffer` from the L1 cache into a `slint::Image` on the GUI thread is an $O(1)$ atomic reference count increment with **zero pixel buffer copies**.
+   - **GUI side:** The window reports which grid rows and shelves are on screen. `PickerUiController` keeps their thumbnails (with 2 grid rows of margin), those of Continue Watching, the hero, the focused and the playing video, plus the `128` most recently shown others, so scrolling and going back are instant. Memory therefore doesn't grow with the size of a folder. A dropped thumbnail also leaves its card's model row; it is requested again when the card comes into view. Low memory and "Clear thumbnail cache" drop everything that isn't on screen.
 
 ### 7.3 L2 On-Disk Metadata Index (`$XDG_CACHE_HOME/mpvx/media-index.bin`)
 - **Purpose:** Persists probed video durations (`duration_sec`), video dimensions (`width`, `height`), and container types across application restarts so subsequent launches populate card durations in `< 0.5ms` via a single sequential bulk read without re-probing files.

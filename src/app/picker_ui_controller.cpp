@@ -7,12 +7,13 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <ranges>
 
 namespace mpvx::app {
 
-PickerUiController::PickerUiController(slint::ComponentHandle<MainWindow> ui)
-    : ui_(std::move(ui))
+PickerUiController::PickerUiController(const slint::ComponentHandle<MainWindow>& ui_handle)
+    : ui_(ui_handle)
     , folders_model_(std::make_shared<slint::VectorModel<FolderNode>>())
     , breadcrumbs_model_(std::make_shared<slint::VectorModel<slint::SharedString>>())
     , continue_model_(std::make_shared<slint::VectorModel<VideoEntry>>())
@@ -20,16 +21,20 @@ PickerUiController::PickerUiController(slint::ComponentHandle<MainWindow> ui)
     , shelves_model_(std::make_shared<slint::VectorModel<ShelfSection>>())
     , hero_model_(std::make_shared<slint::VectorModel<VideoEntry>>())
 {
-    ui_->set_picker_folders(folders_model_);
-    ui_->set_picker_breadcrumbs(breadcrumbs_model_);
-    ui_->set_picker_continue_watching(continue_model_);
-    ui_->set_picker_direct_video_rows(direct_rows_model_);
-    ui_->set_picker_shelves(shelves_model_);
-    ui_->set_picker_hero(hero_model_);
+    auto ui = ui_handle;
+    ui->set_picker_folders(folders_model_);
+    ui->set_picker_breadcrumbs(breadcrumbs_model_);
+    ui->set_picker_continue_watching(continue_model_);
+    ui->set_picker_direct_video_rows(direct_rows_model_);
+    ui->set_picker_shelves(shelves_model_);
+    ui->set_picker_hero(hero_model_);
 }
 
 void PickerUiController::apply_snapshot(const std::shared_ptr<const mpvx::LibraryViewSnapshot>& snap) {
     if (!snap) return;
+    auto locked = ui_.lock();
+    if (!locked) return;
+    auto& ui = *locked;
     const bool nav_changed = !last_snapshot_ || last_snapshot_->nav_kind != snap->nav_kind ||
         snap->arena.view(snap->current_folder_path) != last_snapshot_->arena.view(last_snapshot_->current_folder_path);
     // A rescan of the view on screen (back from the player, a Drive sync, a search
@@ -46,9 +51,9 @@ void PickerUiController::apply_snapshot(const std::shared_ptr<const mpvx::Librar
         hero_pinned_from_cw_ = false;
     }
 
-    ui_->set_active_nav_kind(mpvx::enum_cast<PickerNavKind>(snap->nav_kind));
-    ui_->set_current_folder_path(slint::SharedString(snap->arena.view(snap->current_folder_path)));
-    ui_->set_picker_scanning(!snap->shelves_complete);
+    ui->set_active_nav_kind(mpvx::enum_cast<PickerNavKind>(snap->nav_kind));
+    ui->set_current_folder_path(slint::SharedString(snap->arena.view(snap->current_folder_path)));
+    ui->set_picker_scanning(!snap->shelves_complete);
 
     // Sidebar folders
     std::vector<FolderNode> fnodes;
@@ -85,7 +90,7 @@ void PickerUiController::apply_snapshot(const std::shared_ptr<const mpvx::Librar
         crumbs.emplace_back(name);
     }
     breadcrumbs_model_->set_vector(std::move(crumbs));
-    ui_->set_picker_breadcrumb_label(slint::SharedString(location));
+    ui->set_picker_breadcrumb_label(slint::SharedString(location));
 
     // Hero candidate (§9.1): chosen before Continue Watching is filled so the candidate can
     // be left out of it and cell indices stay correct (§14 E6).
@@ -95,13 +100,13 @@ void PickerUiController::apply_snapshot(const std::shared_ptr<const mpvx::Librar
     if (hero_changed) {
         hero_key_ = hero_key;
         hero_still_is_full_ = false;
-        ui_->set_picker_has_hero_still(false);
+        ui->set_picker_has_hero_still(false);
         // Instant fallback from an already-loaded thumbnail: no new thumbnail update will
         // arrive for it, so build the cropped still here (§9.2).
-        if (auto it = cached_images_.find(hero_key); hero && it != cached_images_.end()) {
-            if (auto px = it->second.to_rgba8(); px && px->width() > 0 && px->height() > 0) {
-                ui_->set_picker_hero_still(slint::Image(mpvx::make_hero_still(*px, 640, 268)));
-                ui_->set_picker_has_hero_still(true);
+        if (auto it = thumbnails_.find(hero_key); hero && it != thumbnails_.end()) {
+            if (auto px = it->second.image.to_rgba8(); px && px->width() > 0 && px->height() > 0) {
+                ui->set_picker_hero_still(slint::Image(mpvx::make_hero_still(*px, 640, 268)));
+                ui->set_picker_has_hero_still(true);
             }
         }
     }
@@ -163,20 +168,28 @@ void PickerUiController::apply_snapshot(const std::shared_ptr<const mpvx::Librar
     }
     sync_rows(*shelves_model_, std::move(shelf_sections));
 
+    view_clock_ = ++show_clock_;
+    for (const auto& [key, cells] : key_to_cells_) {
+        if (auto it = thumbnails_.find(key); it != thumbnails_.end()) it->second.last_shown = view_clock_;
+    }
     refresh_now_playing();
     rebuild_sections();
     resolve_focus();  // §14 E8: re-resolve by (section, id) after every rebuild
+    refresh_on_screen();
 }
 
 void PickerUiController::apply_thumbnail_updates(std::vector<mpvx::ThumbnailUpdate> updates) {
+    auto locked = ui_.lock();
+    if (!locked) return;
+    auto& ui = *locked;
+    bool offscreen_added = false;
     for (auto& u : updates) {
         if (u.invalidated) {
-            cached_images_.erase(u.cache_key);
+            thumbnails_.erase(u.cache_key);
             ambient_by_key_.erase(u.cache_key);
-            bleed_by_key_.erase(u.cache_key);
             if (u.cache_key == hero_key_) {
                 hero_still_is_full_ = false;
-                ui_->set_picker_has_hero_still(false);
+                ui->set_picker_has_hero_still(false);
             }
             ++scan_gen_;
             if (auto it = key_to_cells_.find(u.cache_key); it != key_to_cells_.end()) {
@@ -195,23 +208,31 @@ void PickerUiController::apply_thumbnail_updates(std::vector<mpvx::ThumbnailUpda
             continue;
         }
         slint::Image img;
+        slint::Image bleed_img;
         if (u.has_pixels && u.pixels.width() > 0 && u.pixels.height() > 0) {
             img = slint::Image(u.pixels);
-            cached_images_[u.cache_key] = img;
+            CachedThumbnail& cached = thumbnails_[u.cache_key];
+            cached.image = img;
+            // Off screen it counts as older than anything shown since this view was opened; a late
+            // result of a view already left as older still.
+            const bool in_view = key_to_cells_.contains(u.cache_key);
+            const bool on_screen = on_screen_.contains(u.cache_key);
+            cached.last_shown = on_screen ? show_clock_ : in_view || view_clock_ == 0 ? view_clock_ : view_clock_ - 1;
+            if (!on_screen) offscreen_added = true;
+            if (u.has_bleed && u.bleed.width() > 0) {
+                bleed_img = slint::Image(u.bleed);
+                cached.bleed = bleed_img;
+                cached.has_bleed = true;
+            }
             // Instant hero fallback: the thumbnail, cropped to 2.39:1, until the full-size
             // still arrives (§9.2).
             if (u.cache_key == hero_key_ && !hero_still_is_full_) {
-                ui_->set_picker_hero_still(slint::Image(mpvx::make_hero_still(u.pixels, 640, 268)));
-                ui_->set_picker_has_hero_still(true);
+                ui->set_picker_hero_still(slint::Image(mpvx::make_hero_still(u.pixels, 640, 268)));
+                ui->set_picker_has_hero_still(true);
             }
         }
         if (mpvx::ambient_state(u.ambient_rgba) != mpvx::kAmbientNotComputed) {
             ambient_by_key_[u.cache_key] = u.ambient_rgba;
-        }
-        slint::Image bleed_img;
-        if (u.has_bleed && u.bleed.width() > 0) {
-            bleed_img = slint::Image(u.bleed);
-            bleed_by_key_[u.cache_key] = bleed_img;
         }
         auto it = key_to_cells_.find(u.cache_key);
         if (it == key_to_cells_.end()) continue;
@@ -239,8 +260,85 @@ void PickerUiController::apply_thumbnail_updates(std::vector<mpvx::ThumbnailUpda
             cell.model->set_row_data(cell.row_index, entry);
         }
     }
+    if (offscreen_added) trim_thumbnails(kOffscreenThumbnailCapacity);
     refresh_focused_entry();
     refresh_now_playing();
+}
+
+void PickerUiController::set_grid_rows_in_view(int first, int last) {
+    if (first == grid_first_row_ && last == grid_last_row_) return;
+    grid_first_row_ = first;
+    grid_last_row_ = last;
+    refresh_on_screen();
+}
+
+void PickerUiController::set_shelf_in_view(int index, bool in_view) {
+    if (in_view ? shelves_in_view_.insert(index).second : shelves_in_view_.erase(index) > 0) refresh_on_screen();
+}
+
+void PickerUiController::refresh_on_screen() {
+    if (!last_snapshot_) return;
+    const auto& snap = *last_snapshot_;
+    ++show_clock_;
+    on_screen_.clear();
+    std::vector<std::pair<slint::SharedString, slint::SharedString>> missing;  // (id, path)
+    auto show = [&](const mpvx::ScannedVideoItem& item) {
+        if (!on_screen_.insert(item.cache_key).second) return;
+        if (auto it = thumbnails_.find(item.cache_key); it != thumbnails_.end()) {
+            it->second.last_shown = show_clock_;
+        } else if (!item.unavailable) {
+            missing.emplace_back(snap.arena.view(item.id_hex), snap.arena.view(item.path));
+        }
+    };
+    for (const auto& item : snap.continue_watching) show(item);
+    if (grid_last_row_ >= grid_first_row_) {
+        const auto cols = static_cast<std::size_t>(std::max(1, grid_columns_));
+        const auto begin = static_cast<std::size_t>(std::max(0, grid_first_row_ - kGridRowMargin)) * cols;
+        const auto end = static_cast<std::size_t>(std::max(0, grid_last_row_ + kGridRowMargin + 1)) * cols;
+        for (std::size_t i = begin; i < std::min(end, snap.direct_videos.size()); ++i) show(snap.direct_videos[i]);
+    }
+    for (const int k : shelves_in_view_) {
+        if (k < 0 || static_cast<std::size_t>(k) >= snap.shelves.size()) continue;
+        for (const auto& item : snap.shelves[static_cast<std::size_t>(k)].items) show(item);
+    }
+    // These also back the window's ambient color while their card is scrolled away.
+    on_screen_.insert(hero_key_);
+    on_screen_.insert(now_playing_key_);
+    if (auto e = focused_entry()) {
+        if (auto key = mpvx::parse_cache_key_hex(std::string_view(e->id))) on_screen_.insert(*key);
+    }
+
+    // Stage 1 of a scan has no shelves yet: their thumbnails would look unused.
+    if (snap.shelves_complete) trim_thumbnails(kOffscreenThumbnailCapacity);
+
+    auto locked = ui_.lock();
+    if (!locked) return;
+    for (const auto& [id, path] : missing) (*locked)->invoke_picker_request_thumbnail(id, path);
+}
+
+void PickerUiController::trim_thumbnails(std::size_t keep_offscreen) {
+    std::vector<std::pair<uint64_t, uint64_t>> offscreen;  // (last_shown, key)
+    for (const auto& [key, t] : thumbnails_) {
+        if (!on_screen_.contains(key)) offscreen.emplace_back(t.last_shown, key);
+    }
+    if (offscreen.size() <= keep_offscreen) return;
+    const auto keep_end = offscreen.begin() + static_cast<std::ptrdiff_t>(keep_offscreen);
+    std::ranges::nth_element(offscreen, keep_end, std::greater{});
+    for (auto it = keep_end; it != offscreen.end(); ++it) {
+        thumbnails_.erase(it->second);
+        const auto cells = key_to_cells_.find(it->second);
+        if (cells == key_to_cells_.end()) continue;
+        for (const auto& cell : cells->second) {
+            if (cell.row_index >= cell.model->row_count()) continue;
+            auto entry = cell.model->row_data(cell.row_index);
+            if (!entry || !entry->has_thumbnail) continue;
+            entry->thumbnail = {};
+            entry->has_thumbnail = false;
+            entry->bleed = {};
+            entry->has_bleed = false;
+            cell.model->set_row_data(cell.row_index, *entry);
+        }
+    }
 }
 
 void PickerUiController::unpin_hero() {
@@ -266,14 +364,20 @@ void PickerUiController::invalidate_hero() {
 
 void PickerUiController::apply_hero_still(uint64_t cache_key, slint::SharedPixelBuffer<slint::Rgba8Pixel> pixels) {
     if (cache_key != hero_key_ || pixels.width() == 0) return;
+    auto locked = ui_.lock();
+    if (!locked) return;
+    auto& ui = *locked;
     hero_still_is_full_ = true;
-    ui_->set_picker_hero_still(slint::Image(pixels));
-    ui_->set_picker_has_hero_still(true);
+    ui->set_picker_hero_still(slint::Image(pixels));
+    ui->set_picker_has_hero_still(true);
 }
 
 void PickerUiController::set_grid_columns(int cols) {
     const int clamped = std::clamp(cols, 1, 8);
     if (clamped == grid_columns_) return;
+    auto locked = ui_.lock();
+    if (!locked) return;
+    auto& ui = *locked;
     grid_columns_ = clamped;
     if (last_snapshot_) {
         // Drop the old row cells from the update index, then re-chunk.
@@ -283,9 +387,10 @@ void PickerUiController::set_grid_columns(int cols) {
         rebuild_direct_rows(*last_snapshot_);
         rebuild_sections();
         resolve_focus();
+        refresh_on_screen();
     }
     // Acknowledge after the rows exist: Slint sizes cards from this value (G1).
-    ui_->set_picker_grid_columns(grid_columns_);
+    ui->set_picker_grid_columns(grid_columns_);
 }
 
 std::optional<std::string> PickerUiController::breadcrumb_path_at(int index) const {
@@ -365,12 +470,15 @@ void PickerUiController::focus_hero() {
 }
 
 void PickerUiController::focus_activate() {
+    auto locked = ui_.lock();
+    if (!locked) return;
+    auto& ui = *locked;
     auto entry = focused_entry();
     if (!entry) return;
     const bool resume = entry->resumable;
     const std::string section = entry->entry_id.empty() ? focus_.section
                                                         : std::string(mpvx::app::kEntrySectionPrefix) + std::string(entry->entry_id);
-    ui_->invoke_picker_video_clicked(entry->path, resume, slint::SharedString(section));
+    ui->invoke_picker_video_clicked(entry->path, resume, slint::SharedString(section));
 }
 
 std::optional<PickerUiController::VideoInfo> PickerUiController::video_info(std::string_view path) const {
@@ -451,13 +559,13 @@ VideoEntry PickerUiController::to_video_entry(
     uint32_t ambient = item.ambient_rgba;
     if (auto a = ambient_by_key_.find(item.cache_key); a != ambient_by_key_.end()) ambient = a->second;
     set_ambient(ve, ambient);
-    if (auto b = bleed_by_key_.find(item.cache_key); b != bleed_by_key_.end()) {
-        ve.bleed = b->second;
-        ve.has_bleed = true;
-    }
-    if (auto it = cached_images_.find(item.cache_key); it != cached_images_.end()) {
-        ve.thumbnail = it->second;
+    if (auto it = thumbnails_.find(item.cache_key); it != thumbnails_.end()) {
+        ve.thumbnail = it->second.image;
         ve.has_thumbnail = true;
+        if (it->second.has_bleed) {
+            ve.bleed = it->second.bleed;
+            ve.has_bleed = true;
+        }
     } else {
         ve.has_thumbnail = false;
         ve.thumb_request = static_cast<int>(scan_gen_);
@@ -499,7 +607,10 @@ void PickerUiController::rebuild_direct_rows(const mpvx::LibraryViewSnapshot& sn
 }
 
 const mpvx::ScannedVideoItem* PickerUiController::choose_hero(const mpvx::LibraryViewSnapshot& snap) {
-    if (snap.nav_kind != mpvx::LibraryNavKind::Home || !ui_->get_picker_search_query().empty()) {
+    auto locked = ui_.lock();
+    if (!locked) return nullptr;
+    auto& ui = *locked;
+    if (snap.nav_kind != mpvx::LibraryNavKind::Home || !ui->get_picker_search_query().empty()) {
         hero_pinned_key_ = 0;
         hero_pinned_from_cw_ = false;
         return nullptr;
@@ -665,20 +776,29 @@ std::optional<VideoEntry> PickerUiController::focused_entry() const {
 }
 
 void PickerUiController::refresh_focused_entry() {
-    if (auto e = focused_entry()) ui_->set_picker_focused_entry(*e);
+    auto locked = ui_.lock();
+    if (!locked) return;
+    auto& ui = *locked;
+    if (auto e = focused_entry()) ui->set_picker_focused_entry(*e);
 }
 
 void PickerUiController::publish_focus(bool scroll) {
-    ui_->set_picker_focused_section(slint::SharedString(focus_.section));
-    ui_->set_picker_focused_id(slint::SharedString(focus_.id));
-    if (auto e = focused_entry()) ui_->set_picker_focused_entry(*e);
+    auto locked = ui_.lock();
+    if (!locked) return;
+    auto& ui = *locked;
+    ui->set_picker_focused_section(slint::SharedString(focus_.section));
+    ui->set_picker_focused_id(slint::SharedString(focus_.id));
+    if (auto e = focused_entry()) ui->set_picker_focused_entry(*e);
     if (scroll && focus_.section == "grid" && focus_.index >= 0) {
-        ui_->set_picker_grid_scroll_row(focus_.index / std::max(1, grid_columns_));
-        ui_->set_picker_grid_scroll_serial(++grid_scroll_serial_);
+        ui->set_picker_grid_scroll_row(focus_.index / std::max(1, grid_columns_));
+        ui->set_picker_grid_scroll_serial(++grid_scroll_serial_);
     }
 }
 
 void PickerUiController::refresh_now_playing() {
+    auto locked = ui_.lock();
+    if (!locked) return;
+    auto& ui = *locked;
     const std::string playing = active_media_path_ ? *active_media_path_ : std::string();
     uint64_t key = 0;
     if (!playing.empty() && last_snapshot_) {
@@ -693,10 +813,11 @@ void PickerUiController::refresh_now_playing() {
         for (const auto& i : snap.direct_videos) if (!found) found = check(i);
         for (const auto& sh : snap.shelves) for (const auto& i : sh.items) if (!found) found = check(i);
     }
-    const auto it = key != 0 ? bleed_by_key_.find(key) : bleed_by_key_.end();
-    const bool has = it != bleed_by_key_.end();
-    ui_->set_picker_now_playing_has_bleed(has);
-    if (has) ui_->set_picker_now_playing_bleed(it->second);
+    now_playing_key_ = key;
+    const auto it = key != 0 ? thumbnails_.find(key) : thumbnails_.end();
+    const bool has = it != thumbnails_.end() && it->second.has_bleed;
+    ui->set_picker_now_playing_has_bleed(has);
+    if (has) ui->set_picker_now_playing_bleed(it->second.bleed);
 }
 
 } // namespace mpvx::app

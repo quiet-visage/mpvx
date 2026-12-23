@@ -101,6 +101,10 @@ export component VideoPicker inherits Rectangle {
     callback open-file-clicked();
     callback open-folder-clicked();
     callback shelf-first-visible-changed(string /* section key */, int /* index */);
+    // What is on screen, so C++ keeps those thumbnails and may drop others. Grid rows: last is -1
+    // when none is. Shelves by position: a reused ShelfRow can change its folder in place.
+    callback grid-rows-in-view-changed(int /* first */, int /* last */);
+    callback shelf-in-view-changed(int /* index */, bool);
     callback sidebar-dismiss-requested();   // overlay sidebar: click outside (§10.7 G3)
 
     // The bleed currently shown, so Settings can sit on the same backdrop (one surface system).
@@ -170,6 +174,15 @@ export component VideoPicker inherits Rectangle {
     property <int> cols: max(1, root.grid-columns);
     out property <length> card-w: Theme.card-width(root.avail, root.cols);
     property <length> row-h: Theme.card-height(root.card-w) + Theme.card-gap;
+
+    // Grid rows on screen, for rows starting at `top` in a viewport `h` high.
+    pure function first-row-in-view(top: length) -> int {
+        return clamp(Math.floor(-top / root.row-h), 0, max(0, root.direct-video-rows.length - 1));
+    }
+    pure function last-row-in-view(top: length, h: length) -> int {
+        return top >= h || top + root.direct-video-rows.length * root.row-h <= 0px ? -1
+            : min(Math.floor((h - top) / root.row-h), root.direct-video-rows.length - 1);
+    }
 
     function cols-threshold(n: int) -> length {
         return n * (Theme.card-min-w + Theme.card-gap) - Theme.card-gap;
@@ -397,10 +410,29 @@ export component VideoPicker inherits Rectangle {
         }
 
         // Virtualized grid for 1,000+ direct videos (ContinueWatching / Recent / leaf Folder).
-        if root.grid-mode : ListView {
+        if root.grid-mode : grid-list := ListView {
             width: 100%;
             height: 100%;
             changed content-y => { root.clear-hover(); }
+
+            // Not from content-y: a ListView places rows by their average height, so the offset
+            // doesn't tell which rows are shown. But it only creates the rows it shows, so the
+            // window [top-row, top-row + span] moves just enough to hold each new one. `span` + 1
+            // is the most rows that fit, so the ones already there stay inside.
+            property <int> top-row: 0;
+            property <int> span: Math.floor(self.height / root.row-h) + 1;
+            function row-shown(row: int) {
+                if (row < self.top-row) {
+                    self.top-row = row;
+                } else if (row > self.top-row + self.span) {
+                    self.top-row = row - self.span;
+                }
+            }
+            property <int> first-in-view: clamp(self.top-row, 0, max(0, root.direct-video-rows.length - 1));
+            property <int> last-in-view: min(self.top-row + self.span, root.direct-video-rows.length - 1);
+            init => { root.grid-rows-in-view-changed(self.first-in-view, self.last-in-view); }
+            changed first-in-view => { root.grid-rows-in-view-changed(self.first-in-view, self.last-in-view); }
+            changed last-in-view => { root.grid-rows-in-view-changed(self.first-in-view, self.last-in-view); }
 
             // Scroll anchoring across a re-chunk (§10.7 G7): keep the first visible item.
             property <int> cols-seen: root.cols;
@@ -435,6 +467,10 @@ export component VideoPicker inherits Rectangle {
                 // Row 0 carries the rail clearance and breadcrumbs; the last row the mini inset.
                 height: (grid-row.row-index == 0 ? root.content-top + root.crumbs-h : 0px) + root.row-h
                     + (grid-row.row-index == root.direct-video-rows.length - 1 ? root.bottom-inset : 0px);
+
+                property <int> shown-index: grid-row.row-index;
+                init => { grid-list.row-shown(self.shown-index); }
+                changed shown-index => { grid-list.row-shown(self.shown-index); }
 
                 if grid-row.row-index == 0 && root.show-crumbs : Breadcrumbs {
                     x: root.pad-l;
@@ -565,7 +601,14 @@ export component VideoPicker inherits Rectangle {
 
                 // Direct Videos in Current Folder
                 if root.direct-video-rows.length > 0 : VerticalLayout {
-                    spacing: Theme.card-gap - 8px;
+                    spacing: Theme.card-gap - 8px;  // one row and its gap = row-h
+
+                    property <length> rows-top: mixed-flick.content-y + mixed-col.y + self.y;
+                    property <int> first-in-view: root.first-row-in-view(self.rows-top);
+                    property <int> last-in-view: root.last-row-in-view(self.rows-top, mixed-flick.height);
+                    init => { root.grid-rows-in-view-changed(self.first-in-view, self.last-in-view); }
+                    changed first-in-view => { root.grid-rows-in-view-changed(self.first-in-view, self.last-in-view); }
+                    changed last-in-view => { root.grid-rows-in-view-changed(self.first-in-view, self.last-in-view); }
 
                     for grid-row in root.direct-video-rows : Rectangle {
                         height: Theme.card-height(root.card-w) + 8px;
@@ -598,7 +641,13 @@ export component VideoPicker inherits Rectangle {
                 }
 
                 // Subcategory Shelves
-                for shelf in root.shelves : ShelfRow {
+                for shelf[shelf-index] in root.shelves : ShelfRow {
+                    // One row early, so its thumbnails are there when it scrolls in.
+                    property <length> top: mixed-flick.content-y + mixed-col.y + self.y;
+                    property <bool> in-view: self.top < mixed-flick.height + root.row-h && self.top + self.height > -root.row-h;
+                    init => { root.shelf-in-view-changed(shelf-index, self.in-view); }
+                    changed in-view => { root.shelf-in-view-changed(shelf-index, self.in-view); }
+
                     section: shelf;
                     focused-section: root.focused-section;
                     focused-id: root.focused-id;

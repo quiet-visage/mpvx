@@ -434,6 +434,9 @@ export component MainWindow inherits Window {
     callback picker-request-thumbnail(string /* cache_key_hex */, string /* path */);
     callback picker-grid-columns-changed(int /* columns */);
     callback picker-shelf-first-visible-changed(string /* section key */, int /* index */);
+    // Which cards are on screen: their thumbnails are the ones C++ must keep.
+    callback picker-grid-rows-in-view-changed(int /* first */, int /* last, -1: none */);
+    callback picker-shelf-in-view-changed(int /* index */, bool);
     // Keyboard focus in the library (§11): 0 left, 1 right, 2 up, 3 down.
     callback picker-focus-move(int);
     callback picker-focus-activate();
@@ -807,6 +810,8 @@ export component MainWindow inherits Window {
                 || (root.collapse-t > 0.001 && root.collapse-t < 0.999) || root.mini-snapping;
 
             shelf-first-visible-changed(key, idx) => { root.picker-shelf-first-visible-changed(key, idx); }
+            grid-rows-in-view-changed(first, last) => { root.picker-grid-rows-in-view-changed(first, last); }
+            shelf-in-view-changed(idx, in-view) => { root.picker-shelf-in-view-changed(idx, in-view); }
             sidebar-dismiss-requested => { root.sidebar-open = false; }
             nav-selected(kind, path) => { root.picker-nav-selected(kind, path); }
             search-folder-opened(path) => {

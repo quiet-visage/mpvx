@@ -25,7 +25,12 @@ namespace mpvx::app {
 // focus by (section, id) (§11.2, §14 E5/E8).
 class PickerUiController {
 public:
-    explicit PickerUiController(slint::ComponentHandle<MainWindow> ui);
+    // Thumbnails kept besides the ones on screen (this view's other cards and earlier views),
+    // most recently shown first, so scrolling and going back is instant. Older ones are read from
+    // disk again when their card comes into view.
+    static constexpr std::size_t kOffscreenThumbnailCapacity = mpvx::kL1PixelCacheCapacity;
+
+    explicit PickerUiController(const slint::ComponentHandle<MainWindow>& ui);
 
     void set_library(std::shared_ptr<mpvx::LibraryService> library) { library_ = std::move(library); }
     void set_active_media_path(std::shared_ptr<const std::string> p) { active_media_path_ = std::move(p); }
@@ -33,6 +38,15 @@ public:
     void apply_snapshot(const std::shared_ptr<const mpvx::LibraryViewSnapshot>& snap);
 
     void apply_thumbnail_updates(std::vector<mpvx::ThumbnailUpdate> updates);
+
+    // What the library shows on screen: grid rows [first, last] (last -1: none) and whether the
+    // shelf at `index` is in view. Asks for the thumbnails that were dropped meanwhile.
+    void set_grid_rows_in_view(int first, int last);
+    void set_shelf_in_view(int index, bool in_view);
+
+    // Frees every thumbnail that isn't on screen (low memory, "Clear thumbnail cache").
+    void drop_offscreen_thumbnails() { trim_thumbnails(0); }
+    [[nodiscard]] std::size_t cached_thumbnail_count() const noexcept { return thumbnails_.size(); }
 
     // Leaving the player for the library starts a new Home visit (§14 E7): the next snapshot
     // picks the hero afresh, so the video just watched leads instead of the one pinned before.
@@ -125,6 +139,18 @@ private:
         }
     }
 
+    struct CachedThumbnail {
+        slint::Image image;
+        slint::Image bleed;
+        bool has_bleed = false;
+        uint64_t last_shown = 0;  // show_clock_ value
+    };
+    // Rebuilds on_screen_, trims the other thumbnails and asks for the missing ones on screen.
+    void refresh_on_screen();
+    // Keeps the thumbnails on screen and the `keep_offscreen` most recently shown others. The
+    // cards of dropped ones lose their image too, without asking for it again.
+    void trim_thumbnails(std::size_t keep_offscreen);
+
     static void set_ambient(VideoEntry& ve, uint32_t packed);
 
     [[nodiscard]] VideoEntry to_video_entry(
@@ -160,7 +186,7 @@ private:
     // Bleed of the playing video, behind the library while the mini player runs (§6.3).
     void refresh_now_playing();
 
-    slint::ComponentHandle<MainWindow> ui_;
+    slint::ComponentWeakHandle<MainWindow> ui_;  // weak: the window's callbacks own this controller
     std::shared_ptr<mpvx::LibraryService> library_;
     std::shared_ptr<const std::string> active_media_path_;
     std::shared_ptr<slint::VectorModel<FolderNode>> folders_model_;
@@ -178,9 +204,16 @@ private:
     int grid_columns_{4};
     std::shared_ptr<const mpvx::LibraryViewSnapshot> last_snapshot_;
     std::unordered_map<uint64_t, std::vector<ModelCellRef>> key_to_cells_;
-    std::unordered_map<uint64_t, slint::Image> cached_images_;
+    std::unordered_map<uint64_t, CachedThumbnail> thumbnails_;
     std::unordered_map<uint64_t, uint32_t> ambient_by_key_;
-    std::unordered_map<uint64_t, slint::Image> bleed_by_key_;
+    static constexpr int kGridRowMargin = 2;  // rows loaded early above and below the screen
+    int grid_first_row_{0};
+    int grid_last_row_{5};  // until the window reports its real range
+    std::unordered_set<int> shelves_in_view_;
+    std::unordered_set<uint64_t> on_screen_;  // keys whose thumbnails are never dropped
+    uint64_t now_playing_key_{0};
+    uint64_t show_clock_{0};
+    uint64_t view_clock_{0};  // show_clock_ when the current view was applied
 
     uint64_t hero_key_{0};
     uint64_t hero_pinned_key_{0};

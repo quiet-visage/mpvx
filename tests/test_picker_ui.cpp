@@ -1,5 +1,6 @@
 #include "support/slint_testing.hpp"
 #include "app-window.h"
+#include "app/picker_ui_controller.hpp"
 #include "mpvx/core.hpp"
 
 #include <private/slint_testing_internal.h>
@@ -8,8 +9,11 @@
 #endif
 #include <slint-testing.h>
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <format>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -29,6 +33,37 @@ VideoEntry make_test_entry(std::string id, std::string path, std::string title, 
     e.resumable = resumable || (!e.watched && progress >= 0.05f && progress < 0.95f);
     e.has_thumbnail = false;
     return e;
+}
+
+// A folder view of `count` videos whose cache keys start at `first_key`.
+std::shared_ptr<mpvx::LibraryViewSnapshot> folder_snapshot(std::string_view folder, uint64_t first_key, size_t count) {
+    auto s = std::make_shared<mpvx::LibraryViewSnapshot>();
+    s->nav_kind = mpvx::LibraryNavKind::Folder;
+    s->shelves_complete = true;
+    s->current_folder_path = s->arena.intern(folder);
+    for (size_t i = 0; i < count; ++i) {
+        mpvx::ScannedVideoItem item;
+        item.cache_key = first_key + i;
+        item.id_hex = s->arena.intern(std::format("{:016x}", item.cache_key));
+        item.path = s->arena.intern(std::format("{}/{}.mkv", folder, i));
+        item.title = s->arena.intern(std::format("video {}", i));
+        s->direct_videos.push_back(item);
+    }
+    return s;
+}
+
+std::vector<mpvx::ThumbnailUpdate> thumbnails_for(uint64_t first_key, size_t count) {
+    std::vector<mpvx::ThumbnailUpdate> out;
+    for (size_t i = 0; i < count; ++i) {
+        mpvx::ThumbnailUpdate u;
+        u.cache_key = first_key + i;
+        u.has_pixels = true;
+        u.pixels = slint::SharedPixelBuffer<slint::Rgba8Pixel>(4, 4);
+        u.has_bleed = true;
+        u.bleed = slint::SharedPixelBuffer<slint::Rgba8Pixel>(4, 4);
+        out.push_back(std::move(u));
+    }
+    return out;
 }
 
 } // namespace
@@ -354,4 +389,218 @@ TEST_CASE("Card context menu exposes in-progress reset and History removal inclu
     CHECK_FALSE(marked_val);
 
     ui->hide();
+}
+
+TEST_CASE("Picker keeps the thumbnails on screen and a bounded number of others", "[ui][picker][memory]") {
+    ensure_slint_testing_backend();
+    auto ui = MainWindow::create();
+    mpvx::app::PickerUiController picker(ui);
+    std::vector<std::string> requested;
+    ui->on_picker_request_thumbnail([&](slint::SharedString, slint::SharedString path) { requested.emplace_back(path); });
+    constexpr size_t kCap = mpvx::app::PickerUiController::kOffscreenThumbnailCapacity;
+    constexpr size_t kCols = 4;  // the controller's default
+    auto entry = [&](size_t i) { return *ui->get_picker_direct_video_rows()->row_data(i / kCols)->items->row_data(i % kCols); };
+    auto with_image = [&](size_t count) {
+        size_t n = 0;
+        for (size_t i = 0; i < count; ++i) n += entry(i).has_thumbnail ? 1u : 0u;
+        return n;
+    };
+
+    SECTION("across folders") {
+        constexpr size_t kPerFolder = 50;
+        for (uint64_t f = 0; f < 10; ++f) {
+            picker.apply_snapshot(folder_snapshot(std::format("/v/{}", f), 1 + f * kPerFolder, kPerFolder));
+            picker.apply_thumbnail_updates(thumbnails_for(1 + f * kPerFolder, kPerFolder));
+            REQUIRE(picker.cached_thumbnail_count() <= kCap + kPerFolder);
+            REQUIRE(with_image(kPerFolder) == kPerFolder);  // a small folder is kept whole
+        }
+        // The folder just left is still cached, with its bleed.
+        picker.apply_snapshot(folder_snapshot("/v/8", 1 + 8 * kPerFolder, kPerFolder));
+        REQUIRE(entry(0).has_thumbnail);
+        REQUIRE(entry(0).has_bleed);
+        // One left long ago is not: its cards have to ask again.
+        const int before = entry(0).thumb_request;
+        picker.apply_snapshot(folder_snapshot("/v/0", 1, kPerFolder));
+        REQUIRE_FALSE(entry(0).has_thumbnail);
+        REQUIRE(entry(0).thumb_request != before);
+    }
+
+    SECTION("within a folder of 1000 videos") {
+        constexpr size_t kVideos = 1000;
+        picker.apply_snapshot(folder_snapshot("/v/big", 1, kVideos));
+        picker.set_grid_rows_in_view(0, 4);
+        picker.apply_thumbnail_updates(thumbnails_for(1, kVideos));
+        constexpr size_t kTop = (4 + 1 + 2) * kCols;  // rows 0-4 and the margin below
+        REQUIRE(picker.cached_thumbnail_count() == kTop + kCap);
+        REQUIRE(with_image(kVideos) == kTop + kCap);  // dropped ones left the model too
+        REQUIRE(with_image(kTop) == kTop);
+
+        // Scroll to rows 100-104: exactly their missing thumbnails (with the margin) are asked for.
+        requested.clear();
+        picker.set_grid_rows_in_view(100, 104);
+        std::vector<std::string> expected;
+        for (size_t i = 98 * kCols; i < 107 * kCols; ++i) expected.push_back(std::format("/v/big/{}.mkv", i));
+        REQUIRE(requested == expected);
+        requested.clear();
+        picker.apply_thumbnail_updates(thumbnails_for(1 + 98 * kCols, 9 * kCols));
+        REQUIRE(entry(100 * kCols).has_thumbnail);
+        REQUIRE(entry(100 * kCols).has_bleed);
+        REQUIRE(picker.cached_thumbnail_count() == 9 * kCols + kCap);
+        REQUIRE(entry(0).has_thumbnail);  // shown before, so kept over those never shown
+        REQUIRE(requested.empty());       // dropping others asks for nothing
+
+        picker.drop_offscreen_thumbnails();
+        REQUIRE(picker.cached_thumbnail_count() == 9 * kCols);
+        REQUIRE(with_image(kVideos) == 9 * kCols);
+        REQUIRE(entry(100 * kCols).has_thumbnail);
+        REQUIRE(requested.empty());
+    }
+
+    SECTION("late results of a view already left") {
+        picker.apply_snapshot(folder_snapshot("/v/a", 1, 8));
+        picker.apply_thumbnail_updates(thumbnails_for(1, 8));
+        picker.apply_thumbnail_updates(thumbnails_for(50'000, 3 * kCap));
+        REQUIRE(picker.cached_thumbnail_count() == 8 + kCap);
+        REQUIRE(with_image(8) == 8);
+    }
+
+    SECTION("shelves") {
+        constexpr size_t kShelves = 30;
+        constexpr size_t kItems = 20;
+        auto snap = folder_snapshot("/v", 1, 0);
+        for (size_t k = 0; k < kShelves; ++k) {
+            mpvx::ScannedShelf shelf;
+            shelf.folder_path = snap->arena.intern(std::format("/v/s{}", k));
+            for (size_t i = 0; i < kItems; ++i) {
+                mpvx::ScannedVideoItem item;
+                item.cache_key = 1 + k * kItems + i;
+                item.id_hex = snap->arena.intern(std::format("{:016x}", item.cache_key));
+                item.path = snap->arena.intern(std::format("/v/s{}/{}.mkv", k, i));
+                shelf.items.push_back(item);
+            }
+            snap->shelves.push_back(std::move(shelf));
+        }
+        picker.set_shelf_in_view(0, true);
+        picker.set_shelf_in_view(1, true);
+        picker.apply_snapshot(snap);
+        picker.apply_thumbnail_updates(thumbnails_for(1, kShelves * kItems));
+        REQUIRE(picker.cached_thumbnail_count() == 2 * kItems + kCap);
+        auto shelf_entry = [&](size_t k, size_t i) { return *ui->get_picker_shelves()->row_data(k)->items->row_data(i); };
+        REQUIRE(shelf_entry(1, kItems - 1).has_thumbnail);
+        REQUIRE_FALSE(shelf_entry(5, 0).has_thumbnail);
+
+        requested.clear();
+        picker.set_shelf_in_view(5, true);
+        REQUIRE(requested.size() == kItems);
+        REQUIRE(requested.front() == "/v/s5/0.mkv");
+    }
+}
+
+TEST_CASE("The library window reports which cards are on screen", "[ui][picker][memory]") {
+    ensure_slint_testing_backend();
+    auto ui = MainWindow::create();
+    ui->set_view_mode(AppViewMode::Picker);
+    ui->window().set_size(slint::LogicalSize({1280.0f, 720.0f}));
+    mpvx::app::PickerUiController picker(ui);
+    std::pair<int, int> rows{-2, -2};
+    std::vector<int> shelves_in_view(12, -1);
+    ui->on_picker_grid_rows_in_view_changed([&](int first, int last) { rows = {first, last}; });
+    ui->on_picker_shelf_in_view_changed([&](int i, bool in_view) { shelves_in_view.at(static_cast<size_t>(i)) = in_view ? 1 : 0; });
+    ui->show();
+    auto settle = [&] {
+        // Finding elements instantiates the repeaters; changed handlers run with the timers.
+        for (int i = 0; i < 3; ++i) {
+            (void)slint::testing::ElementHandle::find_by_accessible_label(ui, "0");
+            slint::cbindgen_private::slint_mock_elapsed_time(300);
+        }
+    };
+    auto scroll = [&](float dy) {
+        ui->window().dispatch_pointer_scroll_event(slint::LogicalPosition({900.f, 500.f}), 0.f, dy);
+        settle();
+    };
+
+    // Every grid card that is really on screen is in the reported range, which is not much larger.
+    auto check_range = [&](int videos) {
+        INFO("reported rows " << rows.first << ".." << rows.second);
+        int top = videos;
+        int bottom = -1;
+        slint::testing::ElementHandle::visit_elements(ui, [&](const slint::testing::ElementHandle& e) {
+            const auto label = e.accessible_label();
+            if (!label || !std::string_view(*label).starts_with("video ")) return;
+            const auto y = e.absolute_position().y;
+            if (y + e.size().height <= 0.f || y >= 720.f) return;
+            const int row = std::stoi(std::string(std::string_view(*label).substr(6))) / 4;
+            top = std::min(top, row);
+            bottom = std::max(bottom, row);
+        });
+        INFO("rows on screen " << top << ".." << bottom);
+        REQUIRE(bottom >= 0);
+        CHECK(rows.first <= top);
+        CHECK(rows.second >= bottom);
+        CHECK(rows.first >= top - 3);
+        CHECK(rows.second <= bottom + 3);
+        return std::pair{top, bottom};
+    };
+
+    SECTION("grid") {
+        picker.apply_snapshot(folder_snapshot("/v/big", 1, 1000));
+        settle();
+        check_range(1000);
+        for (const int row : {100, 40, 249, 3, 120}) {
+            ui->set_picker_grid_scroll_row(row);
+            ui->set_picker_grid_scroll_serial(ui->get_picker_grid_scroll_serial() + 1);
+            settle();
+            check_range(1000);
+        }
+        for (int i = 0; i < 12; ++i) {
+            scroll(i < 6 ? -500.f : 700.f);
+            check_range(1000);
+        }
+        // A shorter folder: never a row that doesn't exist.
+        picker.apply_snapshot(folder_snapshot("/v/small", 5001, 8));
+        settle();
+        check_range(8);
+        CHECK(rows == std::pair<int, int>{0, 1});
+    }
+
+    SECTION("folder with subfolders") {
+        auto snap = folder_snapshot("/v", 1, 200);
+        for (size_t k = 0; k < shelves_in_view.size(); ++k) {
+            mpvx::ScannedShelf shelf;
+            shelf.folder_path = snap->arena.intern(std::format("/v/s{}", k));
+            mpvx::ScannedVideoItem item;
+            item.cache_key = 9000 + k;
+            item.id_hex = snap->arena.intern(std::format("{:016x}", item.cache_key));
+            item.path = snap->arena.intern(std::format("/v/s{}/x.mkv", k));
+            shelf.items.push_back(item);
+            snap->shelves.push_back(std::move(shelf));
+        }
+        picker.apply_snapshot(snap);
+        settle();
+        check_range(200);
+        CHECK(shelves_in_view.front() == 0);
+        CHECK(shelves_in_view.back() == 0);
+        scroll(-3000.f);
+        CHECK(check_range(200).first > 5);
+        scroll(-1'000'000.f);
+        CHECK(rows.second == -1);  // only shelves at the bottom
+        CHECK(shelves_in_view.front() == 0);
+        CHECK(shelves_in_view.back() == 1);
+    }
+    ui->hide();
+}
+
+TEST_CASE("Picker controller does not keep the window alive", "[ui][picker][memory]") {
+    ensure_slint_testing_backend();
+    std::optional<slint::ComponentHandle<MainWindow>> ui = MainWindow::create();
+    const slint::ComponentWeakHandle<MainWindow> weak(*ui);
+    auto picker = std::make_shared<mpvx::app::PickerUiController>(*ui);
+    (*ui)->on_picker_focus_hero([picker]() { picker->focus_hero(); });  // as app_run.cpp does
+    ui.reset();
+    REQUIRE_FALSE(weak.lock().has_value());
+
+    // An event posted before the window closed may still arrive.
+    picker->apply_snapshot(folder_snapshot("/v", 1, 3));
+    picker->apply_thumbnail_updates(thumbnails_for(1, 3));
+    picker->apply_hero_still(0, slint::SharedPixelBuffer<slint::Rgba8Pixel>(4, 4));
 }

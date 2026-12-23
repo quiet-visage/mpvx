@@ -13,11 +13,13 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <future>
 #include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -498,6 +500,74 @@ TEST_CASE("A released key can be queued again in the same epoch", "[library][sch
     sched.release_key(7);  // e.g. its account wasn't ready: not done
     REQUIRE(sched.push_viewport(mpvx::ThumbnailJob{1, 7, "7", "gdrive://a/file/x"}));
     REQUIRE(sched.pop_next(1)->cache_key == 7);
+}
+
+TEST_CASE("A finished thumbnail can be asked for again after it left the pixel cache", "[library][thumbnails][memory]") {
+    // The picker drops thumbnails that are off screen and asks again when their card returns.
+    TempDir tmp("thumb_again");
+    const auto root = tmp.path / "Videos";
+    constexpr size_t kVideos = mpvx::kL1PixelCacheCapacity + 40;
+    write_dummy_file(root / "000-broken.mkv");  // no thumbnail on disk, nothing to decode
+    for (size_t i = 0; i < kVideos; ++i) write_dummy_file(root / std::format("vid{:03}.mkv", i));
+
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::vector<std::pair<std::string, std::string>> videos;  // (id, path)
+    std::unordered_map<std::string, int> delivered;
+    auto start = [&](mpvx::LibraryService& svc, bool workers) {
+        mpvx::LibraryServiceCallbacks cbs;
+        cbs.on_snapshot = [&](std::shared_ptr<const mpvx::LibraryViewSnapshot> snap) {
+            std::lock_guard lock(mtx);
+            videos.clear();
+            for (const auto& i : snap->direct_videos) videos.emplace_back(snap->arena.view(i.id_hex), snap->arena.view(i.path));
+            cv.notify_all();
+        };
+        cbs.on_thumbnail_updates = [&](std::vector<mpvx::ThumbnailUpdate> batch) {
+            std::lock_guard lock(mtx);
+            for (const auto& u : batch) delivered[u.path] += u.has_pixels && u.has_bleed ? 1 : 0;
+            cv.notify_all();
+        };
+        cbs.on_schedule_ui_flush = [&svc] { svc.flush_pending_updates_on_gui_thread(); };
+        svc.initialize(std::move(cbs), {root.string()}, tmp.path / "state", tmp.path / "cache", workers);
+    };
+    const slint::SharedPixelBuffer<slint::Rgba8Pixel> pix(mpvx::kThumbnailWidth, mpvx::kThumbnailHeight);
+    auto thumb_file = [&](const std::string& id) { return tmp.path / "cache" / "thumbnails" / (id + ".mpxt"); };
+    {
+        mpvx::LibraryService scan;  // only to learn the cache keys
+        start(scan, false);
+        std::unique_lock lock(mtx);
+        REQUIRE(cv.wait_for(lock, std::chrono::seconds(10), [&] { return videos.size() == kVideos + 1; }));
+        lock.unlock();
+        scan.shutdown();
+    }
+    std::pair<std::string, std::string> broken;
+    for (const auto& [id, path] : videos) {
+        if (path.ends_with("broken.mkv")) broken = {id, path};
+        else REQUIRE(mpvx::write_mpxt_thumbnail_atomic(thumb_file(id), pix));
+    }
+
+    mpvx::LibraryService svc;
+    start(svc, true);
+    auto all_delivered = [&] {
+        std::unique_lock lock(mtx);
+        return cv.wait_for(lock, std::chrono::seconds(20), [&] { return delivered.size() == kVideos; });
+    };
+    REQUIRE(all_delivered());
+    std::vector<std::pair<std::string, std::string>> again;
+    {
+        std::lock_guard lock(mtx);
+        delivered.clear();
+        for (const auto& v : videos) if (v != broken) again.push_back(v);
+    }
+    for (const auto& [id, path] : again) svc.request_thumbnail(id, path);
+    REQUIRE(all_delivered());  // the ones no longer in the pixel cache too
+
+    // A failed one isn't tried again in this view (it would be found on disk now).
+    REQUIRE(mpvx::write_mpxt_thumbnail_atomic(thumb_file(broken.first), pix));
+    svc.request_thumbnail(broken.first, broken.second);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    svc.shutdown();
+    REQUIRE_FALSE(delivered.contains(broken.second));
 }
 
 TEST_CASE("Concurrency stress test: rapid nav_epoch cancellation & zero deadlock", "[library][concurrency]") {

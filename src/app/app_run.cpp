@@ -357,7 +357,11 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
                 picker_ui->unpin_hero();
                 library->clear_watch_history();
             },
-        .clear_thumbnail_cache = [library]() { library->clear_thumbnail_cache(); },
+        .clear_thumbnail_cache =
+            [library, picker_ui]() {
+                picker_ui->drop_offscreen_thumbnails();
+                library->clear_thumbnail_cache();
+            },
         .query_thumbnail_cache_size =
             [library](std::function<void(uint64_t)> done) {
                 library->request_thumbnail_cache_size([done = std::move(done)](uint64_t bytes) {
@@ -1422,6 +1426,12 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     main_window->on_picker_shelf_first_visible_changed([picker_ui](slint::SharedString key, int idx) {
         picker_ui->set_shelf_first_visible(std::string(key), idx);
     });
+    main_window->on_picker_grid_rows_in_view_changed([picker_ui](int first, int last) {
+        picker_ui->set_grid_rows_in_view(first, last);
+    });
+    main_window->on_picker_shelf_in_view_changed([picker_ui](int index, bool in_view) {
+        picker_ui->set_shelf_in_view(index, in_view);
+    });
 
     main_window->on_picker_search_changed([library, picker_ui](slint::SharedString query) {
         picker_ui->clear_focus();
@@ -1566,8 +1576,10 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             flush_progress_and_frame(false);
             write_state_now();
         };
-        // Halves the demuxer cache (spec §9); mpv applies it to the open file.
-        control.trim_memory = [player]() {
+        // Halves the demuxer cache (spec §9); mpv applies it to the open file. Thumbnails that
+        // aren't on screen go too: their cards read them from disk again.
+        control.trim_memory = [player, picker_ui]() {
+            picker_ui->drop_offscreen_thumbnails();
             (void)player->set_property_async("demuxer-max-bytes", "32MiB");
             (void)player->set_property_async("demuxer-max-back-bytes", "8MiB");
         };
@@ -1669,6 +1681,19 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
 #if MPVX_HAS_CLOUD
     cloud->shutdown();  // every mpv handle that registered gdrive:// is gone now
 #endif
+
+    // These own each other through their callbacks. Android calls run() again in the same process
+    // when the activity is recreated, so every cycle is broken here or the whole app would stay in
+    // memory. No-ops, not empty functions: an event posted before the loop ended may still call them.
+    player->set_callbacks({});
+    config_store->on_dirty = nullptr;
+    config_store->on_keymap_changed = nullptr;
+    *queue_step = [](int) {};
+    *sync_queue_ui = []() {};
+    *play_uri = [](const std::string&) {};
+    queue_ui->reset();
+    playlists_ui->reset();
+    picker_ui->set_library(nullptr);
 
     return 0;
 }
