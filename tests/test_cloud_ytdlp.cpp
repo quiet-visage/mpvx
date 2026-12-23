@@ -1,4 +1,5 @@
 // yt-dlp planning, command lines, progress and processes (docs/google-drive-spec.md §7.2–7.6, §12.1).
+#include "cloud/recent_cache.hpp"
 #include "cloud/ytdlp.hpp"
 #include "support/cloud_test_util.hpp"
 
@@ -139,4 +140,37 @@ TEST_CASE("Processes: exit codes, stderr tail, PYTHON* stripped, cancel", "[clou
     REQUIRE(c.error().code == ErrorCode::Cancelled);
     REQUIRE(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(4));  // SIGTERM to the whole group
     REQUIRE_FALSE(find_executable("sh").empty());
+}
+
+TEST_CASE("RecentCache keeps a few entries and drops the oldest and the expired", "[cloud][ytdlp][memory]") {
+    using namespace std::chrono_literals;
+    using Cache = RecentCache<std::string>;
+    const Cache::Clock::time_point t0{};
+
+    Cache c(3, 10min);
+    c.put("a", "1", t0);
+    c.put("b", "2", t0 + 1min);
+    c.put("c", "3", t0 + 2min);
+    c.put("a", "1b", t0 + 3min);  // replaced, and now the newest
+    REQUIRE(c.size() == 3);
+    REQUIRE(c.find("a") == "1b");
+    c.put("d", "4", t0 + 4min);
+    REQUIRE(c.size() == 3);
+    REQUIRE_FALSE(c.find("b"));
+
+    // An expired entry is not fresh, but stays readable until the next put.
+    REQUIRE(c.find_fresh("c", t0 + 11min) == "3");
+    REQUIRE_FALSE(c.find_fresh("c", t0 + 12min));
+    REQUIRE(c.find("c") == "3");
+    c.put("e", "5", t0 + 13min);
+    REQUIRE(c.size() == 2);  // c and a expired
+    REQUIRE(c.find("d") == "4");
+    c.erase("d");
+    REQUIRE_FALSE(c.find("d"));
+    REQUIRE(c.size() == 1);
+
+    Cache forever(2);
+    forever.put("x", "1", t0);
+    forever.put("y", "2", t0 + 100h);
+    REQUIRE(forever.find_fresh("x", t0 + 200h) == "1");
 }

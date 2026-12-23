@@ -12,6 +12,7 @@
 #include "cloud/drive_stream.hpp"
 #include "cloud/links.hpp"
 #include "cloud/oauth.hpp"
+#include "cloud/recent_cache.hpp"
 #include "cloud/secret_store.hpp"
 #include "cloud/token_provider.hpp"
 #include "cloud/transfer_queue.hpp"
@@ -827,12 +828,10 @@ private:
     std::chrono::steady_clock::time_point metered_at_{};
 
     std::mutex resolved_mu_;
-    struct Resolved {
-        std::string json;
-        std::chrono::steady_clock::time_point at;
-    };
-    std::map<std::string, Resolved> resolved_;  // url+format → info json (dedupe check → save)
-    std::map<std::string, std::pair<std::string, std::vector<wire::ytdlp::PlaylistEntry>>> playlists_;
+    static constexpr std::size_t kRecentSaves = 4;  // one save dialog: the latest is the one in use
+    RecentCache<std::string> resolved_{kRecentSaves, std::chrono::minutes(10)};  // url+format → info json (dedupe check → save)
+    // url → (title, entries), preview → save. No age limit: the dialog can stay open for long.
+    RecentCache<std::pair<std::string, std::vector<wire::ytdlp::PlaylistEntry>>> playlists_{kRecentSaves};
 
     std::atomic<bool> signin_cancel_{false};
     std::atomic<bool> signing_in_{false};
@@ -1362,10 +1361,7 @@ Result<std::string> ServiceImpl::resolve_info(const std::string& url, const std:
     const std::string key = url + "\x1f" + format;
     {
         std::lock_guard lock(resolved_mu_);
-        if (auto it = resolved_.find(key); it != resolved_.end() &&
-                                           std::chrono::steady_clock::now() - it->second.at < std::chrono::minutes(10)) {
-            return it->second.json;
-        }
+        if (auto json = resolved_.find_fresh(key)) return *std::move(json);
     }
     auto pr = run_process(resolve_argv(ytdlp_config(), url, format, false), true, {}, &cancel_);
     if (!pr) return std::unexpected(pr.error());
@@ -1378,7 +1374,7 @@ Result<std::string> ServiceImpl::resolve_info(const std::string& url, const std:
         return fail(ErrorCode::Process, std::format("{} Updating yt-dlp often fixes this.", line.empty() ? "yt-dlp failed." : line), 0, line);
     }
     std::lock_guard lock(resolved_mu_);
-    resolved_[key] = Resolved{pr->stdout_data, std::chrono::steady_clock::now()};
+    resolved_.put(key, pr->stdout_data);
     return pr->stdout_data;
 }
 
@@ -1435,7 +1431,7 @@ void ServiceImpl::preview_playlist(std::string url, Callback<std::optional<Playl
         for (const auto& e : *pl->entries) p.entries.push_back(e.title.value_or(e.url.value_or("")));
         {
             std::lock_guard lock(self->resolved_mu_);
-            self->playlists_[url] = {p.title, *pl->entries};
+            self->playlists_.put(url, {p.title, *pl->entries});
         }
         finish(done, R(std::optional<PlaylistPreview>(std::move(p))));
     });
@@ -1477,7 +1473,7 @@ void ServiceImpl::save(SaveRequest req, Callback<std::vector<std::string>> done)
         std::optional<std::pair<std::string, std::vector<wire::ytdlp::PlaylistEntry>>> playlist;
         {
             std::lock_guard lock(self->resolved_mu_);
-            if (auto it = self->playlists_.find(req.url); it != self->playlists_.end()) playlist = it->second;
+            playlist = self->playlists_.find(req.url);
         }
         if (playlist) {
             // Each selected entry is its own transfer, in playlist order (§7.9).
@@ -1496,13 +1492,17 @@ void ServiceImpl::save(SaveRequest req, Callback<std::vector<std::string>> done)
                 if (req.into_playlist_folder) r.playlist_folder = playlist->first;
                 ids.push_back(self->transfers_->add(std::move(r)));
             }
+            {
+                std::lock_guard lock(self->resolved_mu_);
+                self->playlists_.erase(req.url);  // queued: the dialog previews again for the next save
+            }
             return finish(done, R(std::move(ids)));
         }
 
         std::string json = req.ytdl_json;
         if (json.empty()) {
             std::lock_guard lock(self->resolved_mu_);
-            if (auto it = self->resolved_.find(req.url + "\x1f" + fmt); it != self->resolved_.end()) json = it->second.json;
+            json = self->resolved_.find(req.url + "\x1f" + fmt).value_or("");
         }
         if (!json.empty()) {
             auto info = parse_info_json(json);
@@ -1518,6 +1518,10 @@ void ServiceImpl::save(SaveRequest req, Callback<std::vector<std::string>> done)
         if (base.title.empty()) base.title = req.title;
         base.format = fmt;
         ids.push_back(self->transfers_->add(std::move(base), std::move(json)));
+        {
+            std::lock_guard lock(self->resolved_mu_);
+            self->resolved_.erase(req.url + "\x1f" + fmt);  // the transfer has its own copy
+        }
         finish(done, R(std::move(ids)));
     });
 }
