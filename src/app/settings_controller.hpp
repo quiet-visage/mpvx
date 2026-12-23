@@ -38,6 +38,10 @@ struct SettingsRuntime {
     std::function<void(const CloudConfig&)> set_cloud_config;
     // Overview card line for Cloud ("2 accounts · 1 transfer"); unset = generic summary.
     std::function<std::string()> cloud_summary;
+    // Overview card line for Plugins ("2 plugins"); unset = built without plugins, no card.
+    std::function<std::string()> plugins_summary;
+    // The whole config was replaced (Undo, Reload), so what isn't a field may have changed too.
+    std::function<void()> config_replaced;
     std::function<void(bool)> set_thumbnails_enabled;
     std::function<void(const WatchHistoryConfig&)> set_watch_history_config;
     std::function<void(std::function<void(std::size_t)>)> prune_missing_watch_history;

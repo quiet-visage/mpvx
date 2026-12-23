@@ -14,6 +14,10 @@
 #include "app/renderer_policy.hpp"
 #include "app/settings_controller.hpp"
 #include "app/cloud_controller.hpp"
+#if MPVX_HAS_PLUGINS
+#include "app/plugin_bridge.hpp"
+#include "app/plugin_controller.hpp"
+#endif
 #include "app/video_output.hpp"
 #include "fs_util.hpp"
 #include "mpvx/config.hpp"
@@ -65,6 +69,11 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     std::println("[{}] Starting {} v{} (C++26)", mpvx::APP_NAME, mpvx::APP_NAME, mpvx::APP_VERSION);
     const mpvx::platform::AppDirs& dirs = mpvx::platform::Paths{}.dirs();
     const std::string no_picker_hint = ports.no_picker_hint;
+
+#if MPVX_HAS_PLUGINS
+    // Before the config and the history, which may hold addresses of installed plugins.
+    if (ports.plugins) mpvx::plugin::install_saved_schemes(dirs.state);
+#endif
 
     // Configuration is loaded before the window exists: the values are needed for the first
     // frame, and a broken file never blocks startup (docs/configuration-ui-spec.md §9.2).
@@ -239,6 +248,11 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     auto config_persistence = std::make_shared<mpvx::app::ConfigPersistence>(config_store, library);
     config_store->on_dirty = [config_persistence]() { config_persistence->schedule(); };
 
+#if MPVX_HAS_PLUGINS
+    // Both filled once the play path exists, as plugins use it.
+    auto plugin_host = std::make_shared<std::shared_ptr<mpvx::plugin::PluginHost>>();
+    auto plugins_ui = std::make_shared<std::shared_ptr<mpvx::app::PluginController>>();
+#endif
     // Settings › Cloud, folder browser, save dialog, transfers (docs/google-drive-spec.md §8.2).
     auto settings_holder = std::make_shared<std::weak_ptr<mpvx::app::SettingsController>>();
     mpvx::app::CloudControllerDeps cloud_deps{
@@ -334,6 +348,17 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         .describe_drive_root = {},
         .set_cloud_config = {},
         .cloud_summary = {},
+#endif
+#if MPVX_HAS_PLUGINS
+        .plugins_summary = ports.plugins ? std::function<std::string()>([plugins_ui]() {
+            return *plugins_ui ? (*plugins_ui)->summary() : std::string();
+        }) : nullptr,
+        .config_replaced = [plugins_ui]() {
+            if (*plugins_ui) (*plugins_ui)->apply_config();
+        },
+#else
+        .plugins_summary = {},
+        .config_replaced = {},
 #endif
         .set_thumbnails_enabled =
             [library, picker_ui](bool on) {
@@ -476,13 +501,20 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     }
 
     // Render tier (§3.2): chrome stays solid until the first frame confirms the renderer.
+    std::function<void()> on_first_frame = [] {};
+#if MPVX_HAS_PLUGINS
+    on_first_frame = [plugin_host]() {
+        if (*plugin_host) (*plugin_host)->app_ready();
+    };
+#endif
     if (renderer_boot) {
         renderer_boot->persist = [library, state_path, initial_state](const mpvx::RendererState& r) {
             mpvx::State st = initial_state;
             st.renderer = r;
             library->write_file(state_path, mpvx::serialize_state(st));
         };
-        renderer_boot->attach(*main_window, [ui_weak](mpvx::app::RenderTier tier, std::string label, bool demoted) {
+        renderer_boot->attach(*main_window, [ui_weak, on_first_frame](mpvx::app::RenderTier tier, std::string label, bool demoted) {
+            on_first_frame();
             auto ui = ui_weak.lock();
             if (!ui) return;
             (*ui)->global<Theme>().set_render_tier(static_cast<int>(tier));
@@ -493,6 +525,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         // Fixed GPU backend (Android: Skia on OpenGL ES).
         main_window->global<Theme>().set_render_tier(static_cast<int>(mpvx::app::RenderTier::Gpu));
         main_window->set_about_renderer(slint::SharedString(ports.renderer_label));
+        slint::Timer::single_shot(std::chrono::milliseconds(0), on_first_frame);
     }
     {
         // Missing library roots show the picker's empty state plus a Settings link (§10).
@@ -1536,6 +1569,55 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             start_playback(arg, StartOptions{.resume = true, .queue = mpvx::app::sibling_queue(arg, {})});
         });
     };
+#if MPVX_HAS_PLUGINS
+    // What a plugin asks for takes the same way as the user's own click.
+    if (ports.plugins) {
+        mpvx::plugin::AppBridge bridge;
+        mpvx::app::bridge_player(bridge, player);
+        mpvx::app::bridge_queue(
+            bridge, queue,
+            mpvx::app::PluginActions{
+                .stop =
+                    [ui_weak]() {
+                        if (auto ui = ui_weak.lock()) (*ui)->invoke_stop_clicked();
+                    },
+                .step = [queue_step](int by) { (*queue_step)(by); },
+                .open =
+                    [start_playback](const std::string& path, const std::string& title) {
+                        const bool web = path.starts_with("https://") || path.starts_with("http://");
+                        start_playback(path, StartOptions{.resume = true,
+                                                          .queue = web ? mpvx::app::lone_queue(path, title)
+                                                                       : mpvx::app::sibling_queue(path, title)});
+                    },
+                .queue_edited = [sync_queue_ui]() { (*sync_queue_ui)(); },
+            },
+            [](std::function<void()> fn) { slint::invoke_from_event_loop(std::move(fn)); });
+        bridge.watch_info = [library](const std::string& path) {
+            const auto entry = library->get_watch_entry(path);
+            return entry ? mpvx::plugin::WatchInfo{entry->duration_sec, entry->position_sec, entry->watched}
+                         : mpvx::plugin::WatchInfo{};
+        };
+        bridge.notice = [settings_weak, plugin_host](mpvx::plugin::PluginNotice notice) {
+            slint::invoke_from_event_loop([settings_weak, plugin_host, notice = std::move(notice)]() {
+                auto s = settings_weak.lock();
+                if (!s) return;
+                if (!notice.can_restart) return s->show_notice(notice.text);
+                s->show_action_toast(notice.text, "Restart", [plugin_host, id = notice.id]() {
+                    if (*plugin_host) (*plugin_host)->restart(id);
+                });
+            });
+        };
+        mpvx::plugin::HostOptions options = *ports.plugins;
+        options.state_dir = dirs.state;
+        options.cache_dir = dirs.cache;
+        options.data_dir = dirs.data;
+        options.enabled = config_store->plugin_switches();
+        *plugin_host = mpvx::plugin::PluginHost::create(std::move(options), std::move(bridge));
+        player->set_media_observer([host = *plugin_host]() { host->media_changed(); });
+        *plugins_ui = mpvx::app::PluginController::install(main_window, *plugin_host, config_store);
+    }
+#endif
+
     if (!args.open_target.empty()) {
         open_external(args.open_target);
     } else {
@@ -1659,6 +1741,14 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     main_window->run();
 
     std::println("[mpvx] Window closed, shutting down...");
+#if MPVX_HAS_PLUGINS
+    // First, so that nothing below waits for a plugin.
+    if (*plugin_host) {
+        (*plugin_host)->begin_shutdown();
+        player->set_media_observer({});
+        (*plugins_ui)->detach();
+    }
+#endif
     flush_progress_and_frame(true);
     // A pending debounce and the remembered state go out before T3's own shutdown flush.
     config_persistence->flush();
@@ -1681,6 +1771,12 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     player->shutdown();
 #if MPVX_HAS_CLOUD
     cloud->shutdown();  // every mpv handle that registered gdrive:// is gone now
+#endif
+
+#if MPVX_HAS_PLUGINS
+    if (*plugin_host) (*plugin_host)->shutdown();
+    plugins_ui->reset();
+    plugin_host->reset();
 #endif
 
     // These own each other through their callbacks. Android calls run() again in the same process

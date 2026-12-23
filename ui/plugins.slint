@@ -1,0 +1,27 @@
+// Plugins (docs/plugin-system-spec.md §12.1). Set from C++ (src/app/plugin_controller.cpp).
+
+export struct PluginRow {
+    id: string,
+    name: string,
+    version: string,
+    status: string,          // "Running", "Starts when needed", …
+    origin: string,          // "" unless it isn't an installed plugin
+    message: string,         // what is wrong and how to fix it
+    commands: string,        // for the user to run once; "" = none
+    enabled: bool,
+    problem: bool,           // it can't run, or stopped after errors
+    can-restart: bool,
+}
+
+export global PluginUi {
+    in property <bool> available: false;   // built with plugin support
+    in property <[PluginRow]> plugins;
+    in property <[string]> notes;          // about this system
+    in property <string> log-id;           // whose log is open; "" = none
+    in property <string> log-name;
+    in property <string> log;
+
+    callback set-enabled(id: string, on: bool);
+    callback restart(id: string);
+    callback show-log(id: string);         // "" closes it
+}

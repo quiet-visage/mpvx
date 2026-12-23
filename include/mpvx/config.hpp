@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -372,7 +373,7 @@ struct Config {
 // --- state.toml: remembered UI state, never shown in Settings (spec §7.1) ------------------
 
 enum class SettingsPage : uint8_t {
-    Overview, General, Playback, Video, Audio, Subtitles, Library, Cloud, MiniPlayer, Keybinds, About,
+    Overview, General, Playback, Video, Audio, Subtitles, Library, Cloud, Plugins, MiniPlayer, Keybinds, About,
 };
 
 struct PlayerState {
@@ -548,6 +549,10 @@ public:
     void reset_all();
     // Keybinds are edited as a whole keymap; the caller resolves conflicts first (§4.5).
     void set_keymap(Keymap keymap);
+    // `enabled` of the [plugin-<id>] tables (docs/plugin-system-spec.md §10.3), by plugin ID. Not
+    // part of Config: replace() and reset_all() leave them alone.
+    [[nodiscard]] std::map<std::string, bool> plugin_switches() const;
+    void set_plugin_enabled(std::string_view id, bool on);
     // Replace the whole config (Undo, Reload from disk). Notifies on_changed for every field.
     void replace(Config next);
     void reload(LoadResult loaded);

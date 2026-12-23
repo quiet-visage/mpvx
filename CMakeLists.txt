@@ -377,6 +377,12 @@ set(MPVX_APP_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/playlist_controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/queue_controller.cpp
 )
+if(MPVX_ENABLE_PLUGINS)
+    list(APPEND MPVX_APP_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/app/plugin_bridge.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/app/plugin_controller.cpp
+    )
+endif()
 # Video output backend, chosen by the gl_video capability (spec §3.4, §5.3.1).
 if(MPVX_CAP_GL_VIDEO STREQUAL "true")
     list(APPEND MPVX_APP_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/app/video_output_gl.cpp)
@@ -437,6 +443,7 @@ if(MPVX_PLATFORM STREQUAL "android")
 else()
     add_executable(mpvx
         src/platform/linux/main.cpp
+        src/platform/linux/plugin_args.cpp
         src/app/app_run.cpp
     )
     target_include_directories(mpvx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

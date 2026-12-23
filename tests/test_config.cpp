@@ -788,3 +788,39 @@ TEST_CASE("Watch history and resume config fields round-trip, clamp ranges, and 
     lib.set_watch_history_config(whc);
     CHECK(lib.watch_history_config() == whc);
 }
+
+// --- [plugin-<id>] (docs/plugin-system-spec.md §10.3) -------------------------------------------
+
+TEST_CASE("Plugin tables: read and changed without touching what mpvx doesn't know", "[config][plugin]") {
+    const std::string text = "schema = 1\n\n[plugin-gdrive]\nenabled = false\nsave_container = \"mkv\"\n\n"
+                             "[plugin-gone]\nlist = [\"a\", \"b\"]\n";
+    auto loaded = mpvx::parse_config(text);
+    REQUIRE(loaded.problems.empty());  // not even as unknown keys
+    mpvx::ConfigStore store(std::move(loaded), "/nonexistent/config.toml");
+    REQUIRE(store.plugin_switches() == std::map<std::string, bool>{{"gdrive", false}});
+
+    store.set_plugin_enabled("gdrive", false);
+    REQUIRE_FALSE(store.dirty());
+    store.set_plugin_enabled("gdrive", true);
+    REQUIRE(store.dirty());
+    store.set_plugin_enabled("mcp", false);
+    REQUIRE(store.plugin_switches() == std::map<std::string, bool>{{"gdrive", true}, {"mcp", false}});
+    const std::string saved = store.take_serialized();
+    REQUIRE(saved.contains("[plugin-gdrive]\nenabled = true\nsave_container = \"mkv\"\n"));
+    REQUIRE(saved.contains("[plugin-gone]\nlist = [\"a\", \"b\"]\n"));
+    REQUIRE(saved.contains("[plugin-mcp]\nenabled = false\n"));
+
+    store.reset_all();
+    REQUIRE(store.plugin_switches().size() == 2);
+}
+
+TEST_CASE("Plugin tables: a switch that isn't true or false is reported and dropped", "[config][plugin]") {
+    auto loaded = mpvx::parse_config("[plugin-gdrive]\nenabled = \"no\"\nkept = 1\n");
+    REQUIRE(loaded.problems.size() == 1);
+    REQUIRE(loaded.problems[0].key == "plugin-gdrive.enabled");
+    REQUIRE(loaded.problems[0].line == 2);
+    REQUIRE(loaded.problems[0].severity == mpvx::Severity::Error);
+    mpvx::ConfigStore store(std::move(loaded), "/nonexistent/config.toml");
+    REQUIRE(store.plugin_switches().empty());
+    REQUIRE_FALSE(store.take_serialized().contains("enabled"));
+}

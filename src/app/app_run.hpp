@@ -6,10 +6,12 @@
 // platform pieces, fills AppPorts and calls run().
 
 #include "mpvx/config.hpp"
+#include "mpvx/plugin.hpp"
 
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 struct mpv_handle;
@@ -67,6 +69,9 @@ struct AppPorts {
     std::function<void(mpv_handle*)> register_protocols;
     // Library sources for root URIs the portable code does not handle (content:// trees).
     std::function<std::shared_ptr<LibrarySource>(std::string_view uri)> source_factory;
+    // Plugins (docs/plugin-system-spec.md): what only the platform knows of the options; run()
+    // fills in the user's folders and switches. Unset: none are loaded.
+    std::optional<plugin::HostOptions> plugins;
     // Touch-first layout (Theme.touch-mode, spec §8.1).
     bool touch_mode{false};
 

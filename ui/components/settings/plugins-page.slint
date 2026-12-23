@@ -1,0 +1,167 @@
+import { Theme } from "../../theme.slint";
+import { PluginUi, PluginRow } from "../../plugins.slint";
+import { GlassSurface, GlassLevel } from "../glass-surface.slint";
+import { SecondaryButton } from "buttons.slint";
+import { ToggleSwitch } from "toggle-switch.slint";
+import { Banner } from "banner.slint";
+
+// Settings › Plugins (docs/plugin-system-spec.md §12.1): each installed plugin with its switch,
+// its state, and what to do when it can't run.
+
+component ReadOnlyText inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    in property <length> limit: 100000px;
+    height: min(root.limit, field.preferred-height + 16px);
+    border-radius: 6px;
+    background: Theme.subtle-fill;
+    border-width: 1px;
+    border-color: Theme.sidebar-border;
+    clip: true;
+
+    public function copy-all() {
+        field.select-all();
+        field.copy();
+        field.clear-selection();
+    }
+
+    Flickable {
+        x: 10px;
+        y: 8px;
+        width: parent.width - 20px;
+        height: parent.height - 16px;
+        content-height: field.preferred-height;
+        content-y: min(0px, self.height - field.preferred-height);  // the newest lines
+        field := TextInput {
+            width: parent.width;
+            height: self.preferred-height;
+            text: root.text;
+            read-only: true;
+            single-line: false;
+            wrap: word-wrap;
+            font-size: 11px;
+            color: Theme.text-secondary;
+            accessible-label: root.label;
+        }
+    }
+}
+
+component PluginCard inherits Rectangle {
+    in property <PluginRow> plugin;
+    property <bool> log-open: PluginUi.log-id == root.plugin.id;
+
+    height: inner.preferred-height + 2 * Theme.card-pad + 12px;
+    accessible-role: groupbox;
+    accessible-label: root.plugin.name;
+
+    GlassSurface {
+        width: 100%;
+        height: 100%;
+        level: GlassLevel.Card;
+        radius: Theme.card-radius-outer;
+    }
+    inner := VerticalLayout {
+        x: Theme.card-pad + 6px;
+        y: Theme.card-pad + 6px;
+        width: parent.width - 2 * Theme.card-pad - 12px;
+        height: self.preferred-height;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 12px;
+            Image {
+                y: (parent.height - self.height) / 2;
+                width: 20px;
+                height: 20px;
+                source: @image-url("../../assets/icons/plug.svg");
+                colorize: root.plugin.enabled ? Theme.icon-primary : Theme.icon-muted;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Text {
+                        text: root.plugin.name;
+                        font-size: 13px;
+                        font-weight: 500;
+                        color: Theme.text-primary;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.plugin.version;
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: root.plugin.origin == "" ? root.plugin.status : root.plugin.status + " · " + root.plugin.origin;
+                    font-size: 11px;
+                    color: root.plugin.problem ? Theme.danger : Theme.text-muted;
+                    overflow: elide;
+                }
+            }
+            ToggleSwitch {
+                y: (parent.height - self.height) / 2;
+                label: root.plugin.name;
+                checked: root.plugin.enabled;
+                toggled(on) => { PluginUi.set-enabled(root.plugin.id, on); }
+            }
+        }
+        if root.plugin.message != "" : Text {
+            text: root.plugin.message;
+            font-size: 12px;
+            color: Theme.text-primary;
+            wrap: word-wrap;
+        }
+        if root.plugin.commands != "" : VerticalLayout {
+            spacing: 8px;
+            commands := ReadOnlyText {
+                text: root.plugin.commands;
+                label: "Commands that fix this";
+            }
+            HorizontalLayout {
+                alignment: start;
+                SecondaryButton {
+                    text: "Copy commands";
+                    clicked => { commands.copy-all(); }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            if root.plugin.can-restart : SecondaryButton {
+                text: root.plugin.problem ? "Try again" : "Restart";
+                clicked => { PluginUi.restart(root.plugin.id); }
+            }
+            SecondaryButton {
+                text: root.log-open ? "Hide log" : "Show log";
+                clicked => { PluginUi.show-log(root.log-open ? "" : root.plugin.id); }
+            }
+        }
+        if root.log-open : ReadOnlyText {
+            text: PluginUi.log;
+            label: "Log of " + root.plugin.name;
+            limit: 240px;
+        }
+    }
+}
+
+export component PluginsPage inherits VerticalLayout {
+    spacing: 12px;
+    for note in PluginUi.notes : Banner {
+        text: note;
+    }
+    if PluginUi.plugins.length == 0 : Text {
+        text: "No plugins are installed.";
+        font-size: 12px;
+        color: Theme.text-muted;
+    }
+    for plugin in PluginUi.plugins : PluginCard {
+        plugin: plugin;
+    }
+}

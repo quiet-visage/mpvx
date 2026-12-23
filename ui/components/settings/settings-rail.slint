@@ -1,4 +1,5 @@
 import { Theme, SettingsCategory } from "../../theme.slint";
+import { PluginUi } from "../../plugins.slint";
 import { GlassSurface, GlassLevel } from "../glass-surface.slint";
 
 export global SettingsIcons {
@@ -10,6 +11,7 @@ export global SettingsIcons {
         if (c == SettingsCategory.Subtitles) { return @image-url("../../assets/icons/captions.svg"); }
         if (c == SettingsCategory.Library) { return @image-url("../../assets/icons/folder.svg"); }
         if (c == SettingsCategory.Cloud) { return @image-url("../../assets/icons/cloud.svg"); }
+        if (c == SettingsCategory.Plugins) { return @image-url("../../assets/icons/plug.svg"); }
         if (c == SettingsCategory.MiniPlayer) { return @image-url("../../assets/icons/picture-in-picture-2.svg"); }
         if (c == SettingsCategory.Keybinds) { return @image-url("../../assets/icons/keyboard.svg"); }
         if (c == SettingsCategory.About) { return @image-url("../../assets/icons/info.svg"); }
@@ -84,11 +86,25 @@ export component SettingsRail inherits Rectangle {
         : root.active == SettingsCategory.Subtitles ? 4
         : root.active == SettingsCategory.Library ? 5
         : root.active == SettingsCategory.Cloud ? 6
-        : root.active == SettingsCategory.MiniPlayer ? 7
-        : root.active == SettingsCategory.Keybinds ? 8
-        : root.active == SettingsCategory.About ? 9 : -1;
+        : root.active == SettingsCategory.Plugins ? 7
+        : root.active == SettingsCategory.MiniPlayer ? 7 + root.plugins
+        : root.active == SettingsCategory.Keybinds ? 8 + root.plugins
+        : root.active == SettingsCategory.About ? 9 + root.plugins : -1;
+    property <int> plugins: PluginUi.available ? 1 : 0;  // items after Cloud move down by this
 
-    property <[{category: SettingsCategory, label: string}]> items: [
+    property <[{category: SettingsCategory, label: string}]> items: PluginUi.available ? [
+        { category: SettingsCategory.General, label: "General" },
+        { category: SettingsCategory.Playback, label: "Playback" },
+        { category: SettingsCategory.Video, label: "Video" },
+        { category: SettingsCategory.Audio, label: "Audio" },
+        { category: SettingsCategory.Subtitles, label: "Subtitles" },
+        { category: SettingsCategory.Library, label: "Library" },
+        { category: SettingsCategory.Cloud, label: "Cloud" },
+        { category: SettingsCategory.Plugins, label: "Plugins" },
+        { category: SettingsCategory.MiniPlayer, label: "Mini Player" },
+        { category: SettingsCategory.Keybinds, label: "Keybinds" },
+        { category: SettingsCategory.About, label: "About" },
+    ] : [
         { category: SettingsCategory.General, label: "General" },
         { category: SettingsCategory.Playback, label: "Playback" },
         { category: SettingsCategory.Video, label: "Video" },

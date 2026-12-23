@@ -19,6 +19,7 @@ import { SecondaryButton, ConfirmButton } from "buttons.slint";
 import { PageHeader } from "page-header.slint";
 import { KeybindsPage } from "keybinds-page.slint";
 import { CloudPage } from "cloud-page.slint";
+import { PluginsPage } from "plugins-page.slint";
 import { ThemePicker } from "theme-picker.slint";
 
 // Settings layer root (docs/configuration-ui-spec.md §3, §5): rail + breadcrumbs + page
@@ -462,6 +463,7 @@ export component SettingsView inherits Rectangle {
                                         : root.category == SettingsCategory.Subtitles ? "Subtitle track selection and display."
                                         : root.category == SettingsCategory.Library ? "Where videos come from, and what mpvx remembers about them."
                                         : root.category == SettingsCategory.Cloud ? "Google Drive accounts, library folders and saving."
+                                        : root.category == SettingsCategory.Plugins ? "Separate programs that add to mpvx."
                                         : root.category == SettingsCategory.MiniPlayer ? "The floating player shown while you browse."
                                         : "";
                                 }
@@ -474,6 +476,7 @@ export component SettingsView inherits Rectangle {
                                     reset(id) => { root.setting-reset(id); }
                                 }
                                 if root.category == SettingsCategory.Cloud : CloudPage { }
+                                if root.category == SettingsCategory.Plugins : PluginsPage { }
                                 RowList {
                                     rows: root.rows;
                                     flash-id: root.flash-id;

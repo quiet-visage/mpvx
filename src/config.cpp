@@ -79,6 +79,9 @@ bool root_within(std::string_view inner, std::string_view outer) noexcept {
     return inner.size() > outer.size() && inner.starts_with(outer) && inner[outer.size()] == '/';
 }
 
+constexpr std::string_view kPluginTable = "plugin-";
+constexpr std::string_view kPluginEnabled = "enabled";
+
 // Custom codec for config.toml (§7.2). Claims [keybinds] and the legacy library.root key.
 //
 // [keybinds]: absent key = default bindings; [] = explicitly unbound; at most two chords. When
@@ -88,6 +91,9 @@ bool root_within(std::string_view inner, std::string_view outer) noexcept {
 // library.root (docs/google-drive-spec.md §6.1): the single folder became the `roots` list. If
 // the legacy key is present and `roots` is absent, roots = [root]. cfg::was cannot express this
 // because the type changes, and because the rule depends on `roots` being absent.
+//
+// [plugin-<id>] (docs/plugin-system-spec.md §10.3): stays with the unknown tables, because only
+// the plugin's manifest says which keys exist, and the plugin may not be installed.
 struct ConfigCodec {
     struct Explicit {
         Action action;
@@ -120,6 +126,14 @@ struct ConfigCodec {
             } else if (problems.size() < schema::kMaxBinderProblems) {
                 problems.push_back({e.pos.line, e.pos.column, "library.root", "expected a path string; ignored",
                                     Severity::Error});
+            }
+            return schema::CustomResult::Handled;
+        }
+        if (e.section.starts_with(kPluginTable)) {
+            if (e.key != kPluginEnabled || std::holds_alternative<bool>(e.value)) return schema::CustomResult::Keep;
+            if (problems.size() < schema::kMaxBinderProblems) {
+                problems.push_back({e.pos.line, e.pos.column, std::format("{}.{}", e.section, e.key),
+                                    "expected true or false; default kept", Severity::Error});
             }
             return schema::CustomResult::Handled;
         }
@@ -507,6 +521,30 @@ void ConfigStore::set_keymap(Keymap keymap) {
     if (keymap == config_.keybinds) return;
     config_.keybinds = keymap;
     if (on_keymap_changed) on_keymap_changed();
+    mark_dirty();
+}
+
+std::map<std::string, bool> ConfigStore::plugin_switches() const {
+    std::map<std::string, bool> out;
+    for (const PassthroughEntry& e : passthrough_) {
+        if (!e.section.starts_with(kPluginTable) || e.key != kPluginEnabled) continue;
+        out[e.section.substr(kPluginTable.size())] = e.raw == "true";
+    }
+    return out;
+}
+
+void ConfigStore::set_plugin_enabled(std::string_view id, bool on) {
+    const std::string section = std::format("{}{}", kPluginTable, id);
+    const std::string_view raw = on ? "true" : "false";
+    const auto it = std::ranges::find_if(
+        passthrough_, [&](const PassthroughEntry& e) { return e.section == section && e.key == kPluginEnabled; });
+    if (it == passthrough_.end()) {
+        passthrough_.push_back({section, std::string(kPluginEnabled), std::string(raw)});
+    } else if (it->raw != raw) {
+        it->raw = raw;
+    } else {
+        return;
+    }
     mark_dirty();
 }
 

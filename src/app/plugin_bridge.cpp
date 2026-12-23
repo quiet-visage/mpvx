@@ -1,0 +1,79 @@
+#include "app/plugin_bridge.hpp"
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace mpvx::app {
+
+void bridge_player(plugin::AppBridge& bridge, const std::shared_ptr<Player>& player) {
+    bridge.media = [player] { return player->media_state(); };
+    bridge.set_paused = [player](bool paused) { (void)(paused ? player->pause() : player->play()); };
+    bridge.seek = [player](double seconds, bool exact) { (void)player->seek(seconds, exact); };
+    bridge.set_volume = [player](double volume) { (void)player->set_volume(volume); };
+    bridge.set_muted = [player](bool muted) { (void)player->set_mute(muted); };
+    bridge.set_speed = [player](double speed) { (void)player->set_speed(speed); };
+    bridge.set_track = [player](std::string_view type, std::optional<int> id) {
+        const std::string_view property = type == "video" ? "vid" : type == "audio" ? "aid" : "sid";
+        (void)player->set_property_async(property, id ? std::to_string(*id) : "no");
+    };
+    bridge.ytdl = [player] { return plugin::YtdlData{player->ytdl_json(), player->ytdl_format()}; };
+}
+
+void bridge_queue(plugin::AppBridge& bridge, std::shared_ptr<PlaybackQueue> queue, PluginActions actions,
+                  std::function<void(std::function<void()>)> post) {
+    using plugin::ErrorCode;
+    using Answer = plugin::AppBridge::Answer;
+    const auto act = std::make_shared<const PluginActions>(std::move(actions));
+
+    bridge.stop = [post, act] { post([act] { act->stop(); }); };
+    bridge.step = [post, act](int by) { post([act, by] { act->step(by); }); };
+    bridge.open = [post, act](std::string path) { post([act, path = std::move(path)] { act->open(path, {}); }); };
+    bridge.queue = [post, queue](std::function<void(plugin::QueueView)> answer) {
+        post([queue, answer = std::move(answer)] {
+            plugin::QueueView view;
+            view.entries.reserve(queue->size());
+            for (const QueueItem& item : queue->items()) view.entries.push_back({item.path, item.title});
+            if (!queue->empty()) view.current = queue->position();
+            answer(std::move(view));
+        });
+    };
+    bridge.queue_add = [post, queue, act](std::string path, std::string title, bool next, Answer answer) {
+        post([queue, act, next, answer = std::move(answer), item = QueueItem{std::move(path), std::move(title)}] {
+            // Nothing to follow: it plays, as "Play next" on a card does.
+            if (queue->empty()) {
+                act->open(item.path, item.title);
+                return answer({});
+            }
+            if (!(next ? queue->insert_next(item) : queue->append(item))) {
+                return answer(plugin::fail(ErrorCode::NotNow, "The queue is full."));
+            }
+            act->queue_edited();
+            answer({});
+        });
+    };
+    bridge.queue_remove = [post, queue, act](std::size_t index, std::string path, Answer answer) {
+        post([queue, act, index, answer = std::move(answer), path = std::move(path)] {
+            const auto items = queue->items();
+            if (index >= items.size() || items[index].path != path) {
+                return answer(plugin::fail(ErrorCode::Stale, "The queue has changed."));
+            }
+            if (!queue->remove_at(index)) {
+                return answer(plugin::fail(ErrorCode::NotNow, "The current entry can't be removed."));
+            }
+            act->queue_edited();
+            answer({});
+        });
+    };
+    // The current entry stays, as the user can't remove it either.
+    bridge.queue_clear = [post, queue, act](Answer answer) {
+        post([queue, act, answer = std::move(answer)] {
+            for (std::size_t i = queue->size(); i-- > 0;) (void)queue->remove_at(i);
+            act->queue_edited();
+            answer({});
+        });
+    };
+}
+
+} // namespace mpvx::app

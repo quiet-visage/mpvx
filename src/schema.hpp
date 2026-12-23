@@ -673,7 +673,8 @@ struct Schema {
 
 // --- Binder: Entry -> Root -------------------------------------------------------------------
 
-enum class CustomResult : uint8_t { NotMine, Handled, Unknown };
+// Keep: like Unknown (written back unchanged), but nothing to report.
+enum class CustomResult : uint8_t { NotMine, Handled, Unknown, Keep };
 
 struct NoCustom {
     template <typename Root>
@@ -750,6 +751,9 @@ struct Binder {
             case CustomResult::Unknown:
                 keep_passthrough(e);
                 report(e, Severity::Info, "unknown key; kept as is");
+                return;
+            case CustomResult::Keep:
+                keep_passthrough(e);
                 return;
             case CustomResult::NotMine:
                 break;

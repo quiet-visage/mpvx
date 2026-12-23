@@ -62,8 +62,11 @@ if(MPVX_ENABLE_CLOUD)
 endif()
 if(MPVX_ENABLE_PLUGINS)
     target_sources(mpvx_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/platform/linux/plugin_args.cpp
         test_plugin_api.cpp
+        test_plugin_app.cpp
         test_plugin_channel.cpp
+        test_plugin_example.cpp
         test_plugin_host.cpp
         test_plugin_isolation.cpp
         test_plugin_manifest.cpp

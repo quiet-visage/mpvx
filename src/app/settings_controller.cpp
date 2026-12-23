@@ -4,6 +4,7 @@
 #include "mpvx/core.hpp"
 #include "mpvx/format_bytes.hpp"
 #include "mpvx/reflect.hpp"
+#include "mpvx/remote_uri.hpp"
 
 #include <mpv/client.h>
 
@@ -42,6 +43,7 @@ std::string page_label(SettingsPage p) {
         case SettingsPage::Subtitles:
         case SettingsPage::Library:
         case SettingsPage::Cloud:
+        case SettingsPage::Plugins:
         case SettingsPage::Keybinds:
         case SettingsPage::About:
             return std::string(enum_name(p));
@@ -50,7 +52,8 @@ std::string page_label(SettingsPage p) {
 }
 
 bool is_field_page(SettingsPage p) {
-    return p != SettingsPage::Overview && p != SettingsPage::Keybinds && p != SettingsPage::About;
+    return p != SettingsPage::Overview && p != SettingsPage::Plugins && p != SettingsPage::Keybinds &&
+           p != SettingsPage::About;
 }
 
 std::vector<std::string> split_languages(std::string_view text) {
@@ -239,7 +242,10 @@ void SettingsController::wire(MainWindow& ui) {
         if (auto self = weak.lock()) self->on_field_changed(id);
     };
     store_->on_replaced = [weak]() {
-        if (auto self = weak.lock()) self->refresh_all();
+        auto self = weak.lock();
+        if (!self) return;
+        self->refresh_all();
+        if (self->rt_.config_replaced) self->rt_.config_replaced();
     };
 }
 
@@ -426,6 +432,15 @@ RootItem SettingsController::root_item(const std::string& uri) const {
         item.missing = !rt_.describe_drive_root;  // not scannable in a build without cloud support
         return item;
     }
+    if (is_remote_uri(uri) || is_unclaimed_remote_uri(uri)) {
+        // Only the folder's plugin knows more about it (docs/plugin-system-spec.md §12.3).
+        const std::string scheme = uri.substr(0, uri.find(':'));
+        item.cloud = true;
+        item.missing = true;
+        item.name = slint::SharedString(uri);
+        item.detail = slint::SharedString(std::format("Needs a plugin that opens {}:// folders", scheme));
+        return item;
+    }
     const std::filesystem::path p(uri);
     item.name = slint::SharedString(p.filename().empty() ? uri : p.filename().string());
     item.detail = slint::SharedString(folder_display(p, /*mark_default=*/false));
@@ -521,6 +536,9 @@ void SettingsController::rebuild_cards() {
         }
         cards.push_back({enum_cast<SettingsCategory>(page), slint::SharedString(page_label(page)),
                          slint::SharedString(summary), changed});
+        if (page == SettingsPage::Cloud && rt_.plugins_summary) {
+            cards.push_back({SettingsCategory::Plugins, "Plugins", slint::SharedString(rt_.plugins_summary()), 0});
+        }
     }
     int keybinds_changed = 0;
     const Keymap& defaults = Keymap::defaults();
