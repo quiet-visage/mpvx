@@ -294,6 +294,7 @@ fs::path RemoteIndex::file_of(std::string_view space) const {
 }
 
 void RemoteIndex::save(std::string_view space) const {
+    if (dir_.empty()) return;
     mirror::File f{kVersion, std::string(space), {}, {}};
     {
         std::shared_lock lock(mu_);

@@ -57,6 +57,7 @@ struct Page {
 
 class RemoteIndex {
 public:
+    // Without a folder, nothing is saved.
     explicit RemoteIndex(std::filesystem::path mirror_dir, std::size_t max_nodes = kMaxNodes);
 
     // Reads what was saved. False if a file was damaged: its space then needs a full listing.

@@ -134,12 +134,14 @@ if(MPVX_ENABLE_PLUGINS)
     foreach(name IN ITEMS cookie_filter http_source plugin_envelope plugin_index plugin_manifest plugin_page scheme_template supervisor)
         mpvx_fuzz_executable(mpvx_fuzz_${name} fuzz_${name}.cpp $<TARGET_OBJECTS:mpvx_fuzz_driver>)
         target_link_libraries(mpvx_fuzz_${name} PRIVATE mpvx_plugin mpvx_glaze)
-        add_test(NAME fuzz_${name}_smoke
-            COMMAND mpvx_fuzz_${name}
-                --corpus ${MPVX_FUZZ_CORPUS}/${name}
-                --regressions ${MPVX_FUZZ_REGRESSIONS}/${name}
-                --iterations 50000 --seed 1 --max-len 4096)
-        set_tests_properties(fuzz_${name}_smoke PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}" TIMEOUT 300)
+        foreach(seed IN ITEMS 1 2)  # two halves, which can run at the same time
+            add_test(NAME fuzz_${name}_smoke_${seed}
+                COMMAND mpvx_fuzz_${name}
+                    --corpus ${MPVX_FUZZ_CORPUS}/${name}
+                    --regressions ${MPVX_FUZZ_REGRESSIONS}/${name}
+                    --iterations 25000 --seed ${seed} --max-len 4096)
+            set_tests_properties(fuzz_${name}_smoke_${seed} PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}" TIMEOUT 300)
+        endforeach()
     endforeach()
 endif()
 

@@ -89,22 +89,22 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
     // Some 60 pages: a longer list shows nothing new and takes long.
     Reader in{data, std::min<std::size_t>(size, 256)};
-    RemoteIndex index("/dev/null/no-files", 6);  // saving fails, and two of the names are too many
+    RemoteIndex index({}, 6);  // two of the names are too many
+    std::string now = look(index);
     while (in.left > 0) {
         if ((in.next() & 3u) == 0) {
-            const std::string before = look(index);
             index.abandon_sync("s");
-            FUZZ_ASSERT(look(index) == before);
+            FUZZ_ASSERT(look(index) == now);
         }
         (void)index.begin_sync("s");
         const Page p = read_page(in);
-        const std::string before = look(index);
         const bool ok = index.apply(p).has_value();
         const std::string after = look(index);
-        FUZZ_ASSERT(ok || after == before);
+        FUZZ_ASSERT(ok || after == now);
         FUZZ_ASSERT(index.size() <= 12);  // of the tree, and of the one that replaces it
         (void)index.apply(p);
-        FUZZ_ASSERT(look(index) == after);
+        now = look(index);  // begin_sync() at the start of the next round changes nothing of it
+        FUZZ_ASSERT(now == after);
     }
     return 0;
 }
