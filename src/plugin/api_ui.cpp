@@ -4,8 +4,8 @@
 #include "plugin/jobs.hpp"
 #include "plugin/manifest.hpp"
 #include "plugin/media_access.hpp"
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/ui.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/ui.hpp"
 #include "sdk/channel.hpp"
 
 #include <algorithm>

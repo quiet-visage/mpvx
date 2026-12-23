@@ -75,6 +75,7 @@ public:
     // Also accepted without a sync if the space is complete and the page is `done`, without
     // `reset` and `cursor`. Saves the tree when a page is `done`.
     [[nodiscard]] Result<void> apply(Page page);
+    // Unless it is being synced again already.
     void forget(std::string_view space);
 
     [[nodiscard]] std::vector<std::string> spaces() const;

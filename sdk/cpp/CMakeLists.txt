@@ -5,8 +5,11 @@
 # reflection in MPVX_REFLECTION_FLAG_LIST.
 add_library(mpvx_plugin_sdk STATIC
     src/channel.cpp
+    src/client.cpp
+    src/files.cpp
     src/http.cpp
     src/process.cpp
+    src/transport.cpp
 )
 add_library(mpvx::plugin_sdk ALIAS mpvx_plugin_sdk)
 

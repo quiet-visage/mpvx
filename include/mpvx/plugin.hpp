@@ -338,6 +338,13 @@ struct DevPlugin {  // --plugin-dev
     bool isolated{true};
 };
 
+// A plugin that is part of this program (§13.5). It has a thread of its own, but no isolation.
+struct LinkedPlugin {
+    std::string manifest;  // the text of its mpvx-plugin.json
+    // Gets one end of a socket pair, which it closes. Returns soon after mpvx has closed the other.
+    std::function<int(int socket)> run;
+};
+
 // What the user chose under [browser_sign_in] (§10.9).
 struct BrowserSignIn {
     std::string browser{};             // yt-dlp's name for it, such as "firefox"; "" = none
@@ -352,6 +359,7 @@ struct HostOptions {
     // Each is ".../mpvx".
     std::filesystem::path config_dir, state_dir, cache_dir, data_dir, runtime_dir;
     std::filesystem::path bundled_dir;  // the plugins installed with mpvx, one folder each
+    std::vector<LinkedPlugin> linked;
     std::filesystem::path bwrap{"/usr/bin/bwrap"};
     std::filesystem::path launcher;       // mpvx-plugin-launch
     std::map<std::string, bool> enabled;  // the switches in config.toml

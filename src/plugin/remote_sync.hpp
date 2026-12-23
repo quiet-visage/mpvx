@@ -47,7 +47,9 @@ public:
     // `commanding`: a command.run of this plugin is unanswered, so the user is waiting for it.
     void roots(const std::string& plugin, bool commanding, const Json& params, const Reply& reply);
     void page(const std::string& plugin, const Json& params, Reply reply);
-    // Lists what the user's folders need and hasn't been listed since the plugin started.
+    // Reads what was saved, once. A sync before that would list everything, so it waits for it.
+    void load(const std::string& plugin);
+    // Lists the user's folders that haven't been listed since the plugin started.
     void sync_new(const std::string& plugin);
     // Every folder again: the window has the focus again, or the user `asked`.
     void sync_all(const std::string& plugin, bool asked);
@@ -57,16 +59,20 @@ private:
     using Key = std::pair<std::string, std::string>;  // plugin, space
     struct Space {
         std::optional<Loop::Time> started;  // the last sync
+        std::set<std::string> folders;      // the user's, when it started
         Loop::TimerId silence{0};           // runs during a sync
+        bool again{false};                  // once it has ended: the user has another folder
     };
     [[nodiscard]] std::set<std::string> spaces_in_use(const std::string& plugin, const std::vector<std::string>& user_roots) const;
     void sync(const std::string& plugin, const std::string& space);
+    void drop_unready(const std::string& plugin);
     void wait_for_page(const Key& key);
     void give_up(const Key& key, std::string message);
     void applied(const Key& key, bool done, const Result<void>& r, const Reply& reply);
 
     Deps d_;
     std::map<Key, Space> spaces_;
+    std::map<std::string, bool> loaded_;  // false while it is being read
 };
 
 } // namespace mpvx::plugin

@@ -2,8 +2,8 @@
 #include "plugin/dialogs.hpp"
 #include "plugin/host.hpp"
 #include "plugin/jobs.hpp"
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/source.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/source.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>

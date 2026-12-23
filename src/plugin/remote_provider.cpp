@@ -1,8 +1,8 @@
 #include "plugin/remote_provider.hpp"
 
 #include "fs_util.hpp"
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/source.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/source.hpp"
 #include "sdk/channel.hpp"
 
 #include <algorithm>
@@ -29,6 +29,12 @@ struct Roots {
 } // namespace saved
 
 namespace {
+
+[[nodiscard]] HttpSource http_source(wire::HttpSource h) {
+    HttpSource out{std::move(h.url), {}, h.expires_in_s};
+    if (h.headers) out.headers.assign(h.headers->begin(), h.headers->end());
+    return out;
+}
 
 using State = RemoteRoot::State;
 
@@ -186,7 +192,7 @@ Result<RemoteFileInfo> RemoteProvider::open(std::string_view uri, const std::ato
     } else if (!r->http) {
         problem = "\"http\" is missing";
     } else {
-        http = wire::http_source(std::move(*r->http));
+        http = http_source(std::move(*r->http));
         if (const auto ok = check_http_source(http, hosts, setup_.allow_loopback_http); !ok) problem = ok.error().message;
     }
     if (!problem.empty()) {
@@ -227,7 +233,7 @@ Result<Renewal> RemoteProvider::renew(const RenewRequest& q, const std::atomic<b
     } else if (r->retry_after_ms) {
         out->retry_after = std::chrono::milliseconds(std::clamp<std::int64_t>(*r->retry_after_ms, 0, 30'000));
     } else {
-        HttpSource http = wire::http_source(std::move(*r->http));
+        HttpSource http = http_source(std::move(*r->http));
         if (const auto ok = check_http_source(http, stream_hosts(), setup_.allow_loopback_http); !ok) {
             broken(ok.error().message);
         } else {
@@ -243,7 +249,7 @@ std::optional<std::string> RemoteProvider::thumbnail(std::string_view uri, std::
     if (!answer.result) return out;
     auto r = wire::decode<wire::ThumbnailResult>(*answer.result);
     if (!r || !r->http) return out;
-    const HttpSource http = wire::http_source(std::move(*r->http));
+    const HttpSource http = http_source(std::move(*r->http));
     const std::vector<std::string> hosts = stream_hosts();
     if (!check_http_source(http, hosts, setup_.allow_loopback_http)) return out;
     sdk::HttpRequest request;

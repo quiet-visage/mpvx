@@ -262,5 +262,7 @@ TEST_CASE("Command line: where the parts of an installed mpvx are", "[plugin][cl
     REQUIRE(installed.runtime_dir.is_absolute());
     std::filesystem::create_directories(tmp.path / "build");
     std::ofstream(tmp.path / "build/mpvx-plugin-launch") << "x";
-    REQUIRE(platform::plugin_host_options(tmp.path / "build/mpvx").launcher == tmp.path / "build/mpvx-plugin-launch");
+    const auto built = platform::plugin_host_options(tmp.path / "build/mpvx");
+    REQUIRE(built.launcher == tmp.path / "build/mpvx-plugin-launch");
+    REQUIRE(built.bundled_dir == tmp.path / "build/plugins");
 }

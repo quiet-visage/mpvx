@@ -26,6 +26,7 @@ struct InitializeParams {
     Paths paths;
     std::vector<std::string> permissions;
     glz::raw_json settings{"{}"};
+    std::optional<std::vector<std::string>> folders{};  // the user's library folders from this plugin
 };
 struct InitializeResult {
     int protocol{0};

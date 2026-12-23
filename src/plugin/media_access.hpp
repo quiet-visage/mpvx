@@ -3,7 +3,7 @@
 // Reading the playing video and adding subtitles to it (docs/plugin-system-spec.md §10.6, §10.7).
 
 #include "mpvx/plugin.hpp"
-#include "plugin/wire/player.hpp"
+#include "sdk/wire/player.hpp"
 
 #include <cstddef>
 #include <cstdint>

@@ -1,7 +1,7 @@
 // The library (docs/plugin-system-spec.md §5.6; limits in §26, E-31 to E-33).
 #include "plugin/api.hpp"
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/library.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/library.hpp"
 
 #include <algorithm>
 #include <array>

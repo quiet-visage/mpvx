@@ -62,8 +62,11 @@ plugin::HostOptions plugin_host_options(const fs::path& program) {
     const fs::path bin = program.parent_path();
     const fs::path lib = bin.parent_path() / "lib/mpvx";
     options.launcher = lib / "mpvx-plugin-launch";
-    if (const fs::path beside = bin / "mpvx-plugin-launch"; fs::exists(beside, ec)) options.launcher = beside;
     options.bundled_dir = lib / "plugins";
+    if (const fs::path beside = bin / "mpvx-plugin-launch"; fs::exists(beside, ec)) {  // not installed
+        options.launcher = beside;
+        options.bundled_dir = bin / "plugins";
+    }
     const char* const runtime = std::getenv("XDG_RUNTIME_DIR");
     // Never /tmp, where others could prepare the folder.
     options.runtime_dir = runtime && *runtime == '/' ? fs::path(runtime) / "mpvx" : Paths{}.dirs().cache / "run";

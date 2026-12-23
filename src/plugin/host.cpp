@@ -2,8 +2,8 @@
 
 #include "plugin/consent.hpp"
 #include "plugin/trace.hpp"
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/lifecycle.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/lifecycle.hpp"
 #include "sdk/process.hpp"
 
 #include <unistd.h>
@@ -378,6 +378,14 @@ void Host::load() {
     });
 
     if (options_.dev) (void)add(options_.dev->folder, PluginOrigin::Development);
+    for (const LinkedPlugin& l : options_.linked) {
+        const auto m = parse_manifest(l.manifest);
+        if (!m) continue;  // its own tests find that
+        auto s = std::make_unique<Session>();
+        s->id = m->id;
+        s->linked = l.run;
+        (void)add(std::move(s), m);
+    }
     const auto ids_in = [](const fs::path& parent) {
         std::set<std::string> ids;
         std::error_code ec;
@@ -413,9 +421,13 @@ Host::Session* Host::add(fs::path folder, PluginOrigin origin) {
     s->folder = std::move(folder);
     const auto m = load_package(s->folder);
     s->id = m ? m->id : s->folder.filename().string();
+    return add(std::move(s), m);
+}
+
+Host::Session* Host::add(std::unique_ptr<Session> s, const std::expected<Manifest, ManifestError>& m) {
     if (sessions_.contains(s->id)) return nullptr;  // --plugin-dev replaces the installed one
 
-    const bool dev = origin == PluginOrigin::Development;
+    const bool dev = s->origin == PluginOrigin::Development;
     const auto on = options_.enabled.find(s->id);
     const auto record = file_.plugins.find(s->id);
     const bool failed = !dev && m && record != file_.plugins.end() && record->second.failed_version == m->version;
@@ -430,6 +442,7 @@ Host::Session* Host::add(fs::path folder, PluginOrigin origin) {
 
 // Also after the developer changed it.
 void Host::reload(Session& s) {
+    if (s.linked) return;
     const auto m = load_package(s.folder);
     if (m && m->id != s.id) {
         problem(s, std::format("The plugin's ID is now \"{}\". Start mpvx again to use it.", m->id));
@@ -519,6 +532,10 @@ void Host::check(Session& s, Event then) {
     if (!spec) return block(s, BlockReason::BadPackage, spec.error());
 
     s.checking = true;
+    if (s.linked) {
+        loop_.post([this, &s, then] { checked(s, then, {}); });
+        return;
+    }
     const bool python = m.runtime == Manifest::Runtime::Python3;
     const bool sandbox = isolation_for(s.origin, s.id, s.allowed_without, true) == Isolation::Isolated;
     worker_.post([this, id = s.id, generation = s.generation, then, python, needed = m.min_version, sandbox, spec = *spec] {
@@ -591,7 +608,7 @@ void Host::checked(Session& s, Event then, const CheckResult& r) {
     s.checking = false;
     if (quitting_ || !s.supervisor.enabled() || !s.manifest) return;
     if (!r.runtime_problem.empty()) return block(s, BlockReason::MissingRuntime, r.runtime_problem);
-    const Isolation how = isolation_for(s.origin, s.id, s.allowed_without, !r.isolation);
+    const Isolation how = s.linked ? Isolation::Open : isolation_for(s.origin, s.id, s.allowed_without, !r.isolation);
     if (how == Isolation::Blocked) return block(s, BlockReason::NoSandbox, blocked_text(*s.manifest, *r.isolation), r.isolation->commands);
 
     s.isolated = how == Isolation::Isolated;
@@ -687,6 +704,8 @@ ProcessSpec Host::process_spec(const Session& s, SandboxSpec sandbox, std::vecto
     command.append_range(std::move(args));
 
     ProcessSpec p;
+    p.linked = s.linked;
+    if (s.linked) return p;
     if (s.isolated) {
         p.argv = {options_.launcher.string(), std::to_string(::getpid()), options_.bwrap.string()};
         sandbox.command = std::move(command);
@@ -743,7 +762,7 @@ void Host::spawn(Session& s) {
         return apply(s, Event::Fault);
     }
     r->process = std::move(*process);
-    say(s, std::format("started, process {}{}", r->process->pid(), s.isolated ? "" : ", without isolation"));
+    say(s, s.linked ? "started inside mpvx" : std::format("started, process {}{}", r->process->pid(), s.isolated ? "" : ", without isolation"));
     initialize(*r);
 }
 
@@ -777,6 +796,7 @@ void Host::initialize(Run& run) {
     p.paths = {run.paths[0], run.paths[1], run.paths[2]};
     for (const Permission permission : m.permissions) p.permissions.emplace_back(permission_name(permission));
     p.settings = glz::raw_json(settings_json(run.session->settings.settings));
+    if (!m.schemes.empty()) p.folders = run.folders = folders_of(*run.session);
     ask(run, "initialize", wire::encode(p),
         [this, &run](const Result<Json>& r) {
             if (run.over || run.session->supervisor.state() != PluginState::Starting) return;
@@ -797,6 +817,7 @@ void Host::initialized(Run& run, const Json& result) {
     if (r->protocol != s.manifest->protocol) return block(s, BlockReason::Incompatible, std::format("{} needs a different version of mpvx.", s.manifest->name));
 
     run.ready = true;
+    tell_folders(run);
     // Before subscribing, so that nothing is sent twice.
     with_app([this] { refresh_player(); });
     subscribe(run, r->subscribe.value_or(std::vector<std::string>{}));

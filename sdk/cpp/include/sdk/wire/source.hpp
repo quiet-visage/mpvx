@@ -2,8 +2,6 @@
 
 // Providing videos (docs/plugin-system-spec.md §8, §9).
 
-#include "plugin/http_rules.hpp"
-
 #include <glaze/json/raw_string.hpp>
 
 #include <cstdint>
@@ -20,12 +18,6 @@ struct HttpSource {
     std::optional<std::map<std::string, std::string>> headers;
     std::optional<double> expires_in_s;
 };
-[[nodiscard]] inline plugin::HttpSource http_source(HttpSource h) {
-    plugin::HttpSource out{std::move(h.url), {}, h.expires_in_s};
-    if (h.headers) out.headers.assign(h.headers->begin(), h.headers->end());
-    return out;
-}
-
 struct OpenSourceParams {
     std::string uri;
 };
@@ -75,6 +67,9 @@ struct RefusedRoot {
 struct RootsResult {
     std::vector<std::string> added;
     std::vector<RefusedRoot> refused;
+};
+struct FoldersParams {  // library.folders, a notification to the plugin
+    std::vector<std::string> folders;
 };
 struct SyncParams {
     std::string space;

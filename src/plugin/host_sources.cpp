@@ -1,7 +1,7 @@
 // The part of Host for videos from plugins (docs/plugin-system-spec.md §8, §9).
 #include "plugin/host.hpp"
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/source.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/source.hpp"
 
 #include <algorithm>
 #include <format>
@@ -111,20 +111,29 @@ std::optional<Error> Host::last_stream_error(std::string_view uri) const { retur
 // The user has a library folder of this plugin.
 void Host::needed(const std::string& id) {
     if (quitting_) return;
-    if (needed_.insert(id).second) {
-        reader_.post([this, id] {
-            hub_->provider(id)->load();
-            loop_.post([this, id] {
-                with_app([&] {
-                    app_.sources_changed();
-                    sync_->sync_new(id);
-                });
-            });
-        });
-    } else {
-        with_app([&] { sync_->sync_new(id); });
-    }
+    needed_.insert(id);
+    with_app([&] {
+        sync_->load(id);
+        sync_->sync_new(id);
+    });
     if (const auto it = sessions_.find(id); it != sessions_.end() && !it->second->run && wanted(*it->second)) check(*it->second, Event::Activate);
+}
+
+std::vector<std::string> Host::folders_of(const Session& s) {
+    std::vector<std::string> out;
+    with_app([&] { out = app_.library_roots(); });
+    std::erase_if(out, [&](const std::string& uri) { return scheme_table().owner(uri) != s.id; });
+    return out;
+}
+
+void Host::tell_folders(Run& run) {
+    if (run.over || !run.ready || run.session->manifest->schemes.empty()) return;
+    std::vector<std::string> now = folders_of(*run.session);
+    if (now == run.folders) return;
+    run.folders = std::move(now);
+    std::string line = encode(Notification{"library.folders", wire::encode(wire::FoldersParams{run.folders})});
+    trace(run, "→", line);
+    run.process->send_state("library.folders", std::move(line));
 }
 
 void Host::set_presence(const Session& s) {
@@ -179,6 +188,9 @@ LibraryFolderView Host::library_folder(std::string_view root_uri) const {
 
 void Host::sync_library(bool asked) {
     loop_.post([this, asked] {
+        for (const auto& [id, s] : sessions_) {
+            if (s->run) tell_folders(*s->run);
+        }
         for (const std::string& id : needed_) with_app([&] { sync_->sync_all(id, asked); });
     });
 }

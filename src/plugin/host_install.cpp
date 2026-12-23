@@ -123,7 +123,7 @@ void Host::index_checked(const Installed<Index>& r, const std::map<std::string, 
 
 std::string Host::offer_for(const Session& s) const {
     const IndexEntry* const e = index_ ? index_->find(s.id) : nullptr;
-    if (!e || !s.manifest || s.origin == PluginOrigin::Development) return "";
+    if (!e || !s.manifest || s.linked || s.origin == PluginOrigin::Development) return "";
     if (s.origin == PluginOrigin::Unlisted && record(s.id).repo != e->repo) return "";
     const auto offer = best_offer(*e, MPVX_VERSION, this_platform());
     return offer && newer(offer->version, s.manifest->version) ? offer->version : "";

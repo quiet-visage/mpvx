@@ -3,8 +3,8 @@
 // loops, shortcuts and moved folders are common.
 #include "fuzz_support.hpp"
 #include "plugin/remote_index.hpp"
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/source.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/source.hpp"
 
 #include <algorithm>
 #include <cstddef>

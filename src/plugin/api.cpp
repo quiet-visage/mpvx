@@ -1,7 +1,7 @@
 #include "plugin/api.hpp"
 
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/lifecycle.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/lifecycle.hpp"
 
 #include <algorithm>
 #include <array>

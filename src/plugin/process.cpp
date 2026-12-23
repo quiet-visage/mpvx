@@ -4,6 +4,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -56,6 +57,10 @@ std::expected<std::unique_ptr<Process>, std::string> Process::start(Loop& loop, 
     std::expected<std::unique_ptr<Process>, std::string> result(std::unique_ptr<Process>(new Process(loop, std::move(handlers), time_scale)));
     Process& p = **result;
     p.group_ = spec.kill_group;
+    if (spec.linked) {
+        if (std::string problem = p.start_linked(spec.linked); !problem.empty()) result = std::unexpected(std::move(problem));
+        return result;
+    }
 
     // stdin is a socket, because writing to one can be told not to raise SIGPIPE (§3.3).
     std::array<int, 2> in{-1, -1}, out{-1, -1}, err{-1, -1};
@@ -122,6 +127,29 @@ std::expected<std::unique_ptr<Process>, std::string> Process::start(Loop& loop, 
     return result;
 }
 
+// One socket for both directions, but two descriptors, because each is watched for something else.
+std::string Process::start_linked(const std::function<int(int)>& run) {
+    std::array<int, 2> pair{-1, -1};
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair.data()) != 0) return std::format("no socket: {}", std::strerror(errno));
+    in_ = pair[0];
+    out_.fd = ::fcntl(pair[0], F_DUPFD_CLOEXEC, 3);
+    pidfd_ = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (out_.fd < 0 || pidfd_ < 0) {
+        close_fd(pair[1]);
+        close_fd(out_.fd);
+        close_fd(pidfd_);
+        return "no more descriptors";
+    }
+    ::fcntl(in_, F_SETFL, ::fcntl(in_, F_GETFL) | O_NONBLOCK);
+    loop_.watch(pidfd_, EPOLLIN, [this](std::uint32_t) { exited(); });
+    loop_.watch(out_.fd, EPOLLIN, [this](std::uint32_t) { read_from(out_, h_.on_output, false); });
+    thread_ = std::thread([this, run, fd = pair[1]] {
+        thread_result_ = run(fd);
+        (void)::eventfd_write(pidfd_, 1);
+    });
+    return "";
+}
+
 Process::~Process() {
     *alive_ = false;
     loop_.cancel(hung_);
@@ -129,6 +157,7 @@ Process::~Process() {
     close_pipe(err_);
     if (waiting_to_write_) loop_.unwatch(in_);
     close_fd(in_);
+    if (thread_.joinable()) thread_.join();
     if (pid_ > 0) {
         kill();
         int status = 0;
@@ -139,6 +168,10 @@ Process::~Process() {
 }
 
 void Process::kill() {
+    if (thread_.joinable()) {
+        if (const int fd = in_ >= 0 ? in_ : out_.fd; fd >= 0) (void)::shutdown(fd, SHUT_RDWR);
+        return;
+    }
     if (pid_ <= 0) return;
     if (group_) (void)::kill(-pid_, SIGKILL);
     (void)::kill(pid_, SIGKILL);
@@ -253,7 +286,10 @@ void Process::flush() {
             loop_.unwatch(in_);
         }
     }
-    if (closing_ && !blocked) close_fd(in_);
+    if (closing_ && !blocked && in_ >= 0) {
+        (void)::shutdown(in_, SHUT_WR);  // a thread's socket has a second descriptor
+        close_fd(in_);
+    }
 }
 
 void Process::close_input() {
@@ -263,7 +299,13 @@ void Process::close_input() {
 
 void Process::exited() {
     siginfo_t info{};
-    if (::waitid(P_PIDFD, static_cast<id_t>(pidfd_), &info, WEXITED | WNOHANG) != 0 || info.si_pid == 0) return;
+    if (thread_.joinable()) {
+        thread_.join();
+        info.si_code = CLD_EXITED;
+        info.si_status = thread_result_;
+    } else if (::waitid(P_PIDFD, static_cast<id_t>(pidfd_), &info, WEXITED | WNOHANG) != 0 || info.si_pid == 0) {
+        return;
+    }
     loop_.unwatch(pidfd_);
     if (group_) (void)::kill(-pid_, SIGKILL);  // what it left behind
     pid_ = -1;

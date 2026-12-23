@@ -202,7 +202,9 @@ Result<void> RemoteIndex::apply(Page page) {
 void RemoteIndex::forget(std::string_view space) {
     {
         std::unique_lock lock(mu_);
-        if (const auto it = spaces_.find(space); it != spaces_.end()) spaces_.erase(it);
+        const auto it = spaces_.find(space);
+        if (it != spaces_.end() && it->second.syncing) return;
+        if (it != spaces_.end()) spaces_.erase(it);
     }
     std::error_code ec;
     if (is_remote_id(space)) fs::remove(file_of(space), ec);

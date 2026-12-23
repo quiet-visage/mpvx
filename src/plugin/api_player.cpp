@@ -1,8 +1,8 @@
 // The player and the queue (docs/plugin-system-spec.md §5.6; limits in §26, E-22 to E-35).
 #include "plugin/api.hpp"
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/library.hpp"
-#include "plugin/wire/player.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/library.hpp"
+#include "sdk/wire/player.hpp"
 
 #include <algorithm>
 #include <array>

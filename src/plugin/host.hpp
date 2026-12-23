@@ -146,6 +146,7 @@ private:
         bool over{false};    // ignore everything but its exit
         bool killed{false};  // by mpvx
         std::array<std::string, 3> paths;  // state, cache and run, as the plugin sees them
+        std::vector<std::string> folders;  // the user's library folders of this plugin, as it knows them
         std::set<PlayerEvent> events;
         int commands{0};  // command.run requests without an answer
         bool wants_library{false}, wants_ping{false};
@@ -159,6 +160,7 @@ private:
         std::string id;
         PluginOrigin origin{PluginOrigin::Bundled};
         std::filesystem::path folder;
+        std::function<int(int)> linked;    // instead of a program, see LinkedPlugin
         std::optional<Manifest> manifest;  // nullopt: the package is broken
         Supervisor supervisor{false};
         BlockReason reason{BlockReason::None};
@@ -209,6 +211,7 @@ private:
     // Loading
     void load();
     Session* add(std::filesystem::path folder, PluginOrigin origin);
+    Session* add(std::unique_ptr<Session> s, const std::expected<Manifest, ManifestError>& m);
     void add_installed(const std::string& id);
     [[nodiscard]] std::filesystem::path bundled_folder(std::string_view id) const;
     [[nodiscard]] PluginRecord record(std::string_view id) const;
@@ -260,6 +263,8 @@ private:
     void begin_question(const std::string& id, const std::shared_ptr<Question>& q);
     void ask_provider(const std::string& id, std::string method, Json params, Ms deadline, OnReply reply);  // starts it if necessary
     void needed(const std::string& id);
+    [[nodiscard]] std::vector<std::string> folders_of(const Session& s);
+    void tell_folders(Run& run);  // if the user has others now
     void set_presence(const Session& s);
     // Dialogs, pages and jobs (§10.4, §10.5)
     void ask_folders(std::uint64_t ticket, std::string method, Json params, OnReply reply);

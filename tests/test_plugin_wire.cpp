@@ -1,8 +1,8 @@
 // Message contents (docs/plugin-system-spec.md §5.1, §5.6, §27.5, E-17).
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/library.hpp"
-#include "plugin/wire/lifecycle.hpp"
-#include "plugin/wire/player.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/library.hpp"
+#include "sdk/wire/lifecycle.hpp"
+#include "sdk/wire/player.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>

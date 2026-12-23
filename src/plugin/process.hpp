@@ -1,6 +1,6 @@
 #pragma once
 
-// A plugin's process and its three pipes (docs/plugin-system-spec.md §3.3, §5.5, §6). Belongs to
+// A plugin's process and its pipes (docs/plugin-system-spec.md §3.3, §5.5, §6). Belongs to
 // T9: created, used and destroyed there, because bwrap ends with the thread that started it.
 
 #include "plugin/loop.hpp"
@@ -8,6 +8,7 @@
 
 #include <sys/types.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <expected>
@@ -15,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace mpvx::plugin {
@@ -39,6 +41,9 @@ struct ProcessSpec {
     std::string folder;             // working folder; "" = mpvx's own
     // Kill the whole process group: without bwrap nothing else ends the plugin's children (§6.4).
     bool kill_group{false};
+    // Instead of a program: code that runs on a thread of its own, see LinkedPlugin. It can't be
+    // killed, only cut off.
+    std::function<int(int socket)> linked{};
 };
 
 class Process {
@@ -76,6 +81,7 @@ private:
         Loop::TimerId resume{0};
     };
     Process(Loop& loop, Handlers handlers, double time_scale);
+    [[nodiscard]] std::string start_linked(const std::function<int(int)>& run);  // "" or why it failed
     void read_from(Pipe& p, const std::function<void(std::string_view)>& deliver, bool to_end);
     void close_pipe(Pipe& p);
     void update_reading(Pipe& p);
@@ -87,7 +93,9 @@ private:
     Handlers h_;
     double time_scale_;
     pid_t pid_{-1};
-    int pidfd_{-1};
+    int pidfd_{-1};  // or an eventfd, which the thread writes to at its end
+    std::thread thread_;
+    std::atomic<int> thread_result_{0};
     int in_{-1};
     bool group_{false};
     bool closing_{false};

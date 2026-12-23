@@ -1,7 +1,7 @@
 #include "plugin/player_watch.hpp"
 
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/player.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/player.hpp"
 
 #include <algorithm>
 #include <array>

@@ -1,7 +1,7 @@
 // The part of Host for settings and commands (docs/plugin-system-spec.md §7.3, §10.3, §10.4).
 #include "plugin/host.hpp"
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/lifecycle.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/lifecycle.hpp"
 
 #include <algorithm>
 #include <cstdlib>

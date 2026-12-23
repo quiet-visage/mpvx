@@ -38,6 +38,7 @@ endif()
 target_include_directories(mpvx_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 if(MPVX_ENABLE_CLOUD)
     target_sources(mpvx_tests PRIVATE
+        test_sdk_client.cpp
         support/fake_google.cpp
         test_cloud_json.cpp
         test_cloud_links.cpp

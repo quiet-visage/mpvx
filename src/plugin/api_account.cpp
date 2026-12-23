@@ -5,8 +5,8 @@
 #include "plugin/manifest.hpp"
 #include "plugin/secrets.hpp"
 #include "plugin/sign_in.hpp"
-#include "plugin/wire/account.hpp"
-#include "plugin/wire/codec.hpp"
+#include "sdk/wire/account.hpp"
+#include "sdk/wire/codec.hpp"
 
 #include <array>
 #include <format>

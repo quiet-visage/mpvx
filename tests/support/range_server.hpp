@@ -104,7 +104,10 @@ private:
         std::array<char, 4096> bytes{};
         while (!text.contains("\r\n\r\n")) {
             const ssize_t n = ::recv(fd, bytes.data(), bytes.size(), 0);
-            if (n <= 0) break;
+            if (n <= 0) {  // the client changed its mind
+                ::close(fd);
+                return;
+            }
             text.append(bytes.data(), static_cast<std::size_t>(n));
         }
         Request r;

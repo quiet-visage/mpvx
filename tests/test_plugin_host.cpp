@@ -3,6 +3,10 @@
 // Most cases run tests/support/fake-plugin.py without isolation, so they work everywhere. Deadlines
 // are shortened with HostOptions::time_scale.
 #include "plugin/host.hpp"
+#include "sdk/client.hpp"
+#include "sdk/transport.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/lifecycle.hpp"
 #include "support/test_util.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -49,6 +53,7 @@ struct Fixture {
     MediaState media;                // under mu
     std::vector<std::string> calls;  // under mu
     std::vector<PluginNotice> notices;
+    std::vector<std::string> roots;  // the user's library folders, under mu
     std::shared_ptr<Host> host;
 
     explicit Fixture(double time_scale = 0.3) {
@@ -75,6 +80,7 @@ struct Fixture {
         app.media = [this] { std::lock_guard lock(mu); return media; };
         app.seek = [=](double to, bool) { call(std::format("seek {}", to)); };
         app.stop = [=] { call("stop"); };
+        app.library_roots = [this] { std::lock_guard lock(mu); return roots; };
         app.set_paused = [=](bool p) { call(p ? "pause" : "play"); };
         app.notice = [this](PluginNotice n) { std::lock_guard lock(mu); notices.push_back(std::move(n)); };
         host = std::make_shared<Host>(options, std::move(app));
@@ -576,4 +582,100 @@ TEST_CASE("Host (real): an isolated plugin, and the child it leaves behind", "[p
     std::this_thread::sleep_for(300ms);
     REQUIRE(fs::file_size(alive) == size);
     REQUIRE(f.bad().empty());
+}
+
+TEST_CASE("Host: a plugin that is part of mpvx", "[plugin][host][linked]") {
+    Fixture f(1.0);
+    std::atomic<int> starts{0}, ends{0};
+    f.options.linked = {{R"({"id":"part","name":"Part","version":"1.0.0","protocol":1,"run":{"runtime":"native","entry":"bin/part"},"activation":["startup"],
+                             "permissions":["player.control"],"commands":[{"id":"stop","label":"Stop"},{"id":"break","label":"Break"}]})",
+                         [&](int fd) {
+                             ++starts;
+                             const auto transport = mpvx::sdk::in_process_transport(fd);
+                             mpvx::sdk::Client* self = nullptr;
+                             mpvx::sdk::Client client(*transport, {.on_request =
+                                                                       [&](const Request& r) {
+                                                                           if (r.method == "initialize") return self->reply(r.id, Json(R"({"protocol":1})"));
+                                                                           if (r.params.contains("break")) return self->stop();
+                                                                           if (r.method == "command.run") self->send("player.stop", "{}");
+                                                                           self->reply(r.id, Json("null"));
+                                                                           if (r.method == "shutdown") self->stop();
+                                                                       },
+                                                                   .on_notification = [](const Notification&) {}});
+                             self = &client;
+                             client.run();
+                             ++ends;
+                             return 0;
+                         }}};
+    f.start();
+    REQUIRE(f.wait_state(PluginState::Ready, "part"));
+    REQUIRE(f.view("part").origin == PluginOrigin::Bundled);
+    REQUIRE(f.view("part").message.empty());  // nothing to say about the missing sandbox
+    f.open_file(1);
+    f.host->run_command("part", "stop", {}, [](const Result<void>&) {});
+    REQUIRE(wait_until([&] { return f.count("stop") == 1; }));
+
+    // It ends by itself: like a program that crashed.
+    f.host->run_command("part", "break", {}, [](const Result<void>&) {});
+    REQUIRE(wait_until([&] { return starts == 2; }));
+    REQUIRE(f.wait_state(PluginState::Ready, "part"));
+    f.host->set_enabled("part", false);
+    REQUIRE(wait_until([&] { return ends == 2; }));
+    f.host->set_enabled("part", true);
+    REQUIRE(f.wait_state(PluginState::Ready, "part"));
+    const auto t0 = Clock::now();
+    f.host->shutdown();
+    REQUIRE(ends == 3);
+    REQUIRE(Clock::now() - t0 < 1s);
+}
+
+TEST_CASE("Host: a plugin hears which of its folders the user has", "[plugin][host][linked]") {
+    Fixture f(1.0);
+    std::mutex mu;
+    std::vector<std::string> heard;  // under mu
+    f.options.linked = {{R"({"id":"vid","name":"Vid","version":"1.0.0","protocol":1,"run":{"runtime":"native","entry":"bin/vid"},"activation":["startup"],
+                             "permissions":["library.provide"],"schemes":[{"scheme":"vid","file":"vid://{space}/file/{id}","folder":"vid://{space}/folder/{id}","history_key":"vid:{id}"}]})",
+                         [&](int fd) {
+                             const auto hear = [&](const std::string& text) {
+                                 std::lock_guard lock(mu);
+                                 heard.push_back(text);
+                             };
+                             const auto transport = mpvx::sdk::in_process_transport(fd);
+                             mpvx::sdk::Client* self = nullptr;
+                             mpvx::sdk::Client client(*transport, {.on_request =
+                                                                       [&](const Request& r) {
+                                                                           if (r.method == "initialize") {
+                                                                               const auto p = wire::decode<wire::InitializeParams>(r.params);
+                                                                               hear(p && p->folders ? wire::encode(*p->folders) : "none");
+                                                                               return self->reply(r.id, Json(R"({"protocol":1})"));
+                                                                           }
+                                                                           self->reply(r.id, Json("null"));
+                                                                           if (r.method == "shutdown") self->stop();
+                                                                       },
+                                                                   .on_notification =
+                                                                       [&](const Notification& n) {
+                                                                           if (n.method == "library.folders") hear(n.params);
+                                                                       }});
+                             self = &client;
+                             client.run();
+                             return 0;
+                         }}};
+    const auto all = [&] {
+        std::lock_guard lock(mu);
+        return heard;
+    };
+    f.roots = {"/home/me/Videos", "vid://a/folder/one", "other://a/folder/x"};
+    f.start();
+    REQUIRE(f.wait_state(PluginState::Ready, "vid"));
+    REQUIRE(all() == std::vector<std::string>{R"(["vid://a/folder/one"])"});  // only its own
+    {
+        std::lock_guard lock(f.mu);
+        f.roots.emplace_back("vid://b/folder/two");
+    }
+    f.host->sync_library(false);
+    f.host->sync_library(false);
+    REQUIRE(wait_until([&] { return all().size() == 2; }));
+    REQUIRE(all().back() == R"({"folders":["vid://a/folder/one","vid://b/folder/two"]})");
+    std::this_thread::sleep_for(100ms);
+    REQUIRE(all().size() == 2);  // nothing new, nothing said
 }

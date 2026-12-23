@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <deque>
+#include <filesystem>
 #include <format>
 #include <functional>
 #include <map>
@@ -286,6 +287,55 @@ TEST_CASE("Sync: pages that are refused", "[plugin][remote][sync]") {
     REQUIRE(w.hub.provider("foo")->index().cursor("1") == "c");
 }
 
+TEST_CASE("Sync: again for a folder that the user adds", "[plugin][remote][sync]") {
+    World w;
+    const auto folder = [](std::string_view id) { return std::format(R"({{"uri":"foo://1/folder/{0}","space":"1","folder":"{0}","name":"{0}","state":"ready"}})", id); };
+    const std::string first = R"(library.sync {"space":"1","cursor":null})", next = R"(library.sync {"space":"1","cursor":"c"})";
+    w.user = {"foo://1/top"};
+    (void)w.tell(roots(root("1")));
+    REQUIRE(w.asked() == std::vector<std::string>{first});
+
+    // While the list is being made: once more after it, however many there are.
+    w.user.append_range(std::vector<std::string>{"foo://1/folder/a", "foo://1/folder/b"});
+    (void)w.tell(roots(root("1") + "," + folder("a")));
+    (void)w.tell(roots(root("1") + "," + folder("a") + "," + folder("b")));
+    REQUIRE(w.asked().empty());
+    REQUIRE(w.page(std::format(R"({{"space":"1","reset":true,"upsert":[{}],"cursor":"c","done":true}})", video("a"))));
+    REQUIRE(w.asked() == std::vector<std::string>{next});
+    REQUIRE(w.page(R"({"space":"1","cursor":"c","done":true})"));
+    REQUIRE(w.asked().empty());
+
+    // Afterwards, at once.
+    w.user.emplace_back("foo://1/folder/c");
+    (void)w.tell(roots(root("1") + "," + folder("a") + "," + folder("b") + "," + folder("c")));
+    REQUIRE(w.asked() == std::vector<std::string>{next});
+    REQUIRE(w.page(R"({"space":"1","cursor":"c","done":true})"));
+    (void)w.tell(roots(root("1") + "," + folder("a") + "," + folder("b") + "," + folder("c")));
+    REQUIRE(w.asked().empty());
+}
+
+TEST_CASE("Sync: ends when nothing in the list can be reached, and starts again when it can", "[plugin][remote][sync]") {
+    World w;
+    w.user = {"foo://1/top"};
+    (void)w.tell(roots(root("1")));
+    REQUIRE(w.page(std::format(R"({{"space":"1","reset":true,"upsert":[{}],"cursor":"c","done":true}})", video("a"))));
+    w.sync.sync_all("foo", true);
+    REQUIRE(w.asked().size() == 2);
+    // A new sign-in key doesn't end it.
+    (void)w.tell(roots(root("1", "connecting")));
+    REQUIRE(w.timers.size() == 1);
+    REQUIRE(w.page(std::format(R"({{"space":"1","upsert":[{}],"done":false}})", video("b"))));
+
+    (void)w.tell(roots(root("1", "needs_sign_in")));
+    REQUIRE(w.timers.empty());
+    REQUIRE(w.page(R"({"space":"1","cursor":"d","done":true})").error().code == ErrorCode::NotNow);
+    REQUIRE(w.hub.provider("foo")->index().node("1", "a"));
+    REQUIRE(w.described("foo://1/top").message.empty());  // what the plugin says about it stays
+
+    (void)w.tell(roots(root("1")));
+    REQUIRE(w.asked() == std::vector<std::string>{R"(library.sync {"space":"1","cursor":"c"})"});
+}
+
 TEST_CASE("Sync: a list that no folder needs any more is deleted", "[plugin][remote][sync]") {
     World w;
     w.user = {"foo://1/top"};
@@ -295,4 +345,39 @@ TEST_CASE("Sync: a list that no folder needs any more is deleted", "[plugin][rem
     REQUIRE(w.hub.provider("foo")->index().spaces() == std::vector<std::string>{"1"});
     (void)w.tell(roots("", R"(,"forget":["foo://1/top"])"), /*commanding=*/true);
     REQUIRE(w.hub.provider("foo")->index().spaces().empty());
+}
+
+TEST_CASE("Sync: it waits until the saved list has been read", "[plugin][remote][sync]") {
+    World before;
+    before.user = {"foo://1/top"};
+    (void)before.tell(roots(root("1")));
+    REQUIRE(before.page(std::format(R"({{"space":"1","reset":true,"upsert":[{}],"cursor":"c","done":true}})", video("a"))));
+
+    World w;
+    std::filesystem::copy(before.dir.path, w.dir.path, std::filesystem::copy_options::recursive);
+    w.user = {"foo://1/top"};
+    const auto ignore = [](const Result<Json>&) {};
+    w.sync.load("foo");  // the library needs the folder, and the plugin is quicker than the disk
+    w.sync.roots("foo", false, roots(root("1")), ignore);
+    w.sync.sync_all("foo", true);
+    REQUIRE(w.asked().empty());
+    w.run_tasks();
+    REQUIRE(w.asked() == std::vector<std::string>{R"(library.sync {"space":"1","cursor":"c"})"});  // once, and not everything
+    REQUIRE(w.hub.provider("foo")->index().node("1", "a"));
+    REQUIRE(w.page(std::format(R"({{"space":"1","upsert":[{}],"cursor":"d","done":true}})", video("b"))));
+}
+
+TEST_CASE("Sync: a folder that is removed and added again at once", "[plugin][remote][sync]") {
+    World w;
+    w.user = {"foo://1/top"};
+    (void)w.tell(roots(root("1")));
+    REQUIRE(w.page(std::format(R"({{"space":"1","reset":true,"upsert":[{}],"cursor":"c","done":true}})", video("a"))));
+    (void)w.asked();
+    const auto ignore = [](const Result<Json>&) {};
+    w.sync.roots("foo", true, roots("", R"(,"forget":["foo://1/top"])"), ignore);
+    w.sync.roots("foo", true, roots(root("1", "ready", kAdd)), ignore);  // before the old list was deleted
+    REQUIRE(w.user == std::vector<std::string>{"foo://1/top"});
+    w.run_tasks();
+    REQUIRE(w.asked().size() == 1);
+    REQUIRE(w.page(std::format(R"({{"space":"1","upsert":[{}],"cursor":"d","done":true}})", video("b"))));
 }

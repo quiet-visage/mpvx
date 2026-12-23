@@ -1,8 +1,8 @@
 #include "plugin/remote_sync.hpp"
 
 #include "mpvx/config.hpp"
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/source.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/source.hpp"
 #include "sdk/channel.hpp"
 
 #include <algorithm>
@@ -137,11 +137,26 @@ void RemoteSync::roots(const std::string& plugin, bool commanding, const Json& p
             d_.cancel(it->second.silence);
             spaces_.erase(it);
         }
+        provider->index().abandon_sync(space);
         d_.read([provider, space] { provider->index().forget(space); });
     }
+    drop_unready(plugin);
     d_.app.sources_changed();
     reply(wire::encode(result));
     sync_new(plugin);
+}
+
+// Nobody can list a space that can't be reached. Once it can, it is listed again.
+void RemoteSync::drop_unready(const std::string& plugin) {
+    const auto provider = d_.hub.provider(plugin);
+    const std::vector<RemoteRoot> all = provider->roots();
+    for (auto& [key, s] : spaces_) {
+        const auto usable = [&](const RemoteRoot& r) { return r.space == key.second && (r.state == RemoteRoot::State::Ready || r.state == RemoteRoot::State::Connecting); };
+        if (key.first != plugin || !s.started || std::ranges::any_of(all, usable)) continue;
+        d_.cancel(s.silence);
+        s = {};
+        provider->index().abandon_sync(key.second);
+    }
 }
 
 // Of folders that the user has, or that the plugin offers.
@@ -156,13 +171,26 @@ std::set<std::string> RemoteSync::spaces_in_use(const std::string& plugin, const
     return out;
 }
 
+void RemoteSync::load(const std::string& plugin) {
+    if (!loaded_.try_emplace(plugin, false).second) return;
+    d_.read([this, plugin, provider = d_.hub.provider(plugin), post = d_.post] {
+        provider->load();
+        post([this, plugin] {
+            loaded_[plugin] = true;
+            d_.app.sources_changed();
+            sync_new(plugin);
+        });
+    });
+}
+
 void RemoteSync::sync_new(const std::string& plugin) {
     const auto provider = d_.hub.provider(plugin);
     for (const std::string& uri : d_.app.library_roots()) {
         if (scheme_table().owner(uri) != plugin) continue;
         const RemoteRoot r = provider->root(uri);
         if (r.state != RemoteRoot::State::Ready) continue;
-        if (const auto it = spaces_.find({plugin, r.space}); it == spaces_.end() || !it->second.started) sync(plugin, r.space);
+        const auto it = spaces_.find({plugin, r.space});
+        if (it == spaces_.end() || !it->second.started || !it->second.folders.contains(uri)) sync(plugin, r.space);
     }
 }
 
@@ -183,10 +211,22 @@ void RemoteSync::sync_all(const std::string& plugin, bool asked) {
 }
 
 void RemoteSync::sync(const std::string& plugin, const std::string& space) {
+    if (const auto it = loaded_.find(plugin); it == loaded_.end() || !it->second) return load(plugin);
     const auto provider = d_.hub.provider(plugin);
-    if (!provider->index().begin_sync(space)) return;  // running already
     const Key key(plugin, space);
+    std::set<std::string> folders;
+    for (const std::string& uri : d_.app.library_roots()) {
+        if (scheme_table().owner(uri) != plugin) continue;
+        const RemoteRoot r = provider->root(uri);
+        if (r.space == space && (r.state == RemoteRoot::State::Ready || r.state == RemoteRoot::State::Offline)) folders.insert(uri);
+    }
+    if (!provider->index().begin_sync(space)) {  // running already
+        Space& s = spaces_[key];
+        if (!std::ranges::includes(s.folders, folders)) s.again = true;
+        return;
+    }
     spaces_[key].started = d_.now();
+    spaces_[key].folders = std::move(folders);
     wait_for_page(key);
     d_.ask(plugin, "library.sync", wire::encode_with_nulls(wire::SyncParams{space, provider->index().cursor(space)}), kSyncDeadline, [this, key](const Result<Json>& r) {
         // A plugin that has stopped is asked again when it is back.
@@ -205,6 +245,7 @@ void RemoteSync::wait_for_page(const Key& key) {
 
 void RemoteSync::give_up(const Key& key, std::string message) {
     d_.cancel(std::exchange(spaces_[key].silence, 0));
+    spaces_[key].again = false;
     const auto provider = d_.hub.provider(key.first);
     provider->index().abandon_sync(key.second);
     provider->set_problem(key.second, std::move(message));
@@ -240,6 +281,7 @@ void RemoteSync::applied(const Key& key, bool done, const Result<void>& r, const
     }
     d_.app.sources_changed();
     reply(Json("null"));
+    if (const auto it = spaces_.find(key); done && it != spaces_.end() && std::exchange(it->second.again, false)) sync(key.first, key.second);
 }
 
 void RemoteSync::stopped(const std::string& plugin) {

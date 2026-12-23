@@ -1,7 +1,7 @@
 // The playing video itself (docs/plugin-system-spec.md §10.6, §10.7).
 #include "plugin/api.hpp"
-#include "plugin/wire/codec.hpp"
-#include "plugin/wire/player.hpp"
+#include "sdk/wire/codec.hpp"
+#include "sdk/wire/player.hpp"
 
 #include <algorithm>
 #include <array>
