@@ -314,6 +314,11 @@ public:
 // --plugin-check: prints every problem and what worked to stderr. The exit code.
 [[nodiscard]] int check_plugin(const std::filesystem::path& folder, HostOptions options);
 
+// --plugin-exec (§14.1): runs an installed plugin with mpvx's own stdin and stdout, and waits for
+// it. Its exit code, or 3 with the reason on stderr if it can't run. Call it on the main thread:
+// the plugin ends with the thread that started it.
+[[nodiscard]] int exec_plugin(const std::string& id, std::vector<std::string> args, HostOptions options);
+
 // For the app's start, before it reads its config and history: the schemes that installed plugins
 // have declared.
 void install_saved_schemes(const std::filesystem::path& state_dir);

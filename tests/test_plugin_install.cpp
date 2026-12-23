@@ -5,7 +5,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -95,7 +102,7 @@ struct Fixture {
     }
     void start() {
         AppBridge app;
-        app.notice = [this](PluginNotice n) { std::lock_guard lock(mu); notices.push_back(n.name + " " + n.text); };
+        app.notice = [this](PluginNotice n) { std::lock_guard lock(mu); notices.push_back(std::move(n.text)); };
         app.open_url = [this](std::string url) { std::lock_guard lock(mu); opened.push_back(std::move(url)); };
         host = std::make_shared<Host>(options, std::move(app));
         host->app_ready();
@@ -296,9 +303,8 @@ TEST_CASE("Install: tampered with", "[plugin][install]") {
     REQUIRE(f.host->plugins().empty());
 
     // Changed after it was installed, to ask for more: not without the user.
-    f.set_index();
+    f.listed.clear();  // the archive differs from the first one if a second has passed
     f.publish("1.0.0");
-    f.listed.erase(f.listed.begin());
     f.refresh();
     REQUIRE(f.approve(f.install()));
     REQUIRE(f.running("1.0.0"));
@@ -420,4 +426,100 @@ TEST_CASE("Commands: start the plugin, wait for it, and pass on its answer", "[p
     f.options.time_scale = 0.05;  // until mpvx gives up
     start(R"("mode":"exits-early")");
     REQUIRE(f.run("go").error().code == ErrorCode::Unavailable);
+}
+
+// --- mpvx --plugin-exec (§14.1) ------------------------------------------------------------------
+
+namespace {
+
+struct Program {
+    int code{-1};
+    std::string out, err;
+};
+
+// Runs exec_plugin() in a process of its own, as mpvx does. `kill_with`: a signal for that process,
+// once the plugin has written something.
+Program exec(const HostOptions& options, const std::string& id, const std::vector<std::string>& args, std::string_view input, int kill_with = 0) {
+    int in[2], out[2], err[2];
+    REQUIRE((::pipe2(in, O_CLOEXEC) == 0 && ::pipe2(out, O_CLOEXEC) == 0 && ::pipe2(err, O_CLOEXEC) == 0));
+    const pid_t child = ::fork();
+    if (child == 0) {
+        ::dup2(in[0], 0);
+        ::dup2(out[1], 1);
+        ::dup2(err[1], 2);
+        // This process never calls exec(), so O_CLOEXEC does nothing here. With the other end of
+        // `in` open, the plugin would wait for the end of its input for ever.
+        for (const int* pipe : {in, out, err}) {
+            ::close(pipe[0]);
+            ::close(pipe[1]);
+        }
+        ::signal(SIGTERM, SIG_DFL);  // Catch2 has its own
+        ::_exit(exec_plugin(id, args, options));
+    }
+    ::close(in[0]);
+    ::close(out[1]);
+    ::close(err[1]);
+    Program p;
+    const auto read_all = [](int fd, std::string& to, bool once = false) {
+        std::array<char, 4096> bytes{};
+        for (ssize_t n = 0; (n = ::read(fd, bytes.data(), bytes.size())) > 0;) {
+            to.append(bytes.data(), static_cast<std::size_t>(n));
+            if (once) return;
+        }
+        ::close(fd);
+    };
+    REQUIRE(::write(in[1], input.data(), input.size()) == static_cast<ssize_t>(input.size()));
+    if (kill_with == 0) {
+        ::close(in[1]);
+    } else {
+        read_all(out[0], p.out, true);
+        ::kill(child, kill_with);
+    }
+    read_all(out[0], p.out);  // ends when no process has the pipe any more
+    read_all(err[0], p.err);
+    if (kill_with != 0) ::close(in[1]);
+    int status = 0;
+    REQUIRE(::waitpid(child, &status, 0) == child);
+    if (WIFEXITED(status)) p.code = WEXITSTATUS(status);
+    return p;
+}
+
+} // namespace
+
+TEST_CASE("Exec: an installed plugin as a program", "[plugin][install][exec]") {
+    NEEDS_SANDBOX();
+    Fixture f;
+    f.publish("1.0.0");
+    f.refresh();
+    REQUIRE(f.approve(f.install()));
+    REQUIRE(f.running("1.0.0"));
+    f.host->shutdown();
+    f.host.reset();
+
+    const Program good = exec(f.options, "foo", {"--stdio", "two words", ""}, "hello\nbye\n");
+    INFO(good.err);
+    REQUIRE(good.code == 7);
+    REQUIRE(good.out == "[\"--stdio\", \"two words\", \"\"]\nHELLO\nBYE\n");  // nothing of mpvx's
+    REQUIRE(good.err == "to stderr\n");
+
+    // However mpvx ends, the plugin ends too: its end of the pipe closes.
+    for (const int signal : {SIGTERM, SIGKILL}) REQUIRE(exec(f.options, "foo", {"--stdio"}, "", signal).out == "[\"--stdio\"]\n");
+
+    const auto refused = [&](const HostOptions& options, const std::string& id, std::string_view why) {
+        const Program p = exec(options, id, {"--stdio"}, "");
+        INFO(p.err);
+        REQUIRE(p.code == 3);  // E-79
+        REQUIRE(p.out.empty());
+        REQUIRE(p.err.starts_with("mpvx: "));
+        REQUIRE(p.err.contains(why));
+    };
+    refused(f.options, "bar", "isn't installed");
+    HostOptions off = f.options;
+    off.enabled["foo"] = false;
+    refused(off, "foo", "turned off");
+    HostOptions without = f.options;
+    without.bwrap = "/nonexistent";
+    refused(without, "foo", "bubblewrap");
+    (void)Registry(f.options.state_dir).update([](PluginsFile& file) { file.plugins["foo"].approved.clear(); });
+    refused(f.options, "foo", "approval");
 }

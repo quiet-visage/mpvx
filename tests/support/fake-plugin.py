@@ -3,6 +3,9 @@
 # fake.json next to it says how: {"mode": "…", "subscribe": […], "send": [messages to send once it
 # runs], "command": {"result": …} or {"error": …}}. Everything it receives is written to
 # <state>/received, one JSON object per line.
+#
+# With arguments (mpvx --plugin-exec) it isn't a plugin: it prints them, repeats its input in
+# capitals, and exits with 7.
 import json, os, pathlib, subprocess, sys, time
 
 here = pathlib.Path(__file__).parent
@@ -84,7 +87,17 @@ def after(state):
         send(method="player.seek", params={"to": child.pid})
 
 
+def run_as_program():
+    print(json.dumps(sys.argv[1:]), flush=True)
+    print("to stderr", file=sys.stderr, flush=True)
+    for line in sys.stdin:
+        write(line.upper())
+    sys.exit(7)
+
+
 def main():
+    if len(sys.argv) > 1:
+        run_as_program()
     for line in sys.stdin:
         msg = json.loads(line)
         if msg.get("method") == "initialize":

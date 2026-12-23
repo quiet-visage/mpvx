@@ -289,6 +289,7 @@ if(MPVX_ENABLE_PLUGINS)
         src/plugin/api_player.cpp
         src/plugin/check.cpp
         src/plugin/consent.cpp
+        src/plugin/exec.cpp
         src/plugin/host.cpp
         src/plugin/host_commands.cpp
         src/plugin/host_install.cpp

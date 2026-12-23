@@ -30,6 +30,14 @@ std::expected<CommandLine, std::string> parse_command_line(std::span<const char*
             isolated = false;
             continue;
         }
+        if (arg == "--plugin-exec") {
+            // Everything after the ID is the plugin's, whatever it looks like.
+            if (i > 0) return std::unexpected("'--plugin-exec' must come first.");
+            if (args.size() < 2 || *args[1] == '\0' || *args[1] == '-') return std::unexpected("'--plugin-exec' needs a plugin's ID.");
+            out.exec = args[1];
+            out.exec_args.assign(args.begin() + 2, args.end());
+            return out;
+        }
         if (arg != "--plugin-dev" && arg != "--plugin-check") {
             std::string error = std::format("Unknown option '{}'.", arg);
             return std::unexpected(std::move(error));

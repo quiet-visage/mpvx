@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace mpvx::platform {
 
@@ -17,11 +18,14 @@ struct CommandLine {
     std::string open_target;
     std::optional<plugin::DevPlugin> dev;        // --plugin-dev
     std::optional<std::filesystem::path> check;  // --plugin-check
+    std::string exec;                            // --plugin-exec: the plugin's ID
+    std::vector<std::string> exec_args;
 };
 
 inline constexpr std::string_view kPluginUsage = "Usage: mpvx [file or address]\n"
                                                  "       mpvx --plugin-dev <folder> [--plugin-no-sandbox] [file or address]\n"
-                                                 "       mpvx --plugin-check <folder>\n";
+                                                 "       mpvx --plugin-check <folder>\n"
+                                                 "       mpvx --plugin-exec <plugin> [arguments]\n";
 
 // `args` without the program's name. The error is one line for the user; exit with 2.
 [[nodiscard]] std::expected<CommandLine, std::string> parse_command_line(std::span<const char* const> args);

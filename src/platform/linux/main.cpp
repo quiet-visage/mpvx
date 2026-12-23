@@ -5,6 +5,9 @@
 #endif
 
 #include "app/app_run.hpp"
+#if MPVX_HAS_PLUGINS
+#include "app/plugin_bridge.hpp"
+#endif
 #include "app/renderer_policy.hpp"
 #include "platform/linux/plugin_args.hpp"
 
@@ -28,10 +31,16 @@ int main(int argc, char* argv[]) {
     std::error_code ec;
     ports.plugins = mpvx::platform::plugin_host_options(std::filesystem::read_symlink("/proc/self/exe", ec));
     if (line->check) return mpvx::plugin::check_plugin(*line->check, *ports.plugins);
+    if (!line->exec.empty()) {
+        const auto& dirs = mpvx::platform::Paths{}.dirs();
+        const auto path = dirs.config / "config.toml";
+        mpvx::app::use_profile(*ports.plugins, dirs, mpvx::ConfigStore(mpvx::load_config(path), path));
+        return mpvx::plugin::exec_plugin(line->exec, line->exec_args, *ports.plugins);
+    }
     ports.plugins->dev = line->dev;
     ports.plugins->trace = [](std::string_view text) { std::println(stderr, "[plugin] {}", text); };
 #else
-    if (line->check || line->dev) {
+    if (line->check || line->dev || !line->exec.empty()) {
         std::println(stderr, "mpvx: This build doesn't support plugins.");
         return 2;
     }

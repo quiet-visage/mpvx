@@ -239,7 +239,14 @@ TEST_CASE("Command line: files and plugin options", "[plugin][cli]") {
     REQUIRE(parse({"--plugin-dev", "foo"})->dev->isolated);
     REQUIRE(parse({"--plugin-check", "/p/foo"})->check == "/p/foo");
 
+    const auto exec = parse({"--plugin-exec", "mcp", "--stdio", "--plugin-dev", ""});
+    REQUIRE(exec);
+    REQUIRE(exec->exec == "mcp");
+    REQUIRE(exec->exec_args == std::vector<std::string>{"--stdio", "--plugin-dev", ""});  // all of it is the plugin's
+    REQUIRE(parse({"--plugin-exec", "mcp"})->exec_args.empty());
+
     for (const auto& wrong : std::initializer_list<std::initializer_list<const char*>>{
+             {"--plugin-exec"}, {"--plugin-exec", ""}, {"--plugin-exec", "--stdio"}, {"a.mkv", "--plugin-exec", "mcp"},
              {"--plugin-dev"}, {"--plugin-dev", ""}, {"--plugin-dev", "--plugin-no-sandbox"}, {"--plugin-check"},
              {"--plugin-no-sandbox"}, {"--plugin-no-sandbox", "a.mkv"}, {"--plugin-check", "/p", "--plugin-no-sandbox"},
              {"--plugin-check", "/p", "--plugin-dev", "/p"}, {"--plugin-nonsense"}, {"a.mkv", "--plugin-x"}}) {
