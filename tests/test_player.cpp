@@ -945,6 +945,38 @@ TEST_CASE("Atomic progress_snapshot stress under rapid load_file switching never
     player.shutdown();
 }
 
+TEST_CASE("Two quick load_file() calls: the second file keeps its path and progress", "[player][snapshot][regression]") {
+    // mpv's start of the first file was credited to the second request, and its end then cleared
+    // the second file's path: it played without one, so nothing was saved in the watch history.
+    const std::string wav_a = write_silent_wav("mpvx_test_quick_a.wav", 2.0);
+    const std::string wav_b = write_silent_wav("mpvx_test_quick_b.wav", 6.0);
+    mpvx::Player player;
+    REQUIRE(player.initialize().has_value());
+    mpv_set_property_string(player.handle(), "vo", "null");
+    mpv_set_property_string(player.handle(), "ao", "null");
+    // Holds the event thread, as a busy computer does, so that both requests are made before it
+    // hears of the first file.
+    std::mutex hold;
+    mpvx::PlayerCallbacks cbs;
+    cbs.on_volume = [&](double) { std::lock_guard wait(hold); };
+    player.set_callbacks(std::move(cbs));
+    for (int i = 0; i < 3; ++i) {
+        INFO("round " << i);
+        {
+            std::lock_guard held(hold);
+            REQUIRE(player.set_volume(50.0 + i).has_value());
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            REQUIRE(player.load_file(wav_a).has_value());
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));  // mpv opens it
+            REQUIRE(player.load_file(wav_b).has_value());
+        }
+        REQUIRE(wait_for([&] { return player.is_file_loaded() && !player.is_opening() && player.duration() > 5.0; }));
+        REQUIRE(player.current_path() == wav_b);
+        REQUIRE(wait_for([&] { return player.progress_snapshot().can_record; }));
+    }
+    player.shutdown();
+}
+
 TEST_CASE("Resumed video clears start= so LoopMode::File wraps to 0:00 and superseded loads preserve resume",
           "[player][resume][loop][B2][B8]") {
     const std::string wav_a = write_silent_wav("mpvx_test_loop_a.wav", 3.0);

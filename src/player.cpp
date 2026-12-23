@@ -18,6 +18,9 @@ namespace {
 // reply_userdata of mpv's replies to the player's own `pause` set and the read that follows.
 constexpr uint64_t kPauseSetReply = 0x70617573;  // "paus"
 constexpr uint64_t kPauseGetReply = 0x70617567;  // "paug"
+// Replies to loadfile: the marker and the number of the load request.
+constexpr uint64_t kReplyMask = 0xffff'0000'0000'0000;
+constexpr uint64_t kLoadReply = 0x6c64'0000'0000'0000;  // "ld"
 } // namespace
 
 std::vector<MediaTrack> parse_track_list_node(const mpv_node& root) {
@@ -326,7 +329,7 @@ Result<void> Player::load_file(std::string_view path) {
     }
     const char* cmd_plain[] = {"loadfile", path_str.c_str(), "replace", nullptr};
     const char* cmd_opts[] = {"loadfile", path_str.c_str(), "replace", "-1", opts.c_str(), nullptr};
-    int status = mpv_command_async(mpv_, 0, opts.empty() ? cmd_plain : cmd_opts);
+    int status = mpv_command_async(mpv_, kLoadReply | next_gen, opts.empty() ? cmd_plain : cmd_opts);
     if (status < 0) {
         opening_.store(false, std::memory_order_release);
         resume_in_flight_.store(false, std::memory_order_release);
@@ -1341,8 +1344,30 @@ void Player::handle_mpv_event(void* event_ptr) {
             break;
         }
 
+        case MPV_EVENT_COMMAND_REPLY: {
+            // loadfile's reply comes before its file starts, and names the playlist entry.
+            const auto* reply = static_cast<const mpv_event_command*>(event->data);
+            if ((event->reply_userdata & kReplyMask) != kLoadReply || event->error < 0 || !reply || reply->result.format != MPV_FORMAT_NODE_MAP) break;
+            const mpv_node_list* map = reply->result.u.list;
+            for (int i = 0; i < map->num; ++i) {
+                if (std::string_view(map->keys[i]) == "playlist_entry_id" && map->values[i].format == MPV_FORMAT_INT64) {
+                    requested_entry_ = map->values[i].u.int64;
+                    requested_entry_load_ = event->reply_userdata & ~kReplyMask;
+                }
+            }
+            break;
+        }
+
         case MPV_EVENT_START_FILE: {
-            started_request_ = load_requests_.load(std::memory_order_acquire);
+            // Not simply the newest request: with two quick ones, the first file may start after
+            // the second was made. Entries mpv added itself (a playlist's) belong to the request
+            // that is playing.
+            const auto* start = static_cast<const mpv_event_start_file*>(event->data);
+            if (start && requested_entry_load_ != 0) {
+                if (start->playlist_entry_id == requested_entry_) started_request_ = requested_entry_load_;
+            } else {
+                started_request_ = load_requests_.load(std::memory_order_acquire);
+            }
             {
                 std::lock_guard lock(mutex_);
                 ytdl_json_.clear();

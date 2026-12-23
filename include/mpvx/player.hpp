@@ -207,6 +207,9 @@ private:
     // so its END_FILE must neither clear opening_ nor report an error for the new file.
     std::atomic<uint64_t> load_requests_{0};
     uint64_t started_request_{0};
+    // The playlist entry of the last loadfile mpv has carried out, and its request (event thread).
+    int64_t requested_entry_{-1};
+    uint64_t requested_entry_load_{0};
     std::atomic<bool> seeking_{false};
     std::atomic<bool> core_idle_{false};
     std::atomic<bool> paused_for_cache_{false};
