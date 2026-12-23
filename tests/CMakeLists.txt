@@ -60,6 +60,29 @@ if(MPVX_ENABLE_CLOUD)
         MPVX_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
         MPVX_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 endif()
+if(MPVX_ENABLE_PLUGINS)
+    target_sources(mpvx_tests PRIVATE
+        test_plugin_api.cpp
+        test_plugin_channel.cpp
+        test_plugin_host.cpp
+        test_plugin_isolation.cpp
+        test_plugin_manifest.cpp
+        test_plugin_media.cpp
+        test_plugin_player.cpp
+        test_plugin_process.cpp
+        test_plugin_registry.cpp
+        test_plugin_sandbox.cpp
+        test_plugin_supervisor.cpp
+        test_plugin_wire.cpp
+    )
+    target_link_libraries(mpvx_tests PRIVATE mpvx_glaze)
+    add_dependencies(mpvx_tests mpvx-plugin-launch)
+    target_compile_definitions(mpvx_tests PRIVATE
+        MPVX_VERSION="${PROJECT_VERSION}"
+        MPVX_PLUGIN_LAUNCH="$<TARGET_FILE:mpvx-plugin-launch>"
+        MPVX_FAKE_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/support/fake-plugin.py"
+        MPVX_EXAMPLES="${CMAKE_SOURCE_DIR}/examples")
+endif()
 target_link_libraries(mpvx_tests
     PRIVATE
         Catch2::Catch2WithMain

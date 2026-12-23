@@ -129,6 +129,20 @@ if(MPVX_ENABLE_CLOUD)
     mpvx_cloud_fuzz_test(mpvx_fuzz_oauth_callback oauth_callback 100000)
 endif()
 
+# Plugins (docs/plugin-system-spec.md §19.4, §28.1).
+if(MPVX_ENABLE_PLUGINS)
+    foreach(name IN ITEMS plugin_envelope plugin_manifest scheme_template supervisor)
+        mpvx_fuzz_executable(mpvx_fuzz_${name} fuzz_${name}.cpp $<TARGET_OBJECTS:mpvx_fuzz_driver>)
+        target_link_libraries(mpvx_fuzz_${name} PRIVATE mpvx_plugin mpvx_glaze)
+        add_test(NAME fuzz_${name}_smoke
+            COMMAND mpvx_fuzz_${name}
+                --corpus ${MPVX_FUZZ_CORPUS}/${name}
+                --regressions ${MPVX_FUZZ_REGRESSIONS}/${name}
+                --iterations 50000 --seed 1 --max-len 4096)
+        set_tests_properties(fuzz_${name}_smoke PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}" TIMEOUT 300)
+    endforeach()
+endif()
+
 # AFL++ variants: libAFLDriver.a provides main() and calls LLVMFuzzerTestOneInput.
 if(CMAKE_CXX_COMPILER MATCHES "afl-")
     find_library(MPVX_AFL_DRIVER NAMES AFLDriver

@@ -24,6 +24,7 @@ option(MPVX_ENABLE_WARNINGS "Enable strict compiler warnings" ON)
 option(MPVX_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(MPVX_ENABLE_ANALYZER "Run GCC's static analyzer on mpvx's own sources" OFF)
 option(MPVX_ENABLE_CLOUD "Google Drive support (libcurl + glaze)" ON)
+option(MPVX_ENABLE_PLUGINS "Plugin host (libcurl, OpenSSL, glaze)" ON)
 # The MPVX_DEBUG_* / debug.mpvx.debug_* switches (platform::debug_flag): on for Debug builds and
 # the debuggable Android preset (RelWithDebInfo, so NDEBUG can't decide it).
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -50,6 +51,7 @@ message(STATUS "mpvx platform backend: ${MPVX_PLATFORM}")
 if(MPVX_PLATFORM STREQUAL "android")
     # Phase 1 (spec §14): no cloud (needs curl/OpenSSL for Android, Phase 3) and no fuzzers.
     set(MPVX_ENABLE_CLOUD OFF CACHE BOOL "" FORCE)
+    set(MPVX_ENABLE_PLUGINS OFF CACHE BOOL "" FORCE)
     set(MPVX_BUILD_FUZZERS OFF CACHE BOOL "" FORCE)
 endif()
 
@@ -271,8 +273,51 @@ target_compile_options(mpvx_core PUBLIC ${MPVX_REFLECTION_FLAG_LIST})
 # ==============================================================================
 # Plugin SDK (docs/plugin-system-spec.md §16)
 # ==============================================================================
-if(MPVX_ENABLE_CLOUD)
+if(MPVX_ENABLE_CLOUD OR MPVX_ENABLE_PLUGINS)
     add_subdirectory(sdk/cpp)
+endif()
+
+# ==============================================================================
+# mpvx_plugin Library (docs/plugin-system-spec.md §16)
+# ==============================================================================
+# The app talks to it through include/mpvx/plugin.hpp.
+if(MPVX_ENABLE_PLUGINS)
+    add_library(mpvx_plugin STATIC
+        src/plugin/api.cpp
+        src/plugin/api_player.cpp
+        src/plugin/check.cpp
+        src/plugin/host.cpp
+        src/plugin/instance.cpp
+        src/plugin/isolation.cpp
+        src/plugin/item_ids.cpp
+        src/plugin/loop.cpp
+        src/plugin/manifest.cpp
+        src/plugin/outbox.cpp
+        src/plugin/player_watch.cpp
+        src/plugin/process.cpp
+        src/plugin/registry.cpp
+        src/plugin/sandbox.cpp
+        src/plugin/supervisor.cpp
+        src/plugin/trace.cpp
+    )
+    target_include_directories(mpvx_plugin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(mpvx_plugin PRIVATE MPVX_VERSION="${PROJECT_VERSION}")
+    target_link_libraries(mpvx_plugin
+        PUBLIC mpvx_core mpvx::plugin_sdk
+        PRIVATE OpenSSL::Crypto mpvx_warnings
+    )
+
+    # Runs bwrap (§7.1). Its own small program: only libc and system calls, never instrumented.
+    add_executable(mpvx-plugin-launch src/plugin/launch_main.cpp)
+    target_link_libraries(mpvx-plugin-launch PRIVATE mpvx_warnings mpvx_hardening)
+    target_compile_features(mpvx-plugin-launch PRIVATE cxx_std_26)
+    target_compile_options(mpvx-plugin-launch PRIVATE -fno-exceptions -fno-rtti -fno-sanitize=all)
+    target_link_options(mpvx-plugin-launch PRIVATE -nostdlib++ -fno-sanitize=all)
+    set(MPVX_PLUGIN_LIBS mpvx_plugin)
+    set(MPVX_PLUGIN_DEFS MPVX_HAS_PLUGINS=1)
+else()
+    set(MPVX_PLUGIN_LIBS "")
+    set(MPVX_PLUGIN_DEFS MPVX_HAS_PLUGINS=0)
 endif()
 
 # ==============================================================================
@@ -356,8 +401,8 @@ function(mpvx_add_app_objects target)
     cmake_parse_arguments(ARG "DEBUG_INFO" "" "" ${ARGN})
     add_library(${target} OBJECT ${MPVX_APP_SOURCES})
     target_include_directories(${target} PUBLIC ${CMAKE_SOURCE_DIR}/src)
-    target_link_libraries(${target} PUBLIC mpvx_core ${MPVX_CLOUD_LIBS} Slint::Slint PRIVATE mpvx_warnings)
-    target_compile_definitions(${target} PUBLIC ${MPVX_CLOUD_DEFS})
+    target_link_libraries(${target} PUBLIC mpvx_core ${MPVX_CLOUD_LIBS} ${MPVX_PLUGIN_LIBS} Slint::Slint PRIVATE mpvx_warnings)
+    target_compile_definitions(${target} PUBLIC ${MPVX_CLOUD_DEFS} ${MPVX_PLUGIN_DEFS})
     target_compile_features(${target} PUBLIC cxx_std_26)
     # The translation domain defaults to the target name.
     set_target_properties(${target} PROPERTIES SLINT_TRANSLATION_DOMAIN mpvx)
@@ -394,7 +439,11 @@ else()
         src/platform/linux/main.cpp
         src/app/app_run.cpp
     )
+    target_include_directories(mpvx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(mpvx PRIVATE mpvx_app mpvx_warnings)
+    if(MPVX_ENABLE_PLUGINS)
+        add_dependencies(mpvx mpvx-plugin-launch)  # started from the folder of mpvx
+    endif()
 endif()
 target_compile_definitions(mpvx PRIVATE MPVX_DEBUG_SWITCHES=$<BOOL:${MPVX_DEBUG_SWITCHES}>)
 target_compile_features(mpvx PRIVATE cxx_std_26)
@@ -445,6 +494,15 @@ if(MPVX_PLATFORM STREQUAL "linux")
         POST_EXCLUDE_REGEXES ".*"
         LIBRARY DESTINATION lib/mpvx
     )
+    if(MPVX_ENABLE_PLUGINS)
+        install(TARGETS mpvx-plugin-launch RUNTIME DESTINATION lib/mpvx)
+        # For systems whose AppArmor restricts user namespaces (docs/plugin-system-spec.md §16). A
+        # package installs it in /etc/apparmor.d; without one, the user does that once. Filled in
+        # while installing, because `cmake --install` can be given another prefix.
+        install(CODE "set(MPVX_PLUGIN_LAUNCH_PATH \"\${CMAKE_INSTALL_PREFIX}/lib/mpvx/mpvx-plugin-launch\")
+            configure_file(\"${CMAKE_CURRENT_SOURCE_DIR}/packaging/apparmor/mpvx-plugin-launch.in\"
+                \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/share/mpvx/apparmor/mpvx-plugin-launch\" @ONLY)")
+    endif()
 else()
     install(TARGETS mpvx LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()

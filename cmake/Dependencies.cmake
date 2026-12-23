@@ -75,9 +75,9 @@ else()
                     "File pickers will only work when zenity or kdialog is installed.")
 endif()
 
-# Google Drive support (docs/google-drive-spec.md §9.1): system libcurl and OpenSSL (SHA-256 for
-# PKCE), and header-only glaze for JSON. glaze is included only from .cpp files.
-if(MPVX_ENABLE_CLOUD)
+# Google Drive support (docs/google-drive-spec.md §9.1) and plugins (docs/plugin-system-spec.md
+# §16): system libcurl and OpenSSL, and header-only glaze for JSON, included only from .cpp files.
+if(MPVX_ENABLE_CLOUD OR MPVX_ENABLE_PLUGINS)
     find_package(CURL 8.0 REQUIRED)
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
     CPMAddPackage(

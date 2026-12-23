@@ -1,0 +1,265 @@
+// What plugins may ask for (docs/plugin-system-spec.md §5.6, §7.2, §26 E-18 to E-35).
+#include "plugin/api.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <deque>
+#include <format>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace mpvx::plugin;
+using mpvx::MediaState;
+using mpvx::MediaTrack;
+
+namespace {
+
+// An app that records what it was told.
+struct FakeApp {
+    MediaState media;
+    std::vector<std::string> done;
+    std::deque<std::function<void()>> posted;
+    QueueView queue;
+    YtdlData ytdl;
+    std::map<std::string, WatchInfo> watched;
+    Result<void> queue_answer;
+    AppBridge bridge;
+    PlayerWatch watch;
+    ItemIds items{"salt"};
+    ApiContext context{bridge, watch, items, [this] { (void)watch.update(media, {}); }, [this](std::function<void()> f) { posted.push_back(std::move(f)); },
+                       [this](std::function<void()> f) { posted.push_back(std::move(f)); }};
+    std::vector<Permission> all;
+
+    FakeApp() {
+        for (int i = 0; i <= static_cast<int>(Permission::BrowserCookies); ++i) all.push_back(static_cast<Permission>(i));
+        const auto log = [this](std::string s) { done.push_back(std::move(s)); };
+        bridge.media = [this] { return media; };
+        bridge.set_paused = [=](bool p) { log(p ? "pause" : "play"); };
+        bridge.stop = [=] { log("stop"); };
+        bridge.step = [=](int by) { log(by > 0 ? "next" : "previous"); };
+        bridge.seek = [=](double to, bool exact) { log(std::format("seek {} {}", to, exact ? "exact" : "fast")); };
+        bridge.set_volume = [=](double v) { log(std::format("volume {}", v)); };
+        bridge.set_muted = [=](bool m) { log(m ? "mute" : "unmute"); };
+        bridge.set_speed = [=](double v) { log(std::format("speed {}", v)); };
+        bridge.set_track = [=](std::string_view t, std::optional<int> id) { log(std::format("track {} {}", t, id ? std::to_string(*id) : "off")); };
+        bridge.open = [=](std::string p) { log("open " + p); };
+        bridge.ytdl = [this] { return ytdl; };
+        bridge.queue = [this](std::function<void(QueueView)> a) { a(queue); };
+        bridge.queue_add = [this, log](std::string p, std::string t, bool next, AppBridge::Answer a) { log(std::format("add {} {} {}", p, t, next)); a(queue_answer); };
+        bridge.queue_remove = [this, log](std::size_t i, std::string p, AppBridge::Answer a) { log(std::format("remove {} {}", i, p)); a(queue_answer); };
+        bridge.watch_info = [this](const std::string& path) { return watched[path]; };
+        bridge.queue_clear = [this, log](AppBridge::Answer a) { log("clear"); a(queue_answer); };
+    }
+    void open_file(std::uint64_t load) {
+        media.load = load;
+        media.path = "/videos/a.mkv";
+        media.title = "A";
+        media.duration = 100;
+        media.position = 40;
+        media.volume_max = 130;
+        media.tracks.clear();
+        for (const auto& [id, type] : {std::pair(1, "video"), std::pair(2, "audio"), std::pair(1, "sub")}) {
+            MediaTrack t;
+            t.id = id;
+            t.type = type;
+            media.tracks.push_back(std::move(t));
+        }
+    }
+    // Every request gets exactly one reply.
+    Result<Json> ask(std::string_view method, Json params = "", std::optional<std::vector<Permission>> may = {}) {
+        std::vector<Result<Json>> replies;
+        const auto permissions = may.value_or(all);
+        dispatch(context, method, {permissions, std::move(params), [&](Result<Json> r) { replies.push_back(std::move(r)); }, [this](bool on) { done.push_back(on ? "autostart" : "no autostart"); }});
+        while (!posted.empty()) {
+            auto f = std::move(posted.front());
+            posted.pop_front();
+            f();
+        }
+        REQUIRE(replies.size() == 1);
+        return replies[0];
+    }
+    ErrorCode error(std::string_view method, Json params = "", std::optional<std::vector<Permission>> may = {}) {
+        const auto r = ask(method, std::move(params), std::move(may));
+        INFO(method);
+        REQUIRE_FALSE(r);
+        return r.error().code;
+    }
+};
+
+} // namespace
+
+TEST_CASE("API: every method is refused without each of its permissions", "[plugin][api]") {
+    FakeApp app;
+    app.open_file(1);
+    std::set<std::string_view> names;
+    int checked = 0;
+    for (const auto methods : {plugin_methods(), player_methods()}) {
+        for (const Method& m : methods) {
+            INFO(m.name);
+            REQUIRE(names.insert(m.name).second);
+            REQUIRE(find_method(m.name) == &m);
+            // Only plugin.* may do without: new methods can't be forgotten.
+            REQUIRE((!m.needs.empty() || m.name.starts_with("plugin.")));
+            for (const Permission missing : m.needs) {
+                auto may = app.all;
+                std::erase(may, missing);
+                const auto r = app.ask(m.name, "{}", may);
+                REQUIRE_FALSE(r);
+                REQUIRE(r.error().code == ErrorCode::PermissionDenied);
+                REQUIRE(r.error().permission == permission_name(missing));
+                ++checked;
+            }
+            const auto with = app.ask(m.name, "{}", m.needs);  // the opposite: it gets further
+            REQUIRE((with || with.error().code != ErrorCode::PermissionDenied));
+        }
+    }
+    REQUIRE(names.size() == 18);
+    REQUIRE(checked == 20);
+    REQUIRE(app.error("player.fly", "{}", std::vector<Permission>{}) == ErrorCode::MethodNotFound);  // E-19
+}
+
+TEST_CASE("API: playback commands", "[plugin][api]") {
+    FakeApp app;
+    for (const auto m : {"player.play", "player.pause", "player.stop", "player.next", "player.previous", "player.set_mute", "player.ytdl"}) {
+        const Json p = std::string_view(m) == "player.set_mute" ? R"({"muted":true})" : "{}";
+        REQUIRE(app.error(m, p) == ErrorCode::NotNow);  // E-24
+    }
+    REQUIRE(app.error("player.play", R"({"load":1})") == ErrorCode::Stale);
+    REQUIRE(app.done.empty());
+    app.open_file(7);  // the plugin's number is 1, whatever the player calls it
+    REQUIRE(app.error("player.pause", R"({"load":7})") == ErrorCode::Stale);
+    REQUIRE(app.ask("player.play") == Json("null"));
+    REQUIRE(app.ask("player.pause", R"({"load":1})"));
+    REQUIRE(app.ask("player.stop"));
+    REQUIRE(app.ask("player.next"));
+    REQUIRE(app.ask("player.previous"));
+    REQUIRE(app.ask("player.set_mute", R"({"muted":true})"));
+    REQUIRE(app.done == std::vector<std::string>{"play", "pause", "stop", "next", "previous", "mute"});
+    app.open_file(8);
+    REQUIRE(app.error("player.play", R"({"load":1})") == ErrorCode::Stale);
+    REQUIRE(app.ask("player.play", R"({"load":2})"));
+}
+
+TEST_CASE("API: seeking", "[plugin][api]") {
+    FakeApp app;
+    app.open_file(1);
+    REQUIRE(app.error("player.seek", "{}") == ErrorCode::InvalidParams);  // E-22
+    REQUIRE(app.error("player.seek", R"({"to":1,"by":1})") == ErrorCode::InvalidParams);
+    REQUIRE(app.error("player.seek", R"({"to":"5"})") == ErrorCode::InvalidParams);  // E-17
+    REQUIRE(app.error("player.seek", R"({"to":1e999})") == ErrorCode::InvalidParams);
+    REQUIRE(app.error("player.seek", R"({"to":5,"load":9})") == ErrorCode::Stale);
+    REQUIRE(app.done.empty());
+    for (const auto p : {R"({"to":10})", R"({"by":-10,"exact":true})", R"({"by":15.5})", R"({"to":-3})", R"({"by":-1000})", R"({"to":101})"}) REQUIRE(app.ask("player.seek", p));
+    REQUIRE(app.done == std::vector<std::string>{"seek 10 fast", "seek 30 exact", "seek 55.5 fast", "seek 0 fast", "seek 0 fast", "seek 100 fast"});  // E-23
+    app.media.duration = 0;  // a live stream: no end to stop at
+    REQUIRE(app.ask("player.seek", R"({"to":500})"));
+    REQUIRE(app.done.back() == "seek 500 fast");
+}
+
+TEST_CASE("API: volume, speed and tracks", "[plugin][api]") {
+    FakeApp app;
+    app.open_file(1);
+    REQUIRE(app.error("player.set_volume", R"({"volume":-1})") == ErrorCode::InvalidParams);  // E-25
+    REQUIRE(app.error("player.set_volume", "{}") == ErrorCode::InvalidParams);
+    REQUIRE(app.ask("player.set_volume", R"({"volume":500})"));
+    REQUIRE(app.error("player.set_speed", R"({"speed":0.24})") == ErrorCode::InvalidParams);  // E-26
+    REQUIRE(app.error("player.set_speed", R"({"speed":4.1})") == ErrorCode::InvalidParams);
+    REQUIRE(app.ask("player.set_speed", R"({"speed":0.25})"));
+    REQUIRE(app.ask("player.set_speed", R"({"speed":4})"));
+    REQUIRE(app.error("player.set_track", R"({"kind":"audio","id":1})") == ErrorCode::NotFound);  // E-27
+    REQUIRE(app.error("player.set_track", R"({"kind":"sub","id":1})") == ErrorCode::InvalidParams);
+    REQUIRE(app.ask("player.set_track", R"({"kind":"audio","id":2})"));
+    REQUIRE(app.ask("player.set_track", R"({"kind":"subtitle","id":1})"));
+    REQUIRE(app.ask("player.set_track", R"({"kind":"subtitle","id":null})"));
+    REQUIRE(app.done == std::vector<std::string>{"volume 130", "speed 0.25", "speed 4", "track audio 2", "track sub 1", "track sub off"});
+}
+
+TEST_CASE("API: status, with the address only for those who may see it", "[plugin][api]") {
+    FakeApp app;
+    REQUIRE(*app.ask("player.status") == R"({"file":{"load":null},"clock":null,"chapter":null,"tracks":null,"volume":{"volume":100,"muted":false}})");
+    app.open_file(1);
+    const auto with = app.ask("player.status");
+    REQUIRE(with->contains(R"("uri":"/videos/a.mkv")"));
+    REQUIRE(with->contains(R"("position":40)"));
+    const auto without = app.ask("player.status", "", std::vector{Permission::PlayerObserve});
+    REQUIRE(without->contains(R"("title":"A")"));
+    REQUIRE_FALSE(without->contains("videos"));
+}
+
+TEST_CASE("API: opening", "[plugin][api]") {
+    FakeApp app;
+    const std::string id = app.items.id_for({"/videos/b.mkv", "B"});
+    REQUIRE(app.ask("player.open", R"({"item":")" + id + R"("})"));
+    REQUIRE(app.error("player.open", R"({"item":"0123"})") == ErrorCode::NotFound);  // E-28
+    REQUIRE(app.error("player.open", "{}") == ErrorCode::InvalidParams);
+    REQUIRE(app.error("player.open", R"({"item":")" + id + R"(","uri":"/a"})") == ErrorCode::InvalidParams);
+    const auto denied = app.ask("player.open", R"({"uri":"/a.mkv"})", std::vector{Permission::PlayerControl});
+    REQUIRE_FALSE(denied);
+    REQUIRE(denied.error().permission == "player.open_uri");
+    for (const auto bad : {"fd://3", "edl://a", "a.mkv", "file:///a", "", "HTTPS:", "foo://x/file/y", "-", "\\u0000"}) {  // E-29
+        INFO(bad);
+        REQUIRE(app.error("player.open", std::format(R"({{"uri":"{}"}})", bad)) == ErrorCode::InvalidParams);
+    }
+    for (const auto good : {"/a.mkv", "https://example.com/v", "gdrive://1/file/abc"}) REQUIRE(app.ask("player.open", std::format(R"({{"uri":"{}"}})", good)));
+    REQUIRE(app.done == std::vector<std::string>{"open /videos/b.mkv", "open /a.mkv", "open https://example.com/v", "open gdrive://1/file/abc"});
+}
+
+TEST_CASE("API: yt-dlp's data", "[plugin][api]") {
+    FakeApp app;
+    app.open_file(1);
+    REQUIRE(app.error("player.ytdl") == ErrorCode::NotFound);  // E-30
+    app.ytdl = {R"({"webpage_url":"https://example.com/v","formats":[{"url":"x"}]})", "22"};
+    REQUIRE(*app.ask("player.ytdl") == R"({"load":1,"webpage_url":"https://example.com/v","format":"22","info":{"webpage_url":"https://example.com/v","formats":[{"url":"x"}]}})");
+    app.ytdl.json = "{broken";
+    REQUIRE(app.error("player.ytdl") == ErrorCode::Internal);
+}
+
+TEST_CASE("API: the queue names its videos by ID", "[plugin][api]") {
+    FakeApp app;
+    REQUIRE(*app.ask("queue.get") == R"({"items":[]})");
+    app.queue = {{{"/v/a.mkv", "A"}, {"gdrive://1/file/x", "X"}}, 0};
+    app.watched = {{"/v/a.mkv", {100, 12, false}}, {"gdrive://1/file/x", {0, 0, true}}};
+    const auto r = *app.ask("queue.get");
+    REQUIRE_FALSE(r.contains("/v/"));
+    REQUIRE_FALSE(r.contains("gdrive"));
+    const std::string a = app.items.id_for({"/v/a.mkv", "A"});
+    const std::string x = app.items.id_for({"gdrive://1/file/x", "X"});
+    REQUIRE(r == std::format(R"({{"items":[{{"item":"{}","title":"A","kind":"video","duration":100,"position":12,"watched":false}},{{"item":"{}","title":"X","kind":"video","watched":true}}],"current":0}})", a, x));
+
+    REQUIRE(app.ask("queue.add", std::format(R"({{"item":"{}"}})", x)) == Json("null"));
+    REQUIRE(app.ask("queue.add", std::format(R"({{"item":"{}","next":true}})", a)));
+    REQUIRE(app.ask("queue.remove", std::format(R"({{"index":1,"item":"{}"}})", x)));
+    REQUIRE(app.ask("queue.clear"));
+    REQUIRE(app.done == std::vector<std::string>{"add gdrive://1/file/x X false", "add /v/a.mkv A true", "remove 1 gdrive://1/file/x", "clear"});
+    REQUIRE(app.error("queue.add", R"({"item":"nope"})") == ErrorCode::NotFound);
+    REQUIRE(app.error("queue.remove", R"({"index":0,"item":"nope"})") == ErrorCode::Stale);  // E-34
+    REQUIRE(app.error("queue.remove", std::format(R"({{"index":-1,"item":"{}"}})", a)) == ErrorCode::InvalidParams);
+    app.queue_answer = fail(ErrorCode::NotNow, "The queue is full.");  // E-35, decided by the app
+    REQUIRE(app.error("queue.add", std::format(R"({{"item":"{}"}})", a)) == ErrorCode::NotNow);
+    REQUIRE(app.error("queue.add", std::format(R"({{"item":"{}"}})", a), std::vector{Permission::LibraryRead}) == ErrorCode::PermissionDenied);
+}
+
+TEST_CASE("Item IDs: the same video has one ID, which depends on the installation", "[plugin][api]") {
+    ItemIds one("salt 1"), again("salt 1"), other("salt 2");
+    const auto id = one.id_for({"gdrive://1/file/abc", "A"});
+    REQUIRE(id.size() == 32);
+    REQUIRE(again.id_for({"gdrive://2/file/abc", "A"}) == id);  // another account, the same file
+    REQUIRE(other.id_for({"gdrive://1/file/abc", "A"}) != id);
+    REQUIRE(one.id_for({"gdrive://1/file/abd", "A"}) != id);
+    REQUIRE(one.find(id)->path == "gdrive://1/file/abc");
+    REQUIRE_FALSE(other.find(id));
+    REQUIRE(random_hex_128() != random_hex_128());
+}
+
+TEST_CASE("API: autostart needs no permission", "[plugin][api]") {
+    FakeApp app;
+    REQUIRE(app.ask("plugin.set_autostart", R"({"enabled":true})", std::vector<Permission>{}));
+    REQUIRE(app.ask("plugin.set_autostart", R"({"enabled":false})", std::vector<Permission>{}));
+    REQUIRE(app.error("plugin.set_autostart", "{}") == ErrorCode::InvalidParams);
+    REQUIRE(app.done == std::vector<std::string>{"autostart", "no autostart"});
+}

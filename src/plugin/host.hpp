@@ -1,0 +1,223 @@
+#pragma once
+
+// Runs the plugins (docs/plugin-system-spec.md §3, §6). Everything with a trailing underscore
+// belongs to T9 unless it says otherwise.
+
+#include "mpvx/plugin.hpp"
+#include "plugin/api.hpp"
+#include "plugin/instance.hpp"
+#include "plugin/isolation.hpp"
+#include "plugin/item_ids.hpp"
+#include "plugin/loop.hpp"
+#include "plugin/manifest.hpp"
+#include "plugin/player_watch.hpp"
+#include "plugin/process.hpp"
+#include "plugin/registry.hpp"
+#include "plugin/supervisor.hpp"
+#include "sdk/channel.hpp"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <condition_variable>
+#include <deque>
+#include <expected>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace mpvx::plugin {
+
+inline constexpr int kProtocol = 1;
+inline constexpr std::size_t kMaxLogLines = 500;
+
+class Host final : public PluginHost {
+public:
+    Host(HostOptions options, AppBridge app);
+    ~Host() override;
+    Host(const Host&) = delete;
+    Host& operator=(const Host&) = delete;
+
+    void app_ready() override;
+    void media_changed() override;
+    void begin_shutdown() override;
+    void shutdown() override;
+    [[nodiscard]] std::vector<PluginView> plugins() const override;
+    [[nodiscard]] std::vector<std::string> notes() const override;
+    [[nodiscard]] std::vector<std::string> log(std::string_view id) const override;
+    void set_on_changed(std::function<void()> fn) override;
+    void set_enabled(std::string_view id, bool on) override;
+    void restart(std::string_view id) override;
+
+    // What the plugin did wrong so far, for --plugin-check. Any thread.
+    [[nodiscard]] std::vector<std::string> problems(std::string_view id) const;
+
+private:
+    using Ms = std::chrono::milliseconds;
+    using OnReply = std::function<void(Result<Json>)>;
+
+    struct Session;
+    // One process, from its start to its end. After a fault it stays until the process is gone.
+    struct Run {
+        Session* session{nullptr};
+        std::unique_ptr<Process> process;
+        std::unique_ptr<Channel> channel;
+        bool ready{false};
+        bool over{false};    // ignore everything but its exit
+        bool killed{false};  // by mpvx
+        std::array<std::string, 3> paths;  // state, cache and run, as the plugin sees them
+        std::set<PlayerEvent> events;
+        bool wants_ping{false};
+        Loop::Time heard;  // when it last sent something
+        std::string log_part;
+        LineSplitter trace_lines;
+        Loop::TimerId tick{0}, ping{0}, step{0};
+    };
+    struct Session {
+        std::string id;
+        PluginOrigin origin{PluginOrigin::Bundled};
+        std::filesystem::path folder;
+        std::optional<Manifest> manifest;  // nullopt: the package is broken
+        Supervisor supervisor{false};
+        BlockReason reason{BlockReason::None};
+        std::string message, commands;
+        BlockReason defect{BlockReason::None};  // of the package itself; explained by defect_text
+        std::string defect_text;
+        bool allowed_without{false};  // to run without isolation
+        bool isolated{true};
+        bool checking{false};
+        std::shared_ptr<Run> run;
+        Loop::TimerId backoff{0};
+    };
+    struct CheckResult {
+        std::string runtime_problem;
+        std::optional<IsolationProblem> isolation;
+    };
+    // Outlives the host.
+    struct Gate {
+        std::mutex mutex;
+        Host* host{nullptr};
+    };
+    struct Published {
+        PluginView view;
+        std::deque<std::string> log;
+        std::vector<std::string> problems;
+    };
+
+    // Any thread
+    [[nodiscard]] Ms scaled(Ms t) const { return std::chrono::duration_cast<Ms>(t * options_.time_scale); }
+    void post_to(std::string_view id, std::function<void(Session&)> fn);
+    // Runs `fn` with app_ unless the app is closing.
+    bool with_app(const std::function<void()>& fn);
+
+    // Loading
+    void load();
+    void add(std::filesystem::path folder, PluginOrigin origin);
+    void reload(Session& s);
+    void use_manifest(Session& s, const std::expected<Manifest, ManifestError>& m);
+    void save(std::function<void(PluginsFile&)> change);
+
+    // Starting
+    [[nodiscard]] bool wanted(const Session& s) const;
+    void activate_wanted();
+    void check(Session& s, Event then);
+    void checked(Session& s, Event then, const CheckResult& r);
+    void block(Session& s, BlockReason reason, std::string message, std::string commands = {});
+    void apply(Session& s, Event e);
+    [[nodiscard]] std::expected<SandboxSpec, std::string> sandbox_spec(const Session& s) const;
+    [[nodiscard]] ProcessSpec process_spec(const Session& s, SandboxSpec sandbox) const;
+    void spawn(Session& s);
+    void open_channel(const std::shared_ptr<Run>& run);
+    void initialize(Run& run);
+    void initialized(Run& run, const Json& result);
+    void subscribe(Run& run, const std::vector<std::string>& events);
+    // T10
+    void begin_check();
+    [[nodiscard]] std::string python_problem(std::string_view needed);
+    void find_notes();
+
+    // Running
+    void on_request(const std::shared_ptr<Run>& run, Request r);
+    void on_notification(const std::shared_ptr<Run>& run, Notification n);
+    void run_method(const std::shared_ptr<Run>& run, std::string_view method, Json params, OnReply reply);
+    void read_output(Run& run, std::string_view bytes);
+    void ask(Run& run, std::string method, Json params, OnReply reply, std::optional<Ms> deadline);
+    void arm_tick(Run& run);
+    void arm_ping(Run& run);
+    void refresh_player();
+    void broadcast(const std::vector<PlayerWatch::Out>& events);
+    void send_event(Run& run, const PlayerWatch::Out& event);
+
+    // Ending
+    void begin_stop(const std::shared_ptr<Run>& run);
+    void close_input(Run& run);
+    void output_ended(Run& run);
+    void fault(Run& run, std::string reason);
+    void exited(Run& run, int code, int signal);
+    void retire(Session& s);  // forgets s.run; the process may still have to end
+    void finish_if_idle();
+
+    // Telling the app
+    void say(const Session& s, std::string_view line);     // into the log
+    void problem(const Session& s, std::string_view text);  // the same, and a problem for --plugin-check
+    void read_log(Run& run, std::string_view bytes);
+    void trace(const Run& run, std::string_view arrow, std::string_view line) const;
+    void publish(const Session& s);
+    void changed();
+
+    const HostOptions options_;
+    const Registry registry_;
+    std::string python_{"/usr/bin/python3"};
+
+    // Guards app_ against begin_shutdown(): the player is destroyed after it.
+    std::mutex app_mutex_;
+    AppBridge app_;
+    bool app_gone_{false};  // under app_mutex_
+    std::atomic<bool> quitting_{false};
+    std::atomic<bool> media_dirty_{false};
+    std::shared_ptr<Gate> gate_;  // for answers from the app that come late
+
+    mutable std::mutex views_mutex_;
+    std::map<std::string, Published, std::less<>> published_;  // under views_mutex_
+    std::vector<std::string> notes_;                           // under views_mutex_
+    std::mutex on_changed_mutex_;
+    std::function<void()> on_changed_;  // under on_changed_mutex_
+
+    std::mutex done_mutex_;
+    std::condition_variable done_;
+    bool all_ended_{false};  // under done_mutex_
+    bool shut_down_{false};  // the thread that calls shutdown()
+
+    PluginsFile file_;
+    std::map<std::string, std::unique_ptr<Session>, std::less<>> sessions_;
+    std::vector<std::shared_ptr<Run>> ending_;
+    std::unique_ptr<Instance> instance_;
+    std::unique_ptr<ItemIds> items_;
+    PlayerWatch watch_;
+    std::unique_ptr<ApiContext> api_;
+    Loop::TimerId clock_{0};
+    Loop::TimerId changed_soon_{0};
+    Loop::TimerId check_timer_{0};
+    bool app_ready_{false};
+    bool file_opened_{false};
+
+    // The checks before a plugin starts, on T10. Their results are kept for this launch.
+    std::optional<std::string> python_version_;
+    std::optional<std::optional<IsolationProblem>> isolation_;
+    bool notes_found_{false};
+    std::uint64_t checks_{0};
+    std::atomic<std::uint64_t> check_running_{0};  // its number; 0 = none
+    std::atomic<bool> cancel_check_{false};
+
+    // Last, so that they end first.
+    Worker worker_;
+    Loop loop_;
+};
+
+} // namespace mpvx::plugin

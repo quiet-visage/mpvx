@@ -1,0 +1,7 @@
+{"jsonrpc":"2.0","id":1,"method":"player.seek","params":{"to":8,"load":1}}
+{"jsonrpc":"2.0","id":"a","result":{"protocol":1,"subscribe":["player.chapter"]}}
+{"jsonrpc":"2.0","id":2,"error":{"code":-32004,"message":"no","data":{"user_message":"Not now","action":{"label":"Retry","command":"x","args":{}}}}}
+{"jsonrpc":"2.0","method":"ping"}
+print("left over")
+
+{"jsonrpc":"2.0","id":3,"result":null}

@@ -1,0 +1,11 @@
+foo
+foo://{space}/file/{id}
+foo://{space}/folder/{id}
+foo://{space}/all
+foo:{id}
+foo://a/file/b
+foo://a/folder/c
+foo://a/all
+gdrive://a/file/..
+foo://a/file/
+bar://x/y

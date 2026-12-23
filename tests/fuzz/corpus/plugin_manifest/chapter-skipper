@@ -1,0 +1,13 @@
+{
+  "manifest": 1,
+  "id": "chapter-skipper",
+  "name": "Chapter Skipper",
+  "version": "1.0.0",
+  "description": "Skips chapters named Opening, Ending, Intro or Credits.",
+  "author": "mpvx",
+  "license": "GPL-3.0-or-later",
+  "protocol": 1,
+  "run": { "runtime": "python3", "entry": "main.py", "min_version": "3.10" },
+  "activation": ["player"],
+  "permissions": ["player.observe", "player.control"]
+}

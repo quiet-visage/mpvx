@@ -1,0 +1,13 @@
+# Allows mpvx to isolate plugins where AppArmor restricts user namespaces, as on Ubuntu 24.04 and
+# newer. It restricts nothing. The program it is for runs nothing but bwrap.
+#
+# Packages install this file as /etc/apparmor.d/mpvx-plugin-launch. Without a package, run once:
+#   sudo install -m 644 @CMAKE_INSTALL_PREFIX@/share/mpvx/apparmor/mpvx-plugin-launch /etc/apparmor.d/
+#   sudo apparmor_parser -r /etc/apparmor.d/mpvx-plugin-launch
+abi <abi/4.0>,
+include <tunables/global>
+
+profile mpvx-plugin-launch @MPVX_PLUGIN_LAUNCH_PATH@ flags=(unconfined) {
+  userns,
+  include if exists <local/mpvx-plugin-launch>
+}

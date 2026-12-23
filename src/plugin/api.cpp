@@ -1,0 +1,55 @@
+#include "plugin/api.hpp"
+
+#include "plugin/wire/codec.hpp"
+#include "plugin/wire/lifecycle.hpp"
+
+#include <algorithm>
+#include <array>
+#include <format>
+#include <utility>
+
+namespace mpvx::plugin {
+
+namespace {
+
+void set_autostart(ApiContext&, Call call) {
+    const auto p = wire::decode<wire::SetAutostartParams>(call.params);
+    if (!p) return call.reply(std::unexpected(p.error()));
+    call.set_autostart(p->enabled);
+    call.reply(Json("null"));
+}
+
+} // namespace
+
+bool Call::may(Permission p) const noexcept { return std::ranges::contains(permissions, p); }
+
+std::unexpected<Error> permission_denied(Permission p) {
+    Error e;
+    e.code = ErrorCode::PermissionDenied;
+    e.permission = permission_name(p);
+    e.message = std::format("This needs the permission \"{}\".", e.permission);
+    return std::unexpected(std::move(e));
+}
+
+std::span<const Method> plugin_methods() {
+    static const std::array<Method, 1> methods{{{"plugin.set_autostart", {}, set_autostart}}};
+    return methods;
+}
+
+const Method* find_method(std::string_view name) noexcept {
+    for (const auto methods : {plugin_methods(), player_methods()}) {
+        if (const auto it = std::ranges::find(methods, name, &Method::name); it != methods.end()) return &*it;
+    }
+    return nullptr;
+}
+
+void dispatch(ApiContext& context, std::string_view method, Call call) {
+    const Method* m = find_method(method);
+    if (!m) return call.reply(fail(ErrorCode::MethodNotFound, std::format("There is no method \"{}\".", method)));
+    for (const Permission p : m->needs) {
+        if (!call.may(p)) return call.reply(permission_denied(p));
+    }
+    m->run(context, std::move(call));
+}
+
+} // namespace mpvx::plugin

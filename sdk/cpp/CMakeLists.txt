@@ -4,6 +4,7 @@
 # The including project provides the target mpvx_glaze (glaze's headers) and the flags for C++26
 # reflection in MPVX_REFLECTION_FLAG_LIST.
 add_library(mpvx_plugin_sdk STATIC
+    src/channel.cpp
     src/http.cpp
     src/process.cpp
 )
