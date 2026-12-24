@@ -107,6 +107,7 @@ struct FakeApp {
     ApiContext context{.app = bridge,
                        .watch = watch,
                        .items = items,
+                       .with_app = [](const std::function<void()>& fn) { fn(); return true; },
                        .refresh_player = [this] { (void)watch.update(media, {}); },
                        .post = post,
                        .work = post,

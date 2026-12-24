@@ -57,10 +57,13 @@ void add_subtitles(ApiContext& c, Call call) {
     c.media.write_subtitles(p->format, std::move(p->text),
                             [&c, load = p->load, track = std::move(track), reply = std::move(call.reply)](const Result<std::filesystem::path>& file) mutable {
                                 if (!file) return reply(std::unexpected(file.error()));
-                                if (const auto r = check_open(c, load); !r) return reply(std::unexpected(r.error()));  // meanwhile
-                                track.path = file->string();
-                                c.app.add_subtitles(std::move(track));
-                                reply(Json("null"));
+                                Result<void> r = fail(ErrorCode::Unavailable, "mpvx is closing");
+                                (void)c.with_app([&] {
+                                    r = check_open(c, load);  // it may be another one by now
+                                    track.path = file->string();
+                                    if (r) c.app.add_subtitles(std::move(track));
+                                });
+                                r ? reply(Json("null")) : reply(std::unexpected(r.error()));
                             });
 }
 

@@ -36,6 +36,8 @@ struct ApiContext {
     AppBridge& app;
     PlayerWatch& watch;
     ItemIds& items;
+    // Calls the app outside of a request, which must happen in here. False: mpvx is quitting.
+    std::function<bool(const std::function<void()>&)> with_app;
     std::function<void()> refresh_player;             // brings `watch` up to date
     std::function<void(std::function<void()>)> post;  // to T9, from any thread
     std::function<void(std::function<void()>)> work;  // to T10, from any thread: for what may block

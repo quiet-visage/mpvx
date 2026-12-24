@@ -317,11 +317,12 @@ void Host::load() {
     const auto subtitles = [this] {
         return instance_->prepare(".subtitles").transform([this](const fs::path& folder) { return folder / instance_->id(); });
     };
+    const auto to_loop_with_app = [this, to_loop](Loop::Task task) { to_loop([this, task = std::move(task)] { with_app(task); }); };
     media_ = std::make_unique<MediaAccess>(app_.open_media, subtitles, to_reader, to_loop);
     sync_ = std::make_unique<RemoteSync>(RemoteSync::Deps{
         .app = app_,
         .hub = *hub_,
-        .post = [this, to_loop](Loop::Task task) { to_loop([this, task = std::move(task)] { with_app(task); }); },
+        .post = to_loop_with_app,
         .read = to_reader,
         .after = [this](Ms delay, Loop::Task task) {
             return loop_.at(Loop::Clock::now() + scaled(delay), [this, task = std::move(task)] { with_app(task); });
@@ -362,6 +363,7 @@ void Host::load() {
         .app = app_,
         .watch = watch_,
         .items = *items_,
+        .with_app = [this](const std::function<void()>& fn) { return with_app(fn); },
         .refresh_player = [this] { refresh_player(); },
         .post = to_loop,
         .work = to_worker,
