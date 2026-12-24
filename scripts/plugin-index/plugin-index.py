@@ -30,7 +30,10 @@ PERMISSIONS = {
 }
 ID = re.compile(r"(?!mpvx)[a-z][a-z0-9-]{1,31}")
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.\.?$)[A-Za-z0-9._-]{1,100}")
-VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?")
+# SemVer, without build metadata. mpvx leaves out what doesn't match.
+NUMBER = r"(?:0|[1-9][0-9]*)"
+PRE_RELEASE = rf"(?:{NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+VERSION = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-{PRE_RELEASE}(?:\.{PRE_RELEASE})*)?")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_INDEX = 4 * 1024 * 1024
 MAX_PACKAGE = 200 * 1024 * 1024
@@ -225,7 +228,9 @@ def changes(index, previous):
             continue
         versions = {v["version"]: v for v in plugin["versions"]}
         for v in old["versions"]:
-            if v["version"] in versions and versions[v["version"]] != v:
+            if v["version"] not in versions:
+                errors.append(f"{old['id']} {v['version']}: was removed. Revoke it instead, so that installed copies stop.")
+            elif versions[v["version"]] != v:
                 errors.append(f"{old['id']} {v['version']}: was changed. Publish a new version instead.")
         for v in old["revoked"]:
             if v not in plugin["revoked"]:
@@ -269,6 +274,7 @@ def check_package(plugin, version, platform, asset, attestation):
             if done.returncode != 0:
                 return [f"{where}: wasn't built by GitHub Actions in {plugin['repo']}"]
         # Only read, never unpacked.
+        errors = [f"{where}: has no mpvx-plugin.json at the top"]
         with tarfile.open(file, "r:gz") as package:
             for entry in package:
                 if not (entry.isfile() or entry.isdir()):
@@ -277,8 +283,8 @@ def check_package(plugin, version, platform, asset, attestation):
                     manifest = json.loads(package.extractfile(entry).read())
                     same = (manifest.get("id") == plugin["id"] and manifest.get("version") == version["version"]
                             and set(manifest.get("permissions", [])) == set(version["permissions"]))
-                    return [] if same else [f"{where}: its mpvx-plugin.json has another id, version or permissions"]
-    return [f"{where}: has no mpvx-plugin.json at the top"]
+                    errors = [] if same else [f"{where}: its mpvx-plugin.json has another id, version or permissions"]
+    return errors
 
 
 def check(args):

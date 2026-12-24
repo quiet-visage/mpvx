@@ -167,4 +167,20 @@ TEST_CASE("Index: what scripts/plugin-index makes is what mpvx accepts", "[plugi
     // It doesn't sign what mpvx would leave out.
     std::ofstream(tmp.path / "index.json") << index(version("1.0"));
     REQUIRE_FALSE(run(tool + " sign index.json --key key.pem"));
+
+    // A published version stays on the list, or mpvx couldn't stop it any more.
+    const auto write = [&](const char* name, const std::string& versions, int serial) {
+        std::string made_by_others = index(versions, "", serial);
+        made_by_others.replace(made_by_others.find("\"official\":true"), 15, "\"official\":false");
+        std::ofstream(tmp.path / name) << made_by_others;
+    };
+    const std::string both = version("1.0.0") + "," + version("1.1.0");
+    write("old.json", both, 3);
+    write("new.json", both + "," + version("1.2.0-rc.1"), 4);
+    REQUIRE(run(tool + " check new.json --previous old.json"));
+    for (const std::string& bad : {version("1.0.0"), both + "," + version("1.2.0-01"), both + "," + version("1.2.0-a..b")}) {
+        INFO(bad);
+        write("new.json", bad, 4);
+        REQUIRE_FALSE(run(tool + " check new.json --previous old.json"));
+    }
 }
