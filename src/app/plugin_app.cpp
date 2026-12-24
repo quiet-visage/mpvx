@@ -98,15 +98,20 @@ void PluginApp::connect(const slint::ComponentHandle<MainWindow>& ui, Window win
         if (const auto h = host.lock()) h->media_changed();
     });
     const auto library = parts_.library;
-    const auto pick_file = [library](DialogRequest request, std::function<void(DialogResult)> done) {
-        library->open_media_file_dialog(std::move(request), [done = std::move(done)](DialogResult r) { on_gui([done, r = std::move(r)] { done(r); }); });
+    const auto later = [](std::function<void(DialogResult)> done) {
+        return [done = std::move(done)](DialogResult r) { on_gui([done, r = std::move(r)] { done(r); }); };
+    };
+    const auto pick_file = [library, later](DialogRequest request, std::function<void(DialogResult)> done) {
+        const auto answer = later(std::move(done));
+        if (!library->open_media_file_dialog(std::move(request), answer)) answer({.status = DialogStatus::Busy, .path = {}});
     };
     controller_ = PluginController::install(
         ui, host_, parts_.config,
         {.pick =
-             [library, pick_file](bool folder, std::function<void(DialogResult)> done) {
+             [library, pick_file, later](bool folder, std::function<void(DialogResult)> done) {
                  if (!folder) return pick_file({.title = "Choose a Program", .directory = false, .start_dir = "/usr/bin", .filters = {}}, std::move(done));
-                 library->open_external_folder_dialog([done = std::move(done)](DialogResult r) { on_gui([done, r = std::move(r)] { done(r); }); });
+                 const auto answer = later(std::move(done));
+                 if (!library->open_external_folder_dialog(answer)) answer({.status = DialogStatus::Busy, .path = {}});
              },
          .pick_file = pick_file,
          .open_url = [library](const std::string& url) { library->open_path(url); },

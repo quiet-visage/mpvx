@@ -176,15 +176,24 @@ export component PluginDialogView inherits ModalCard {
             padding: 18px;
             spacing: 14px;
             DialogHeader { }
-            if PluginUi.dialog.text != "" : Text {
-                text: PluginUi.dialog.text;
-                font-size: 12px;
-                color: Theme.text-primary;
-                wrap: word-wrap;
+            // Both scroll when the window is too low for them: the buttons stay.
+            if PluginUi.dialog.text != "" : Flickable {
+                width: frame.width - 36px;
+                preferred-height: message.preferred-height;
+                min-height: 0px;
+                vertical-stretch: root.form ? 0 : 1;
+                content-height: message.preferred-height;
+                message := Text {
+                    width: parent.width;
+                    height: self.preferred-height;
+                    text: PluginUi.dialog.text;
+                    font-size: 12px;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                }
             }
             if root.form : Flickable {
-                // Scrolls when the window is too low for it. The width is given, because the rows
-                // choose their layout by it.
+                // The width is given, because the rows choose their layout by it.
                 width: frame.width - 36px;
                 preferred-height: body.preferred-height;
                 min-height: 0px;

@@ -27,12 +27,18 @@ void update_rows(slint::VectorModel<Row>& model, std::vector<Row> rows) {
     while (model.row_count() > rows.size()) model.erase(model.row_count() - 1);
 }
 
+template <typename Row>
+[[nodiscard]] bool same_rows(const std::shared_ptr<slint::Model<Row>>& a, const std::shared_ptr<slint::Model<Row>>& b) {
+    bool same = a && b && a->row_count() == b->row_count();
+    for (std::size_t i = 0; same && i < a->row_count(); ++i) same = *a->row_data(i) == *b->row_data(i);
+    return same;
+}
+
 // `old` if it has the same rows, so that what shows them stays and a click on it isn't lost.
 template <typename Row>
 [[nodiscard]] std::shared_ptr<slint::Model<Row>> keep_rows(const std::shared_ptr<slint::Model<Row>>& old, std::vector<Row> rows) {
-    bool same = old && old->row_count() == rows.size();
-    for (std::size_t i = 0; same && i < rows.size(); ++i) same = *old->row_data(i) == rows[i];
-    return same ? old : std::make_shared<slint::VectorModel<Row>>(std::move(rows));
+    const std::shared_ptr<slint::Model<Row>> made = std::make_shared<slint::VectorModel<Row>>(std::move(rows));
+    return same_rows(old, made) ? old : made;
 }
 
 [[nodiscard]] std::vector<PluginButton> button_rows(const std::vector<plugin::ErrorAction>& actions);

@@ -145,7 +145,7 @@ TEST_CASE("Dialogs of plugins: a form sends what is in its fields", "[ui][plugin
     g.invoke_field_choice(2, 1);
     g.invoke_field_text(3, "new");
     REQUIRE(g.get_fields()->row_data(0)->row.bool_value);
-    REQUIRE(g.get_fields()->row_data(1)->row.value_text == "0.30000000000000004");
+    REQUIRE(g.get_fields()->row_data(1)->row.value_text == "0.3");
     REQUIRE(g.get_fields()->row_data(2)->row.choice_index == 1);
     REQUIRE_FALSE(g.get_fields()->row_data(2)->row.modified);
     g.invoke_field_check(5, 0, true);
@@ -211,6 +211,8 @@ TEST_CASE("Dialogs of plugins: no file picker, and an answer that comes too late
     REQUIRE(h.file_dialogs.at(0).filters.empty());
     h.file_answers.at(0)({.status = DialogStatus::Unavailable, .path = {}});
     REQUIRE(h.shows("No file picker is available."));
+    set_dialogs(h, {prompt(1, Prompt::Kind::PickFile)});  // something else has changed
+    REQUIRE(h.shows("No file picker is available."));
     REQUIRE(h.host->calls.empty());  // the user can still close it
     set_dialogs(h, {prompt(2, Prompt::Kind::PickFile)});
     REQUIRE(h.file_dialogs.size() == 2);
@@ -222,6 +224,60 @@ TEST_CASE("Dialogs of plugins: no file picker, and an answer that comes too late
     REQUIRE(h.file_dialogs.size() == 3);
     h.file_answers.at(2)({.status = DialogStatus::Selected, .path = "/files/for-3"});
     REQUIRE(h.host->calls == Calls{"accept 3"});
+
+    // mpvx itself has a file dialog open.
+    set_dialogs(h, {prompt(4, Prompt::Kind::PickFile)});
+    h.file_answers.at(3)({.status = DialogStatus::Busy, .path = {}});
+    REQUIRE(h.shows("Close the other file dialog first."));
+    h.press("Choose another file…");
+    REQUIRE(h.file_dialogs.size() == 5);
+}
+
+TEST_CASE("Dialogs of plugins: however long the text is, the buttons stay in the window", "[ui][plugin][dialogs]") {
+    PluginsHarness h({view("a", PluginState::Ready)});
+    h.ui->window().set_size(slint::LogicalSize({640.f, 400.f}));
+    const auto inside = [&](std::string_view label) {
+        int found = 0;
+        for (const auto& e : h.find(label)) {
+            if (e.accessible_role() != slint::language::AccessibleRole::Button) continue;
+            const auto at = e.absolute_position();
+            const auto size = e.size();
+            INFO(label << ": " << at.x << ", " << at.y << ", " << size.width << " x " << size.height);
+            CHECK((at.x >= 0 && at.y >= 0 && at.x + size.width <= 640 && at.y + size.height <= 400));
+            ++found;
+        }
+        return found > 0;
+    };
+    std::string many;
+    for (int i = 0; i < 100; ++i) many += "A line of the text.\n";
+    Prompt p = prompt(1, Prompt::Kind::Confirm);
+    p.text = many;
+    set_dialogs(h, {p});
+    REQUIRE(inside("Go"));
+    REQUIRE(inside("Cancel"));
+    set_dialogs(h, {});
+
+    plugin::Consent c;
+    c.id = "b";
+    c.name = "Plugin b";
+    c.version = "1.0.0";
+    for (int i = 0; i < 14; ++i) c.permissions.push_back({"Do something that takes " + std::to_string(i) + " words or more to say, which is why it has two lines", false, false});
+    h.ui->global<PluginUi>().invoke_install_from("owner/b");
+    h.host->questions.at(0)(c);
+    h.pump();
+    REQUIRE(inside("Install"));
+    h.press_last("Cancel");
+    h.pump();
+
+    // Whose message it is, and the button that helps.
+    h.ui->set_toast_text(slint::SharedString("Plugin a: " + std::string(290, 'x')));
+    h.ui->set_toast_action("Play anyway");
+    h.pump();
+    REQUIRE(inside("Play anyway"));
+    many.clear();
+    for (int i = 0; i < 60; ++i) many += "word ";
+    h.ui->set_toast_text(slint::SharedString("Plugin a: " + many));
+    REQUIRE(inside("Play anyway"));
 }
 
 TEST_CASE("Folder browser: places, folders, more of them, and choosing one", "[ui][plugin][dialogs]") {

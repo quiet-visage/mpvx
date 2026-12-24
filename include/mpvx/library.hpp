@@ -462,8 +462,9 @@ public:
     void prune_missing_watch_history(std::function<void(std::size_t)> on_done);
     [[nodiscard]] std::optional<WatchHistoryEntry> get_watch_entry(std::string_view path) const;
 
-    void open_external_folder_dialog(std::function<void(DialogResult)> on_finished);
-    void open_media_file_dialog(
+    // False: another one is open, and `on_finished` isn't called.
+    bool open_external_folder_dialog(std::function<void(DialogResult)> on_finished);
+    bool open_media_file_dialog(
         DialogRequest request,
         std::function<void(DialogResult)> on_finished);
     void reveal_in_file_manager(std::string_view path);

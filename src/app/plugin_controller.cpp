@@ -1,6 +1,7 @@
 #include "app/plugin_controller.hpp"
 
 #include "app/plugin_rows.hpp"
+#include "snap.hpp"
 
 #include <algorithm>
 #include <format>
@@ -173,7 +174,10 @@ void PluginController::wire(const MainWindow& ui) {
         s.run_command(std::string(id), std::string(command), {.source = "item", .path = std::string(path)});
     }));
     g.on_setting_bool(with([](Self& s, int row, bool on) { s.change_setting(row, on); }));
-    g.on_setting_number(with([](Self& s, int row, float value) { s.change_setting(row, static_cast<double>(value)); }));
+    g.on_setting_number(with([](Self& s, int row, float value) {
+        const auto* const v = s.setting(row);
+        if (v) s.change_setting(row, schema::snap(static_cast<double>(value), v->setting.min, v->setting.max, v->setting.step));
+    }));
     g.on_setting_choice(with([](Self& s, int row, int index) {
         const auto* const v = s.setting(row);
         if (v && index >= 0 && static_cast<std::size_t>(index) < v->setting.options.size()) {
@@ -299,6 +303,7 @@ void PluginController::setting_action(int row) {
     hooks_.pick(folder, [weak = weak_from_this(), id = page_->id, key = v->setting.key](const DialogResult& r) {
         const auto s = weak.lock();
         if (!s || r.status == DialogStatus::Cancelled) return;
+        if (r.status == DialogStatus::Busy) return s->fail_with("Close the other file dialog first.");
         if (r.status == DialogStatus::Unavailable) return s->fail_with("No file picker is available. Set the path in config.toml.");
         s->store_->set_plugin_value(id, key, r.path);
         auto all = s->store_->plugin_values();
@@ -448,7 +453,7 @@ void PluginController::refresh_details(const MainWindow& ui, const std::vector<P
     } else {
         for (std::size_t i = 0; i < rows.size() && i < settings_->row_count(); ++i) {
             const SettingRow old = *settings_->row_data(i);
-            rows[i].choices = old.choices;
+            if (same_rows(rows[i].choices, old.choices)) rows[i].choices = old.choices;  // an update can have others
             rows[i].items = old.items;
         }
         update_rows(*settings_, std::move(rows));

@@ -2866,9 +2866,9 @@ std::optional<WatchHistoryEntry> LibraryService::get_watch_entry(std::string_vie
     return history_store_.get(cached_history_key_for(path));
 }
 
-void LibraryService::open_external_folder_dialog(std::function<void(DialogResult)> on_finished) {
+bool LibraryService::open_external_folder_dialog(std::function<void(DialogResult)> on_finished) {
     if (dialog_open_.exchange(true, std::memory_order_acq_rel)) {
-        return;
+        return false;
     }
     std::lock_guard lock(dialog_mutex_);
     if (dialog_thread_.joinable()) {
@@ -2882,14 +2882,15 @@ void LibraryService::open_external_folder_dialog(std::function<void(DialogResult
             cb(std::move(result));
         }
     });
+    return true;
 }
 
-void LibraryService::open_media_file_dialog(
+bool LibraryService::open_media_file_dialog(
     DialogRequest request,
     std::function<void(DialogResult)> on_finished)
 {
     if (dialog_open_.exchange(true, std::memory_order_acq_rel)) {
-        return;
+        return false;
     }
     std::lock_guard lock(dialog_mutex_);
     if (dialog_thread_.joinable()) {
@@ -2903,6 +2904,7 @@ void LibraryService::open_media_file_dialog(
             cb(std::move(result));
         }
     });
+    return true;
 }
 
 void LibraryService::reap_spawned_children() {

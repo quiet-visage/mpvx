@@ -551,12 +551,15 @@ export component PopoverLayer inherits Rectangle {
     }
 
     // 6. Quick Settings Popover (Speed, HWDEC, Aspect Ratio, Mini Player)
-    if root.active-popover == ActivePopover.Settings || root.held == ActivePopover.Settings : PopoverSurface {
+    if root.active-popover == ActivePopover.Settings || root.held == ActivePopover.Settings : settings-pop := PopoverSurface {
         open: root.active-popover == ActivePopover.Settings;
         origin: PopoverOrigin.Bottom;
         anchor-x: self.width - 22px;
         width: 300px;
-        height: 292px + (CloudUi.can-save-current ? 42px : 0px) + PluginUi.player-commands.length * 42px;
+        // Of many commands, five are seen at once.
+        property <length> commands-height: PluginUi.player-commands.length * 42px;
+        property <length> commands-shown: min(self.commands-height, 5 * 42px);
+        height: 292px + (CloudUi.can-save-current ? 42px : 0px) + self.commands-shown;
         x: max(16px, parent.width - self.width - 36px);
         y: parent.height - Theme.bottom-gradient-height - self.height + 12px + self.drift;
 
@@ -576,11 +579,21 @@ export component PopoverLayer inherits Rectangle {
                     CloudUi.save-current();
                 }
             }
-            for item in PluginUi.player-commands : PopoverMenuItem {
-                label: item.label;
-                clicked => {
-                    root.active-popover = ActivePopover.None;
-                    PluginUi.run-in-player(item.plugin, item.command);
+            if PluginUi.player-commands.length > 0 : Flickable {
+                height: settings-pop.commands-shown - 10px;
+                content-width: self.width;
+                content-height: settings-pop.commands-height - 10px;
+                VerticalLayout {
+                    width: parent.content-width;
+                    height: parent.content-height;
+                    spacing: 10px;
+                    for item in PluginUi.player-commands : PopoverMenuItem {
+                        label: item.label;
+                        clicked => {
+                            root.active-popover = ActivePopover.None;
+                            PluginUi.run-in-player(item.plugin, item.command);
+                        }
+                    }
                 }
             }
 

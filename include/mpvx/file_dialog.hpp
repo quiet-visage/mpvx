@@ -26,6 +26,7 @@ enum class DialogStatus : uint8_t {
     Selected,    // `path` holds the user's choice
     Cancelled,   // a picker was shown and dismissed
     Unavailable, // no picker could be shown (no portal, no helper tool, no display)
+    Busy,        // another picker of mpvx is open. run_file_dialog_blocking() doesn't say this.
 };
 
 struct DialogResult {

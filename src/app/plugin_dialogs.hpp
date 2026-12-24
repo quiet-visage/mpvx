@@ -53,6 +53,7 @@ private:
     const std::shared_ptr<plugin::PluginHost> host_;
     const PickFile pick_;
     std::optional<plugin::Prompt> prompt_;  // the one that is shown
+    std::string told_;                      // its problem as the host has it
     bool picking_{false};                   // the system's file dialog is open
 
     std::shared_ptr<slint::VectorModel<PluginField>> fields_;

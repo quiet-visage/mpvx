@@ -1388,8 +1388,9 @@ export component MainWindow inherits Window {
         if root.toast-text != "" : GlassSurface {
             x: (parent.width - self.width) / 2;
             y: parent.height - self.height - 24px;
-            width: toast-row.preferred-width;
-            height: 40px;
+            // A long message has several lines, so that its button stays in the window.
+            width: min(toast-row.preferred-width, parent.width - 32px, 720px);
+            height: max(40px, toast-label.preferred-height + 20px);
             radius: 20px;
             accessible-role: AccessibleRole.text;
             accessible-label: root.toast-text;
@@ -1400,11 +1401,14 @@ export component MainWindow inherits Window {
                 padding-left: 16px;
                 padding-right: 8px;
                 spacing: 12px;
-                Text {
+                toast-label := Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;  // otherwise that of its longest word, which can be an address
                     text: root.toast-text;
                     font-size: 12px;
                     color: Theme.text-primary;
                     vertical-alignment: center;
+                    wrap: word-wrap;
                 }
                 if root.toast-action != "" : Rectangle {
                     width: toast-action-txt.preferred-width + 20px;

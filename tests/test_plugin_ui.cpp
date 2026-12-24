@@ -226,11 +226,49 @@ TEST_CASE("A plugin's page: its settings are the same controls as mpvx's own", "
     g.invoke_setting_action(6);
     REQUIRE_FALSE(h.asked_for_folder);
     REQUIRE(h.store->plugin_values().at("a").at("tool") == ConfigStore::PluginValue(std::string("/usr/bin/true")));
-    h.picked = {DialogStatus::Cancelled, "/other"};
-    g.invoke_setting_action(4);
-    REQUIRE(h.store->plugin_values().at("a").at("place") == ConfigStore::PluginValue(std::string("/videos/here")));
+    for (const DialogStatus nothing : {DialogStatus::Cancelled, DialogStatus::Busy, DialogStatus::Unavailable}) {
+        h.picked = {nothing, "/other"};
+        g.invoke_setting_action(4);
+        REQUIRE(h.store->plugin_values().at("a").at("place") == ConfigStore::PluginValue(std::string("/videos/here")));
+        REQUIRE(h.shows("Close the other file dialog first.") == (nothing == DialogStatus::Busy));
+    }
     g.invoke_setting_action(5);
     REQUIRE(h.host->calls.back() == "run a check settings ");
+}
+
+TEST_CASE("A plugin's page: numbers with a fraction, and an update with other choices", "[ui][plugin]") {
+    using enum plugin::PluginSettingKind;
+    PluginView v = view("a", PluginState::Ready);
+    plugin::PluginSetting number = setting(Number, "part", 0.1);
+    number.max = 0.3;
+    number.step = 0.1;
+    v.settings.push_back({number, 0.1, ""});
+    plugin::PluginSetting choice = setting(Choice, "size", std::string("s"));
+    choice.options = {{"s", "Small"}, {"l", "Large"}};
+    v.settings.push_back({choice, std::string("s"), ""});
+    PluginsHarness h({v});
+    const auto& g = h.ui->global<PluginUi>();
+    g.invoke_open_page("a");
+    // The slider has floats: 0.3f is more than 0.3, which the plugin would never get.
+    g.invoke_setting_number(0, 0.3f);
+    REQUIRE(h.store->plugin_values().at("a").at("part") == ConfigStore::PluginValue(0.3));
+    g.invoke_setting_number(0, 0.2f);
+    REQUIRE(h.store->plugin_values().at("a").at("part") == ConfigStore::PluginValue(0.2));
+
+    const auto labels = [&] {
+        const auto rows = g.get_details().settings->row_data(1)->choices;
+        Calls out;
+        for (std::size_t i = 0; i < rows->row_count(); ++i) out.emplace_back(*rows->row_data(i));
+        return out;
+    };
+    const auto before = g.get_details().settings->row_data(1)->choices;
+    h.ctrl->refresh();
+    REQUIRE(g.get_details().settings->row_data(1)->choices == before);  // an open list stays
+    h.host->views[0].settings[1].setting.options = {{"xl", "Huge"}, {"s", "Small"}};
+    h.ctrl->refresh();
+    REQUIRE(labels() == Calls{"Huge", "Small"});
+    g.invoke_setting_choice(1, 0);
+    REQUIRE(h.store->plugin_values().at("a").at("size") == ConfigStore::PluginValue(std::string("xl")));
 }
 
 TEST_CASE("A plugin's page: homepage, permissions, isolation and removing", "[ui][plugin]") {

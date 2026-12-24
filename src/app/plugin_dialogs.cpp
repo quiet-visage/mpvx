@@ -1,9 +1,9 @@
 #include "app/plugin_dialogs.hpp"
 
 #include "app/plugin_rows.hpp"
+#include "snap.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <format>
 #include <ranges>
 #include <utility>
@@ -76,11 +76,7 @@ void PluginDialogs::wire(const PluginUi& g) {
         s.set_value(i, [on](const PluginSetting&) { return Value(on); }, true);
     }));
     g.on_field_number(with([](Self& s, int i, float v) {
-        s.set_value(i, [v](const PluginSetting& p) {
-            // A float isn't exact: back to the nearest step.
-            const double n = p.step > 0 ? p.min + std::round((static_cast<double>(v) - p.min) / p.step) * p.step : static_cast<double>(v);
-            return Value(std::clamp(n, p.min, p.max));
-        }, true);
+        s.set_value(i, [v](const PluginSetting& p) { return Value(schema::snap(static_cast<double>(v), p.min, p.max, p.step)); }, true);
     }));
     g.on_field_choice(with([](Self& s, int i, int option) {
         s.set_value(i, [option](const PluginSetting& p) {
@@ -122,11 +118,13 @@ void PluginDialogs::refresh() {
     }
     Prompt& first = prompts.front();
     if (prompt_ && prompt_->ticket == first.ticket) {
-        if (prompt_->problem == first.problem) return;
+        if (told_ == first.problem) return;  // what pick() found stays
+        told_ = first.problem;
         prompt_->problem = std::move(first.problem);
         return show(g, true);
     }
     prompt_ = std::move(first);
+    told_ = prompt_->problem;
     open(g);
 }
 
@@ -295,8 +293,8 @@ void PluginDialogs::pick() {
             if (s->prompt_ && s->prompt_->kind == Prompt::Kind::PickFile) s->pick();
             return;
         }
-        if (result.status == DialogStatus::Unavailable) {
-            s->prompt_->problem = "No file picker is available.";
+        if (result.status == DialogStatus::Unavailable || result.status == DialogStatus::Busy) {
+            s->prompt_->problem = result.status == DialogStatus::Busy ? "Close the other file dialog first." : "No file picker is available.";
             if (const auto ui = s->ui_.lock()) s->show((*ui)->global<PluginUi>(), true);
             return;
         }

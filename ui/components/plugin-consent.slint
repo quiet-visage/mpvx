@@ -33,7 +33,7 @@ export component PluginConsentDialog inherits ModalCard {
     property <bool> danger: PluginUi.consent.unlisted;
     property <string> verb: PluginUi.consent.installed ? "Allow" : PluginUi.consent.replaces != "" ? "Update" : "Install";
     card-width: 460px;
-    card-height: body.preferred-height;
+    card-height: frame.preferred-height;
     title: root.verb + " " + PluginUi.consent.name;
     dismissed => { PluginUi.answer-consent(false); }
 
@@ -47,45 +47,58 @@ export component PluginConsentDialog inherits ModalCard {
             }
             return reject;
         }
-        body := VerticalLayout {
+        frame := VerticalLayout {
             padding: 18px;
-            spacing: 12px;
-            VerticalLayout {
-                spacing: 3px;
-                Text {
-                    text: root.title + "?";
-                    font-size: 15px;
-                    font-weight: 600;
-                    color: Theme.text-primary;
-                    wrap: word-wrap;
+            spacing: 14px;
+            // Scrolls when the window is too low for it: the buttons stay.
+            Flickable {
+                width: frame.width - 36px;
+                preferred-height: body.preferred-height;
+                min-height: 0px;
+                vertical-stretch: 1;
+                content-height: body.preferred-height;
+                body := VerticalLayout {
+                    width: parent.width;
+                    height: self.preferred-height;
+                    spacing: 12px;
+                    VerticalLayout {
+                        spacing: 3px;
+                        Text {
+                            text: root.title + "?";
+                            font-size: 15px;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: PluginUi.consent.detail;
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if PluginUi.consent.unlisted : Text {
+                        text: "mpvx's developers haven't reviewed this plugin. Only continue if you trust its author.";
+                        font-size: 12px;
+                        color: Theme.danger;
+                        wrap: word-wrap;
+                    }
+                    if PluginUi.consent.old-list : Text {
+                        text: "mpvx couldn't update its list of plugins for a long time, so it may not know about problems with this version.";
+                        font-size: 12px;
+                        color: Theme.danger;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: PluginUi.consent.permissions.length == 0 ? "It asks for nothing special."
+                            : PluginUi.consent.replaces != "" ? "The new version can:" : "It can:";
+                        font-size: 12px;
+                        color: Theme.text-secondary;
+                    }
+                    PermissionList {
+                        permissions: PluginUi.consent.permissions;
+                    }
                 }
-                Text {
-                    text: PluginUi.consent.detail;
-                    font-size: 11px;
-                    color: Theme.text-muted;
-                    wrap: word-wrap;
-                }
-            }
-            if PluginUi.consent.unlisted : Text {
-                text: "mpvx's developers haven't reviewed this plugin. Only continue if you trust its author.";
-                font-size: 12px;
-                color: Theme.danger;
-                wrap: word-wrap;
-            }
-            if PluginUi.consent.old-list : Text {
-                text: "mpvx couldn't update its list of plugins for a long time, so it may not know about problems with this version.";
-                font-size: 12px;
-                color: Theme.danger;
-                wrap: word-wrap;
-            }
-            Text {
-                text: PluginUi.consent.permissions.length == 0 ? "It asks for nothing special."
-                    : PluginUi.consent.replaces != "" ? "The new version can:" : "It can:";
-                font-size: 12px;
-                color: Theme.text-secondary;
-            }
-            PermissionList {
-                permissions: PluginUi.consent.permissions;
             }
             HorizontalLayout {
                 alignment: end;
