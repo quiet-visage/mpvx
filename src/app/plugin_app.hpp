@@ -53,6 +53,8 @@ public:
     // Any thread, also mpv's. They do nothing once the host is gone.
     void register_schemes(mpv_handle* handle, bool is_player) const;
     [[nodiscard]] std::shared_ptr<LibrarySource> make_source(std::string_view uri) const;
+    // Whether the player couldn't read this address (any further).
+    [[nodiscard]] bool stream_broke(std::string_view uri) const { return host_->last_stream_error(uri).has_value(); }
 
     void app_ready() { host_->app_ready(); }
     void library_changed();

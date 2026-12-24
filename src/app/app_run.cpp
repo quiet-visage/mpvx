@@ -891,34 +891,38 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         };
     }
 #endif
-    // A failed open (mpv END_FILE with an error): Drive or the plugin knows the precise reason (§5.6).
-    callbacks.on_error = [settings_weak, active_media_path, ui_weak, player, mini, publish_playing
+    // Tells the user why the current file can't be played: `msg`, unless Drive or the plugin knows
+    // the precise reason (§5.6). GUI thread.
+    const auto explain_error = [settings_weak, active_media_path
 #if MPVX_HAS_CLOUD
-                          , cloud
+                                , cloud
 #endif
 #if MPVX_HAS_PLUGINS
-                          , plugins
+                                , plugins
 #endif
-    ](const std::string& err) {
-        slint::invoke_from_event_loop([=]() {
-            std::string msg = std::format("Couldn't open this file ({}).", err);
+    ](std::string msg) {
 #if MPVX_HAS_CLOUD
-            const std::string path = *active_media_path;
-            if (path.starts_with("gdrive://")) {
-                if (auto e = cloud->last_stream_error(path)) {
-                    msg = e->message;
-                    if (e->code == mpvx::cloud::ErrorCode::AbusiveFile) {
-                        if (auto u = mpvx::parse_cloud_uri(path)) cloud->acknowledge_abuse(u->id);
-                        msg += " Open it again to play it anyway.";
-                    }
+        const std::string path = *active_media_path;
+        if (path.starts_with("gdrive://")) {
+            if (auto e = cloud->last_stream_error(path)) {
+                msg = e->message;
+                if (e->code == mpvx::cloud::ErrorCode::AbusiveFile) {
+                    if (auto u = mpvx::parse_cloud_uri(path)) cloud->acknowledge_abuse(u->id);
+                    msg += " Open it again to play it anyway.";
                 }
             }
+        }
 #endif
-            bool explained = false;
+        bool explained = false;
 #if MPVX_HAS_PLUGINS
-            explained = plugins && plugins->sources().explain_error(*active_media_path);
+        explained = plugins && plugins->sources().explain_error(*active_media_path);
 #endif
-            if (auto s = settings_weak.lock(); s && !explained) s->show_notice(msg);
+        if (auto s = settings_weak.lock(); s && !explained) s->show_notice(msg);
+    };
+    // A failed open (mpv END_FILE with an error).
+    callbacks.on_error = [explain_error, ui_weak, player, mini, publish_playing](const std::string& err) {
+        slint::invoke_from_event_loop([=]() {
+            explain_error(std::format("Couldn't open this file ({}).", err));
             publish_playing();
             // Nothing left to watch: back to the library instead of a blank player (the toast
             // says why). A file started since then is opening, so it stays put.
@@ -1007,10 +1011,37 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         });
     };
 
+    // Whether the download of this remote file broke off. Any thread.
+    const auto stream_broke = [
+#if MPVX_HAS_CLOUD
+                                  cloud
+#endif
+#if MPVX_HAS_CLOUD && MPVX_HAS_PLUGINS
+                                  ,
+#endif
+#if MPVX_HAS_PLUGINS
+                                  plugins
+#endif
+    ]([[maybe_unused]] const std::string& path) {
+        bool broke = false;
+#if MPVX_HAS_CLOUD
+        broke = path.starts_with("gdrive://") && cloud->last_stream_error(path).has_value();
+#endif
+#if MPVX_HAS_PLUGINS
+        broke = broke || (plugins && plugins->stream_broke(path));
+#endif
+        return broke;
+    };
     // End of the current file (§3.3, watch-history spec §3.3, §4.3, §6.5). Authoritative EOF
     // completion runs before EndHudController::on_eof() so autoplay delay==0 never races it.
-    callbacks.on_eof_reached = [ui_weak, player, library, end_hud]() {
+    callbacks.on_eof_reached = [ui_weak, player, library, end_hud, stream_broke, explain_error]() {
         const auto snap = player->progress_snapshot();
+        // To mpv, a remote file that can't be read any further has ended. It hasn't been watched to its end, and
+        // nothing else starts: the position was saved when mpv paused.
+        if (stream_broke(snap.path)) {
+            slint::invoke_from_event_loop([explain_error]() { explain_error("The connection to this video was lost."); });
+            return;
+        }
         if (snap.can_record) {
             library->record_playback_completed(snap.path, snap.duration_sec, snap.canonical_key);
         }

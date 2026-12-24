@@ -203,6 +203,7 @@ Result<RemoteFileInfo> RemoteProvider::open(std::string_view uri, const std::ato
     o.stream_hosts = hosts;
     o.allow_loopback_http = setup_.allow_loopback_http;
     o.time_scale = setup_.time_scale;
+    o.closing = setup_.closing;
     out->name = std::move(r->name);
     out->file = std::make_shared<RemoteFile>(std::string(uri), r->size, std::move(http),
                                              [self = shared_from_this()](const RenewRequest& q, const std::atomic<bool>* c) { return self->renew(q, c); }, std::move(o));
@@ -254,6 +255,7 @@ std::optional<std::string> RemoteProvider::thumbnail(std::string_view uri, std::
     if (!check_http_source(http, hosts, setup_.allow_loopback_http)) return out;
     sdk::HttpRequest request;
     request.timeout_ms = 10'000;
+    request.cancel = setup_.closing.get();
     std::string bytes;
     request.on_data = [&](std::string_view chunk) {
         bytes.append(chunk);

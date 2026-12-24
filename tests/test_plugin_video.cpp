@@ -193,6 +193,33 @@ TEST_CASE("Videos from a plugin: playback survives the plugin's crash", "[plugin
     REQUIRE_FALSE(w.host->last_stream_error("foo://1/file/a"));
 }
 
+TEST_CASE("Videos from a plugin: a download that breaks off isn't the end of the video", "[plugin][host][video]") {
+    // The start can be loaded, and at first nothing more. To mpv, that is where the file ends, so the host has to know better.
+    std::atomic<bool> refuses{true};
+    World w(false, "", [&](const RangeServer::Request& r) -> std::optional<RangeServer::Reply> {
+        const std::string range = r.headers.at("range");  // "bytes=0-99"
+        if (refuses && std::stoull(range.substr(range.find('=') + 1)) >= 1'000'000) return RangeServer::Reply{.status = 403};
+        return std::nullopt;
+    });
+    w.start(false);
+    REQUIRE(wait_until([&] { return !w.host->plugins().empty(); }));  // so that the player knows the address as a remote one
+    const auto broke = [&] { return w.host->last_stream_error("foo://1/file/a").has_value(); };
+    REQUIRE(w.player->load_file("foo://1/file/a"));
+    REQUIRE(wait_until(broke));
+    REQUIRE(w.plays_beyond(0.1));  // what was loaded
+    REQUIRE(w.host->last_stream_error("foo://1/file/a")->user_message == "The server answered with an error (403).");
+
+    // mpv doesn't ask for more of a file that has ended, but the user can open it again.
+    refuses = false;
+    const auto before = w.player->media_state().load;
+    REQUIRE(w.player->load_file("foo://1/file/a"));
+    REQUIRE(wait_until([&] { return w.player->media_state().load > before && w.player->media_state().position > 0; }));
+    REQUIRE_FALSE(broke());
+    REQUIRE(w.player->seek(300));
+    REQUIRE(w.plays_beyond(300.1));
+    REQUIRE_FALSE(broke());
+}
+
 TEST_CASE("Videos from a plugin: the folder of a plugin that is turned off or missing", "[plugin][host][video]") {
     World w(false);
     w.user = {kRoot};

@@ -411,9 +411,14 @@ public:
     void resolve_drive_link(std::string url, Callback<CloudUri> done) override;
     void find_sidecar_subtitles(std::string uri, Callback<std::vector<std::string>> done) override;
     int open_stream(char* uri, mpv_stream_cb_info* info, HandleCtx* hc);
+    // Of the player only: a picture of the same video that can't be loaded says nothing about playing it.
     void record_stream_error(const std::string& uri, const Error& e) {
         std::lock_guard lock(stream_mu_);
         stream_errors_[uri] = e;
+    }
+    void forget_stream_error(const std::string& uri) {
+        std::lock_guard lock(stream_mu_);
+        stream_errors_.erase(uri);
     }
 
     // --- Library (§6) ---
@@ -1019,14 +1024,22 @@ struct StreamCookie {
     std::unique_ptr<DriveStream> stream;
     std::string uri;
     ServiceImpl* impl;
+    bool is_player;
+    bool failed{false};  // as last recorded
 };
 
 int64_t s_read(void* cookie, char* buf, uint64_t n) {
     auto* c = static_cast<StreamCookie*>(cookie);
     const int64_t r = c->stream->read(buf, n);
+    if (!c->is_player || (r < 0) == c->failed) return r;
     if (r < 0) {
-        if (auto e = c->stream->error(); e && e->code != ErrorCode::Cancelled) c->impl->record_stream_error(c->uri, *e);
+        const auto e = c->stream->error();
+        if (!e || e->code == ErrorCode::Cancelled) return r;
+        c->impl->record_stream_error(c->uri, *e);
+    } else {
+        c->impl->forget_stream_error(c->uri);  // after a seek, it works again
     }
+    c->failed = r < 0;
     return r;
 }
 int64_t s_seek(void* cookie, int64_t off) {
@@ -1054,23 +1067,23 @@ void ServiceImpl::register_gdrive(mpv_handle* handle, bool is_player) {
 
 int ServiceImpl::open_stream(char* uri_c, mpv_stream_cb_info* info, HandleCtx* hc) {
     const std::string uri(uri_c);
-    {
-        std::lock_guard lock(stream_mu_);
-        stream_errors_.erase(uri);
-    }
+    if (hc->is_player) forget_stream_error(uri);
+    const auto failed = [&](const Error& e) {
+        if (hc->is_player) record_stream_error(uri, e);
+    };
     const auto u = parse_cloud_uri(uri);
     if (!u || u->kind != CloudUriKind::File) {
-        record_stream_error(uri, Error{ErrorCode::Invalid, "This isn't a Google Drive file address."});
+        failed(Error{ErrorCode::Invalid, "This isn't a Google Drive file address."});
         return MPV_ERROR_LOADING_FAILED;
     }
     const auto a = account(u->account);
     auto c = ctx_for(u->account, false);
     if (!a || !c || !c->api()) {
-        record_stream_error(uri, Error{ErrorCode::Unsupported, "Connect Google Drive to play this file."});
+        failed(Error{ErrorCode::Unsupported, "Connect Google Drive to play this file."});
         return MPV_ERROR_LOADING_FAILED;
     }
     if (a->state == AccountState::NeedsSignIn) {
-        record_stream_error(uri, Error{ErrorCode::NeedsSignIn, std::format("{} needs to sign in again.", a->email)});
+        failed(Error{ErrorCode::NeedsSignIn, std::format("{} needs to sign in again.", a->email)});
         return MPV_ERROR_LOADING_FAILED;
     }
     // files.get with a hard 10 s budget (§5.2).
@@ -1083,12 +1096,12 @@ int ServiceImpl::open_stream(char* uri_c, mpv_stream_cb_info* info, HandleCtx* h
         Error e = meta.error();
         if (e.code == ErrorCode::NotFound) e.message = std::format("This file is no longer available to {}.", a->email);
         note_error(u->account, e);
-        record_stream_error(uri, e);
+        failed(e);
         return MPV_ERROR_LOADING_FAILED;
     }
     const auto size = meta->size ? parse_u64(*meta->size) : std::nullopt;
     if (!size || *size == 0) {
-        record_stream_error(uri, Error{ErrorCode::Unsupported, "This Drive file can't be played."});
+        failed(Error{ErrorCode::Unsupported, "This Drive file can't be played."});
         return MPV_ERROR_LOADING_FAILED;
     }
     bool ack = false;
@@ -1098,14 +1111,15 @@ int ServiceImpl::open_stream(char* uri_c, mpv_stream_cb_info* info, HandleCtx* h
     }
     StreamParams sp;
     sp.backoff_scale = opt_.backoff_scale;
-    auto* cookie = new StreamCookie{std::make_unique<DriveStream>(c->api(), u->id, *size, ack, sp), uri, this};
+    auto* cookie = new StreamCookie{std::make_unique<DriveStream>(c->api(), u->id, *size, ack, sp), uri, this, hc->is_player};
     info->cookie = cookie;
     info->read_fn = &s_read;
     info->seek_fn = &s_seek;
     info->size_fn = &s_size;
     info->close_fn = &s_close;
     info->cancel_fn = &s_cancel;
-    if (hc->is_player && meta->name) {
+    // Subtitles are opened during the video, which keeps its title.
+    if (hc->is_player && meta->name && classify(*meta->name, meta->mimeType.value_or("")) != NodeKind::Subtitle) {
         // Per-file, so the title bar never shows a URI and the next file starts clean.
         const char* name = meta->name->c_str();
         mpv_set_property_async(hc->handle, 0, "file-local-options/force-media-title", MPV_FORMAT_STRING, &name);

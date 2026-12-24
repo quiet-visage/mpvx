@@ -63,6 +63,16 @@ std::vector<FileFilter> subtitle_file_filters() {
     return {make_filter("Subtitle files", k_subtitle_extensions), all_files_filter()};
 }
 
+bool is_subtitle_file(std::string_view name) {
+    const auto dot = name.rfind('.');
+    if (dot == std::string_view::npos) {
+        return false;
+    }
+    const std::string_view ext = name.substr(dot + 1);
+    const auto same = [](char a, char b) { return a == b || (a >= 'A' && a <= 'Z' && a - 'A' + 'a' == b); };
+    return std::ranges::any_of(k_subtitle_extensions, [&](std::string_view known) { return std::ranges::equal(ext, known, same); });
+}
+
 std::vector<std::string> picker_mime_types(const DialogRequest& request) {
     if (request.directory || request.filters.empty() || request.filters.front().globs.empty()) return {"*/*"};
     bool all_video = true;

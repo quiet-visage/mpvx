@@ -40,6 +40,7 @@ Node node(std::string id, NodeKind kind, std::string name, std::vector<std::stri
 struct World {
     SchemeGuard scheme{"foo", "foo"};
     TempDir dir{"remote_provider"};
+    bool metered{false};
     std::vector<std::pair<std::string, std::string>> asked;
     std::function<RemoteProvider::Reply(std::string_view method, const Json& params)> answer = [](std::string_view, const Json&) {
         return RemoteProvider::Reply{fail(ErrorCode::NotFound, "gone", "This file is gone."), true};
@@ -52,6 +53,7 @@ struct World {
         s.cache_dir = dir.path / "foo";
         s.allow_loopback_http = true;
         s.time_scale = 0.01;
+        s.metered = [this] { return metered; };
         auto made = std::make_shared<RemoteProvider>(std::move(s), [this](std::string method, Json params, std::chrono::milliseconds, const std::atomic<bool>*) {
             asked.emplace_back(method, params);
             return answer(method, params);
@@ -185,6 +187,10 @@ TEST_CASE("Plugin library: what a folder's state means", "[plugin][remote]") {
         REQUIRE(s.allow_frame_grab() == (state == Ready));
     }
     w.describe();
+    w.metered = true;
+    REQUIRE_FALSE(s.allow_frame_grab());
+    REQUIRE(s.remote_ready());
+    w.metered = false;
     w.provider->set_frame_grabs(false);
     REQUIRE_FALSE(s.allow_frame_grab());
 

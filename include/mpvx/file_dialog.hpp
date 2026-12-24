@@ -41,6 +41,7 @@ struct DialogResult {
 
 [[nodiscard]] std::vector<FileFilter> video_file_filters();
 [[nodiscard]] std::vector<FileFilter> subtitle_file_filters();
+[[nodiscard]] bool is_subtitle_file(std::string_view name); // by its extension
 
 // Folder to open a picker in for a file related to `media_path` (e.g. its subtitles): the
 // directory holding it. Empty for URLs and for paths whose folder does not exist.

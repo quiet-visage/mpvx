@@ -31,6 +31,7 @@ public:
         std::vector<std::string> foreign_schemes;  // the app itself serves these
         bool allow_loopback_http{false};
         double time_scale{1.0};
+        std::function<bool()> metered{};  // the connection costs money. Any thread; can wait.
     };
     using Ask = std::function<RemoteProvider::Reply(const std::string& plugin, std::string method, Json params, std::chrono::milliseconds deadline,
                                                     const std::atomic<bool>* cancel)>;
@@ -61,17 +62,17 @@ private:
         std::set<std::string, std::less<>> schemes;  // registered already
     };
     [[nodiscard]] Result<void> register_locked(Handle& h);
-    void set_error(const std::string& uri, Error e);
+    void set_error(const std::string& uri, std::optional<Error> e);  // nullopt: it works again
     [[nodiscard]] int open(const std::string& uri, mpv_stream_cb_info& info, const Handle& h);
 
     const Options options_;
     const Ask ask_;
     const std::function<void(const std::string&)> on_needed_;
-    std::atomic<bool> closed_{false};
+    const std::shared_ptr<std::atomic<bool>> closed_{std::make_shared<std::atomic<bool>>(false)};  // also for files that are still open
     mutable std::mutex mu_;
     std::map<std::string, std::shared_ptr<RemoteProvider>, std::less<>> providers_;
     std::vector<std::unique_ptr<Handle>> handles_;  // mpv has pointers to them
-    std::map<std::string, Error, std::less<>> errors_;  // by address
+    std::map<std::string, Error, std::less<>> errors_;  // of the player, by address
 };
 
 } // namespace mpvx::plugin

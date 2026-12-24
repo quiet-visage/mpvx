@@ -256,12 +256,21 @@ TEST_CASE("libmpv plays and seeks a gdrive:// file, surviving a 401", "[cloud][s
     double duration = 0;
     mpv_get_property(h, "duration", MPV_FORMAT_DOUBLE, &duration);
     REQUIRE(duration > 9.0);
-    REQUIRE(test::wait_until([&] {
+    const auto named = [&] {
         char* t = mpv_get_property_string(h, "media-title");
         const bool ok = t && std::string_view(t) == "My Clip.mkv";  // force-media-title from the Drive name
         mpv_free(t);
         return ok;
-    }, std::chrono::seconds(5)));
+    };
+    REQUIRE(test::wait_until(named, std::chrono::seconds(5)));
+
+    // The subtitles next to it don't give the video their name.
+    g.add_file({.id = "sub1", .name = "My Clip.en.srt", .mime = "application/x-subrip", .parents = {"0ARootFolder"},
+                .content = "1\n00:00:00,000 --> 00:00:01,000\nHello\n\n"});
+    const std::string subtitles = std::format("gdrive://{}/file/sub1", acct->id);
+    const char* add[] = {"sub-add", subtitles.c_str(), "auto", nullptr};
+    REQUIRE(mpv_command(h, add) >= 0);
+    REQUIRE_FALSE(test::wait_until([&] { return !named(); }, std::chrono::milliseconds(300)));
 
     for (const int pct : {10, 50, 90}) {
         if (pct == 50) g.fail({.path_prefix = "/drive/v3/files/clip1", .status = 401, .reason = "authError", .count = 1, .only_media = true});

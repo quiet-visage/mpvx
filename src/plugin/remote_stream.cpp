@@ -153,7 +153,7 @@ Result<bool> RemoteFile::renew(std::uint64_t generation, const Failure& f, const
     } else {
         ++generation_;
         ++renewals_;
-        // Never sooner than the server said.
+        // Not sooner than the server said, but at most 30 s: somebody is watching.
         auto pause = std::clamp<std::chrono::milliseconds>(answer->retry_after.value_or(0ms), 0ms, kMaxRetryAfter);
         if (f.retry_after_s) pause = std::max(pause, std::min<std::chrono::milliseconds>(std::chrono::seconds(*f.retry_after_s), kMaxRetryAfter));
         not_before_ = Clock::now() + std::chrono::duration_cast<Clock::duration>(pause * options_.time_scale);
@@ -166,6 +166,7 @@ Result<bool> RemoteFile::renew(std::uint64_t generation, const Failure& f, const
 
 Result<void> RemoteFile::fetch(std::uint64_t start, std::uint64_t len, const std::atomic<bool>* cancel, const std::function<bool(std::string_view)>& sink) {
     using Kind = Failure::Kind;
+    if (!cancel) cancel = options_.closing.get();
     if (start >= size_) return {};
     len = std::min(len, size_ - start);
     const auto budget = std::chrono::duration_cast<Clock::duration>(options_.retry_budget);

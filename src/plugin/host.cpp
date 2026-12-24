@@ -95,6 +95,24 @@ constexpr std::size_t kMaxLogLine = 2000;  // characters
     }
 }
 
+// `ask`, at most once a minute: the answer comes from another program, and is needed for every picture.
+[[nodiscard]] std::function<bool()> once_a_minute(std::function<bool()> ask) {
+    struct Answer {
+        std::mutex mutex;
+        std::optional<Loop::Time> at;
+        bool value{false};
+    };
+    return [ask = std::move(ask), last = std::make_shared<Answer>()] {
+        std::lock_guard lock(last->mutex);
+        const auto now = Loop::Clock::now();
+        if (!last->at || now - *last->at > 1min) {
+            last->value = ask();
+            last->at = now;
+        }
+        return last->value;
+    };
+}
+
 [[nodiscard]] std::string blocked_text(const Manifest& m, const IsolationProblem& p) {
     return std::format("mpvx can't isolate plugins on this system, so {} wasn't started. {}", m.name, p.reason);
 }
@@ -119,7 +137,7 @@ Host::Host(HostOptions options, AppBridge app)
     , cookies_([this](std::function<void()> fn) { loop_.post(std::move(fn)); }, options_.time_scale) {
     gate_->host = this;
     hub_ = std::make_unique<RemoteHub>(
-        RemoteHub::Options{options_.cache_dir / "plugins", options_.app_schemes, options_.allow_loopback_http, options_.time_scale},
+        RemoteHub::Options{options_.cache_dir / "plugins", options_.app_schemes, options_.allow_loopback_http, options_.time_scale, once_a_minute(app_.metered)},
         [this](const std::string& id, std::string method, Json params, Ms deadline, const std::atomic<bool>* cancel) {
             return ask_and_wait(id, std::move(method), std::move(params), deadline, cancel);
         },

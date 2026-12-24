@@ -2,6 +2,7 @@
 #include "plugin/http_rules.hpp"
 #include "plugin/remote_stream.hpp"
 #include "support/range_server.hpp"
+#include "support/test_util.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -476,6 +477,27 @@ TEST_CASE("RemoteStream: cancel() wakes a reader, also one that waits for the pl
     REQUIRE(reader.get() == -1);
     REQUIRE(std::chrono::steady_clock::now() - t0 < 200ms);
     REQUIRE(s.error()->code == ErrorCode::Cancelled);
+}
+
+TEST_CASE("RemoteFile: reading ends when mpvx quits", "[plugin][stream]") {
+    const RangeServer broken("content", [](const RangeServer::Request&) { return RangeServer::Reply{.status = 500}; });
+    const auto closing = std::make_shared<std::atomic<bool>>(false);
+    auto o = options();
+    o.retry_budget = 30s;
+    o.time_scale = 1.0;
+    o.closing = closing;
+    Plugin plugin;
+    const auto f = file(broken, 7, plugin, o);
+    RemoteRangeReader reader(f);
+    auto read = std::async(std::launch::async, [&] {
+        std::array<std::byte, 7> bytes{};
+        return reader.read_at(0, bytes).has_value();
+    });
+    REQUIRE(mpvx::test::wait_until([&] { return !broken.requests().empty(); }));
+    const auto t0 = std::chrono::steady_clock::now();
+    *closing = true;
+    REQUIRE_FALSE(read.get());
+    REQUIRE(std::chrono::steady_clock::now() - t0 < 2s);
 }
 
 TEST_CASE("RemoteRangeReader: random access with a small cache", "[plugin][stream]") {

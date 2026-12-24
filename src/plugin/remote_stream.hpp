@@ -55,6 +55,7 @@ struct RemoteFileOptions {
     bool allow_loopback_http{false};              // for tests
     std::chrono::milliseconds retry_budget{30'000};  // without a byte
     double time_scale{1.0};                       // for tests: multiplies the waits
+    std::shared_ptr<const std::atomic<bool>> closing{};  // cancels every fetch() that has no flag of its own
 };
 
 class RemoteFile {
@@ -63,7 +64,8 @@ public:
 
     [[nodiscard]] std::uint64_t size() const noexcept { return size_; }
     // The bytes from `start` on, at most `len`. Fewer only at the end of the file. `sink` returns
-    // false to stop, which gives Cancelled. Any thread, several at once.
+    // false to stop, which gives Cancelled. Without `cancel`, it ends when mpvx quits. Any thread,
+    // several at once.
     [[nodiscard]] Result<void> fetch(std::uint64_t start, std::uint64_t len, const std::atomic<bool>* cancel,
                                      const std::function<bool(std::string_view)>& sink);
 

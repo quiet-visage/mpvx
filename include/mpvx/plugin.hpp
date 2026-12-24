@@ -456,6 +456,8 @@ public:
     [[nodiscard]] virtual LibraryFolderView library_folder(std::string_view root_uri) const = 0;
     // The window has the focus again, or the user `asked` for it.
     virtual void sync_library(bool asked) = 0;
+    // Why the player couldn't open this address, or couldn't go on reading it. To mpv, the second is the
+    // end of the file. Forgotten when it is opened again, or once it can be read again. Any thread.
     [[nodiscard]] virtual std::optional<Error> last_stream_error(std::string_view uri) const = 0;
     using SubtitlesAnswer = std::function<void(std::vector<std::string> uris)>;  // on another thread
     virtual void find_subtitles(std::string_view uri, SubtitlesAnswer answer) = 0;  // next to a video of a plugin

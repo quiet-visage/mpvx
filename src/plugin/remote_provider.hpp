@@ -51,6 +51,8 @@ public:
         std::filesystem::path cache_dir;  // ".../plugins/<id>", outside of what the plugin can see
         bool allow_loopback_http{false};
         double time_scale{1.0};
+        std::function<bool()> metered{};                         // the connection costs money. Empty: it never does.
+        std::shared_ptr<const std::atomic<bool>> closing{};      // mpvx is quitting: ends what has no reader to cancel it
     };
     // Sends a request to the plugin, starting it if necessary, and waits for the answer. Not on T9.
     // `running` is false if it couldn't be asked, because it isn't running.
@@ -83,7 +85,8 @@ public:
     // False if that isn't new.
     bool set_problem(std::string_view space, std::string message);
     void set_frame_grabs(bool allowed) { frame_grabs_ = allowed; }
-    [[nodiscard]] bool frame_grabs() const { return frame_grabs_; }
+    // Whether mpvx may load parts of a video that nobody is watching (§10.6). Can wait for the system.
+    [[nodiscard]] bool frame_grabs() const { return frame_grabs_ && !(setup_.metered && setup_.metered()); }
 
     // source.open. Blocking.
     [[nodiscard]] Result<RemoteFileInfo> open(std::string_view uri, const std::atomic<bool>* cancel = nullptr);
