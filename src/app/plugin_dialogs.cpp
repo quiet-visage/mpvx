@@ -152,6 +152,7 @@ void PluginDialogs::show(const PluginUi& g, bool visible) {
         const Prompt& p = *prompt_;
         d.kind = kind_of(p.kind);
         d.plugin = shared(p.plugin_name);
+        d.id = shared(p.plugin);
         d.title = shared(p.title);
         d.text = shared(p.text);
         d.danger = p.danger;
@@ -275,7 +276,7 @@ void PluginDialogs::pick() {
     if (picking_ || !pick_) return;
     picking_ = true;
     DialogRequest r;
-    r.title = std::format("{}: {}", prompt_->plugin_name, prompt_->title);
+    r.title = std::format("{} ({}): {}", prompt_->plugin_name, prompt_->plugin, prompt_->title);
     if (!prompt_->extensions.empty()) {
         FileFilter filter;
         for (const std::string& e : prompt_->extensions) {

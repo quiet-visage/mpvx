@@ -103,7 +103,8 @@ export enum PluginDialogKind { None, Confirm, Form, PickFile, PickFolder, SignIn
 
 export struct PluginDialog {
     kind: PluginDialogKind,
-    plugin: string,          // its name, always shown
+    plugin: string,          // its name and its ID, always shown: anybody can choose any name
+    id: string,
     title: string,
     text: string,
     submit: string,          // the label of the button

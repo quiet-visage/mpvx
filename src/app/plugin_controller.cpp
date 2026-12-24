@@ -35,8 +35,9 @@ namespace {
 using plugin::PluginSettingKind;
 
 // "1.0.0 · by mpvx · github.com/owner/repo"
-std::string about(std::string_view version, std::string_view author, std::string_view repo) {
-    std::string out(version);
+// The ID first: it is the only part that no other plugin can have.
+std::string about(std::string_view id, std::string_view version, std::string_view author, std::string_view repo) {
+    std::string out = std::format("{} · {}", id, version);
     if (!author.empty()) out += std::format(" · by {}", author);
     if (!repo.empty()) out += std::format(" · github.com/{}", repo);
     return out;
@@ -252,7 +253,7 @@ void PluginController::show_consent() {
         permissions_->set_vector(permission_rows(consent.permissions));
         c.open = true;
         c.name = shared(consent.name);
-        c.detail = shared(about(consent.version, consent.author, consent.source));
+        c.detail = shared(about(consent.id, consent.version, consent.author, consent.source));
         c.replaces = shared(consent.replaces);
         const auto views = host_->plugins();
         const auto it = std::ranges::find(views, consent.id, &PluginView::id);
@@ -499,7 +500,7 @@ void PluginController::refresh_details(const MainWindow& ui, const std::vector<P
     PluginDetails d{};
     d.id = shared(it->id);
     d.name = shared(it->name);
-    d.about = shared(about(it->version, it->author, it->source));
+    d.about = shared(about(it->id, it->version, it->author, it->source));
     d.description = shared(it->description);
     d.homepage = shared(it->homepage);
     d.permissions = std::make_shared<slint::VectorModel<PluginPermission>>(permission_rows(it->permissions));
@@ -518,7 +519,7 @@ void PluginController::refresh_store(const MainWindow& ui) {
     const plugin::Catalog catalog = host_->catalog();
     std::vector<AvailablePlugin> rows;
     for (const plugin::CatalogEntry& e : catalog.available) {
-        rows.push_back({shared(e.id), shared(e.name), shared(e.description), shared(about(e.version, "", e.repo)), e.official, busy_.contains(e.id)});
+        rows.push_back({shared(e.id), shared(e.name), shared(e.description), shared(about(e.id, e.version, "", e.repo)), e.official, busy_.contains(e.id)});
     }
     update_rows(*available_, std::move(rows));
     ui.global<PluginUi>().set_store_status(catalog.loading && catalog.available.empty() ? "Loading the list…" : shared(catalog.problem));

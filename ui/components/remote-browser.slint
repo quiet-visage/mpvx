@@ -3,13 +3,14 @@ import { Theme } from "../theme.slint";
 import { PluginUi } from "../plugins.slint";
 import { SecondaryButton } from "settings/buttons.slint";
 import { CloudTextField, PrimaryButton, ModalCard } from "cloud-widgets.slint";
+import { AskingPlugin } from "plugin-dialogs.slint";
 
 // Chooses one of a plugin's own folders (docs/plugin-system-spec.md §10.4): a click opens a
 // folder, Backspace goes up, Esc cancels.
 export component RemoteBrowser inherits ModalCard {
     card-width: 640px;
     card-height: 480px;
-    title: PluginUi.dialog.plugin + ": " + PluginUi.dialog.title;
+    title: PluginUi.dialog.plugin + " (" + PluginUi.dialog.id + "): " + PluginUi.dialog.title;
     dismissed => { PluginUi.cancel-dialog(); }
 
     property <bool> creating: false;
@@ -41,13 +42,7 @@ export component RemoteBrowser inherits ModalCard {
 
             VerticalLayout {
                 spacing: 3px;
-                Text {
-                    text: PluginUi.dialog.plugin;
-                    font-size: 11px;
-                    font-weight: 600;
-                    color: Theme.text-muted;
-                    overflow: elide;
-                }
+                AskingPlugin { }
                 Text {
                     text: PluginUi.dialog.title;
                     font-size: 14px;

@@ -6,10 +6,12 @@ import { SecondaryButton } from "settings/buttons.slint";
 import { SettingRowView } from "settings/setting-row.slint";
 
 // The dialogs that a plugin asks for (docs/plugin-system-spec.md §10.4). Each one shows the
-// plugin's name. All text is plain text.
+// plugin's name and ID. All text is plain text.
 
-component DialogHeader inherits VerticalLayout {
-    spacing: 3px;
+// Who asks. A long name is cut, the ID never.
+export component AskingPlugin inherits HorizontalLayout {
+    spacing: 6px;
+    alignment: start;
     Text {
         text: PluginUi.dialog.plugin;
         font-size: 11px;
@@ -17,6 +19,16 @@ component DialogHeader inherits VerticalLayout {
         color: Theme.text-muted;
         overflow: elide;
     }
+    Text {
+        text: "(" + PluginUi.dialog.id + ")";
+        font-size: 11px;
+        color: Theme.text-muted;
+    }
+}
+
+component DialogHeader inherits VerticalLayout {
+    spacing: 3px;
+    AskingPlugin { }
     if PluginUi.dialog.title != "" : Text {
         text: PluginUi.dialog.title;
         font-size: 15px;
@@ -154,7 +166,7 @@ export component PluginDialogView inherits ModalCard {
     property <bool> waiting: PluginUi.dialog.kind == PluginDialogKind.SignIn;
     card-width: root.form ? 520px : 420px;
     card-height: frame.preferred-height;
-    title: PluginUi.dialog.plugin + ": " + PluginUi.dialog.title;
+    title: PluginUi.dialog.plugin + " (" + PluginUi.dialog.id + "): " + PluginUi.dialog.title;
     // Only Cancel closes a form, so that a click beside it doesn't lose what was typed.
     dismissed => {
         if (!root.form) {

@@ -80,7 +80,8 @@ TEST_CASE("Dialogs of plugins: a question names the plugin, and one is shown at 
     PluginsHarness h({view("a", PluginState::Ready)});
     REQUIRE(ui_of(h).get_dialog().kind == PluginDialogKind::None);
     Prompt second = prompt(6, Prompt::Kind::Confirm);
-    second.plugin_name = "Plugin b";
+    second.plugin = "other";
+    second.plugin_name = std::string(64, 'W');
     second.title = "Another title";
     second.danger = true;
     set_dialogs(h, {prompt(5, Prompt::Kind::Confirm), second});
@@ -94,7 +95,13 @@ TEST_CASE("Dialogs of plugins: a question names the plugin, and one is shown at 
     REQUIRE(h.host->calls == Calls{"accept 5"});
     set_dialogs(h, {second});
     REQUIRE(h.shows("Another title"));
-    REQUIRE(h.shows("Plugin b"));
+    REQUIRE(h.shows(second.plugin_name));
+    // However long the name is that it has chosen, its ID can be read.
+    const auto id = h.find("(other)");
+    const auto button = h.find("Cancel");
+    REQUIRE(id.size() == 1);
+    REQUIRE(id[0].size().width > 20);
+    REQUIRE(id[0].absolute_position().x + id[0].size().width <= button[button.size() - 1].absolute_position().x + 200);
     h.press_last("Cancel");
     REQUIRE(h.host->calls.back() == "close 6");
     set_dialogs(h, {});
@@ -187,7 +194,7 @@ TEST_CASE("Dialogs of plugins: a file comes from the system's dialog", "[ui][plu
     p.extensions = {"json", "txt"};
     set_dialogs(h, {p});
     REQUIRE(h.file_dialogs.size() == 1);
-    REQUIRE(h.file_dialogs[0].title == "Plugin a: A title");
+    REQUIRE(h.file_dialogs[0].title == "Plugin a (a): A title");
     REQUIRE(h.file_dialogs[0].filters.at(0).globs == Texts{"*.json", "*.txt"});
     REQUIRE(ui_of(h).get_dialog().kind == PluginDialogKind::None);  // one dialog is enough
     h.file_answers.at(0)({.status = DialogStatus::Selected, .path = "/files/big.json"});

@@ -77,7 +77,7 @@ TEST_CASE("Plugins page: the list, and asking before something is installed", "[
     h.host->store.available = {{"a", "Plugin a", "Does things.", "owner/repo", "1.2.0", true}};
     h.ctrl->refresh();
     REQUIRE(h.shows("Available"));
-    REQUIRE(h.shows("1.2.0 · github.com/owner/repo"));
+    REQUIRE(h.shows("a · 1.2.0 · github.com/owner/repo"));
     h.press("Install");
     REQUIRE(h.host->calls == Calls{"install a"});
     REQUIRE(h.shows("Installing…"));
@@ -87,6 +87,7 @@ TEST_CASE("Plugins page: the list, and asking before something is installed", "[
     REQUIRE_FALSE(h.ui->global<PluginUi>().get_consent().open);  // the answer comes on another thread
     h.pump();
     REQUIRE(h.shows("Install Plugin a?"));
+    REQUIRE(h.find("a · 1.2.0 · github.com/owner/repo").size() == 2);  // also in the question
     REQUIRE(h.shows("See what is playing"));
     REQUIRE(h.shows("Use the internet"));
     REQUIRE_FALSE(h.shows("mpvx's developers haven't reviewed this plugin. Only continue if you trust its author."));
@@ -324,7 +325,7 @@ TEST_CASE("A plugin's page: homepage, permissions, isolation and removing", "[ui
     v.can_allow = true;
     PluginsHarness h({v, view("b", PluginState::Ready)});
     h.ui->global<PluginUi>().invoke_open_page("a");
-    REQUIRE(h.shows("1.0.0 · by Someone · github.com/owner/repo"));
+    REQUIRE(h.shows("a · 1.0.0 · by Someone · github.com/owner/repo"));
     REQUIRE(h.shows("See what is playing"));
     REQUIRE_FALSE(h.shows("Plugin b"));
     REQUIRE_FALSE(h.shows("Check for updates"));  // mpvx's own setting is on the list's page
