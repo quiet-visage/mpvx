@@ -23,6 +23,15 @@ def send(**msg):
     write(json.dumps({"jsonrpc": "2.0", **msg}) + "\n")
 
 
+def ask_again():
+    """The next dialog, however the user has answered the last one."""
+    ask_again.id += 1
+    send(id=ask_again.id, method="ui.confirm", params={"title": "Really?", "text": "?", "confirm": "Yes"})
+
+
+ask_again.id = 100
+
+
 def forever():
     while True:
         time.sleep(60)
@@ -107,8 +116,10 @@ def main():
             received.write(line)
         if msg.get("method") == "ping" and mode != "no-pong":
             send(id=msg["id"], result={})
-        if msg.get("method") == "command.run":
+        if msg.get("method") == "command.run" and mode != "keeps-asking":
             send(id=msg["id"], **config.get("command", {"result": None}))
+        if mode == "keeps-asking" and (msg.get("method") == "command.run" or ("result" in msg and msg["id"] > 100)):
+            ask_again()
         if msg.get("method") == "shutdown":
             if mode == "ignores-shutdown":
                 forever()

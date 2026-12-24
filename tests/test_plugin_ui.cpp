@@ -299,6 +299,11 @@ TEST_CASE("Commands of plugins: menus, links and errors", "[ui][plugin]") {
     h.host->answers.at(1)(std::unexpected(failure(plugin::ErrorCode::Unavailable, "Plugin a: It is turned off.")));
     h.pump();
     REQUIRE(h.notices == Calls{"Plugin a: It is turned off."});
+
+    // The user has closed one of its dialogs: that isn't an error.
+    h.host->answers.at(2)(std::unexpected(failure(plugin::ErrorCode::Cancelled, "")));
+    h.pump();
+    REQUIRE(h.notices.size() == 1);
 }
 
 TEST_CASE("Shortcuts of plugins: after the built-in ones, and only where they are free", "[ui][plugin][keybinds]") {

@@ -2421,6 +2421,8 @@ Where the code differs from the text above, this section is right.
 | I-66 | §6.1, §7.4 | **Restart** and **Try again** repeat a check that has failed. One that has succeeded is still done once per launch. | The user has just installed or allowed what was missing. |
 | I-69 | §5.6 | Without `player.paths`, `title` is empty if it is the end of the web address. The title of a track from another file has no `?` and what follows. | mpv makes one from the address if there is none, with its keys and passwords. The same reason as for I-28. |
 | I-70 | §4.2 | `name` and `author` need characters that can be seen, and can't have ones that change how others look. `name` can't start with "mpvx", and `author` can't contain " · ". | Dialogs name the plugin, so that they can't be taken for mpvx's own (§17). |
+| I-71 | §10.4 | A command that ends with `cancelled` and no `user_message` shows nothing. | The user has closed the dialog, and knows it. |
+| I-75 | §10.4 | A command allows dialogs for 10 minutes after it was given or after the last answer. When the user closes two dialogs in a row, it is over, and the plugin gets `cancel`. `open_url` in a later answer is ignored. | A command that is never answered allowed them for ever, and a dialog covers the switch that turns the plugin off. |
 | I-76 | §11.4 | Names of repositories are compared without regard to capitals. | They are the same to GitHub. Typed differently, a listed plugin counted as unlisted, and the list couldn't withdraw it. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.

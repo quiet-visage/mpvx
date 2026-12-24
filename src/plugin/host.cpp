@@ -867,11 +867,12 @@ void Host::subscribe(Run& run, const std::vector<std::string>& events) {
 
 // --- Running ----------------------------------------------------------------------------------
 
-void Host::ask(Run& run, std::string method, Json params, OnReply reply, std::optional<Ms> deadline) {
+std::int64_t Host::ask(Run& run, std::string method, Json params, OnReply reply, std::optional<Ms> deadline) {
     std::optional<Loop::Time> until;
     if (deadline) until = Loop::Clock::now() + scaled(*deadline);
-    (void)run.channel->request(std::move(method), std::move(params), std::move(reply), until);
+    const std::int64_t id = run.channel->request(std::move(method), std::move(params), std::move(reply), until);
     arm_tick(run);
+    return id;
 }
 
 void Host::arm_tick(Run& run) {
@@ -949,7 +950,7 @@ void Host::run_method(const std::shared_ptr<Run>& run, std::string_view method, 
     const std::size_t unread = run->process ? run->process->uncounted() : 0;
     const bool open = with_app([&] {
         const Manifest& m = *run->manifest;
-        dispatch(*api_, method, {m.permissions, std::move(params), reply, autostart, s.id, m.name, s.usage, unread, run->commands > 0, &m, std::move(request)});
+        dispatch(*api_, method, {m.permissions, std::move(params), reply, autostart, s.id, m.name, s.usage, unread, user_waits(*run), &m, std::move(request)});
     });
     if (!open) reply(std::unexpected(closing()));
 }

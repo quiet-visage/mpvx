@@ -151,7 +151,12 @@ private:
         std::vector<std::string> folders;  // the user's library folders of this plugin, as it knows them
         Json settings;                     // the same for its settings
         std::set<PlayerEvent> events;
-        int commands{0};  // command.run requests without an answer
+        std::map<int, std::int64_t> commands;  // command.run requests without an answer, by their number here
+        int last_command{0};
+        // As long as one is open, the plugin may ask the user something (§10.4): until this time, which every
+        // answer moves. nullopt: the user has closed its dialogs and wants to be left alone.
+        std::optional<Loop::Time> user_waits_until;
+        int closed_dialogs{0};  // one after the other
         bool wants_library{false}, wants_ping{false};
         bool uncounted{false};  // the reply being sent has its own limit
         Loop::Time heard;  // when it last sent something
@@ -258,6 +263,8 @@ private:
     void evaluate(Session& s);
     void begin_command(const std::string& id, const Command& c);
     void send_command(Run& run, const Command& c);
+    [[nodiscard]] bool user_waits(const Run& run) const;
+    void user_answered(const std::string& plugin, bool accepted);
     // Sends it now, or as soon as the plugin runs. Starts the plugin if necessary.
     void send_or_wait(Session& s, Waiting w, std::optional<Loop::Time> until = std::nullopt);
     void drop_waiting(Session& s, const std::string& why);
@@ -284,7 +291,7 @@ private:
     void on_notification(const std::shared_ptr<Run>& run, Notification n);
     void run_method(const std::shared_ptr<Run>& run, std::string_view method, Json params, std::optional<RequestId> request, OnReply reply);
     void read_output(Run& run, std::string_view bytes);
-    void ask(Run& run, std::string method, Json params, OnReply reply, std::optional<Ms> deadline);
+    std::int64_t ask(Run& run, std::string method, Json params, OnReply reply, std::optional<Ms> deadline);  // gives its ID
     void arm_tick(Run& run);
     void arm_ping(Run& run);
     void refresh_player();

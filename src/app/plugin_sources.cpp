@@ -208,7 +208,7 @@ void PluginSources::run(const std::string& id, const plugin::ErrorAction& action
             if (!s) return;
             if (r) {
                 if (then) then();
-            } else if (r.error().code != plugin::ErrorCode::Cancelled) {
+            } else if (!r.error().user_message.empty()) {  // otherwise the user cancelled it
                 s->hooks_.notice(r.error().user_message);
             }
         });

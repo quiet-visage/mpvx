@@ -62,6 +62,7 @@ void Host::answer_prompt(std::uint64_t ticket, PromptAnswer answer) {
     loop_.post([this, ticket, a = std::move(answer)]() mutable {
         const Prompt* const p = dialogs_.find(ticket);
         if (!p) return;
+        user_answered(p->plugin, a.accepted);
         a.contents.clear();
         if (!a.accepted || p->kind != Prompt::Kind::PickFile) return dialogs_.answer(ticket, std::move(a));
         reader_.post([this, ticket, a = std::move(a)]() mutable {

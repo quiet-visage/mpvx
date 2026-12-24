@@ -308,7 +308,7 @@ void PluginController::setting_action(int row) {
 
 void PluginController::run_command(const std::string& id, const std::string& command, plugin::CommandContext context) {
     host_->run_command(id, command, std::move(context), [weak = weak_from_this()](const plugin::Result<void>& r) {
-        if (r) return;
+        if (r || r.error().user_message.empty()) return;  // the second: the user cancelled it
         slint::invoke_from_event_loop([weak, text = r.error().user_message] {
             const auto s = weak.lock();
             if (s && s->hooks_.notice) s->hooks_.notice(text);

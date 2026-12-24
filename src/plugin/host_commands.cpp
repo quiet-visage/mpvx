@@ -4,6 +4,7 @@
 #include "sdk/wire/lifecycle.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <format>
 #include <utility>
@@ -11,6 +12,9 @@
 namespace mpvx::plugin {
 
 namespace {
+
+constexpr std::chrono::minutes kUserWaits{10};  // for a plugin, after a command or an answer to it
+constexpr int kMaxClosed = 2;                   // dialogs of one command, one after the other. Drive also goes on after one.
 
 // "https://a.com/x" → "a.com"; "" if it isn't such an address, or names a user or a port.
 [[nodiscard]] std::string_view https_host(std::string_view url) {
@@ -162,18 +166,22 @@ void Host::send_command(Run& run, const Command& c) {
             if (visible) p.context.uri = path;
         }
     }
-    ++run.commands;
-    ask(run, "command.run", wire::encode(p),
-        [this, &run, answer = c.answer](const Result<Json>& r) {
-            --run.commands;
-            const Manifest& manifest = *run.session->manifest;
+    const int number = ++run.last_command;
+    run.commands[number] = 0;
+    run.user_waits_until = Loop::Clock::now() + kUserWaits;
+    run.closed_dialogs = 0;
+    const std::int64_t id = ask(run, "command.run", wire::encode(p),
+        [this, &run, number, answer = c.answer](const Result<Json>& r) {
+            const bool waited = user_waits(run);
+            run.commands.erase(number);
+            const Manifest& manifest = *run.manifest;
             if (!r) {
                 Error e = r.error();
-                if (e.user_message.empty()) e.user_message = std::format("{} couldn't do this.", manifest.name);
+                if (e.user_message.empty() && e.code != ErrorCode::Cancelled) e.user_message = std::format("{} couldn't do this.", manifest.name);
                 return answer(std::unexpected(std::move(e)));
             }
             const auto result = wire::decode<wire::CommandRunResult>(*r == "null" ? "{}" : *r);
-            if (result && result->open_url) {
+            if (result && result->open_url && waited) {  // not hours later
                 if (may_open(manifest, *result->open_url)) {
                     with_app([&] { app_.open_url(*result->open_url); });
                 } else {
@@ -183,6 +191,22 @@ void Host::send_command(Run& run, const Command& c) {
             answer({});
         },
         std::nullopt);
+    if (const auto it = run.commands.find(number); it != run.commands.end()) it->second = id;
+}
+
+bool Host::user_waits(const Run& run) const { return !run.commands.empty() && run.user_waits_until && Loop::Clock::now() < *run.user_waits_until; }
+
+// A dialog covers the whole window, so a plugin that opens one after the other would keep the user from everything,
+// also from turning it off.
+void Host::user_answered(const std::string& plugin, bool accepted) {
+    const auto it = sessions_.find(plugin);
+    if (it == sessions_.end() || !it->second->run) return;
+    Run& run = *it->second->run;
+    run.closed_dialogs = accepted ? 0 : run.closed_dialogs + 1;
+    if (accepted && run.user_waits_until) run.user_waits_until = Loop::Clock::now() + kUserWaits;
+    if (run.closed_dialogs < kMaxClosed) return;
+    run.user_waits_until.reset();
+    for (const auto& [number, id] : run.commands) run.channel->cancel(id);
 }
 
 } // namespace mpvx::plugin

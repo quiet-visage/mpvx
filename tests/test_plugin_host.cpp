@@ -495,6 +495,30 @@ TEST_CASE("Host: what changes while a plugin starts or ends", "[plugin][host]") 
     }
 }
 
+TEST_CASE("Host: a command isn't a licence to ask for ever", "[plugin][host]") {
+    Fixture f;
+    f.options.dev = DevPlugin{make_fake(f.tmp.path / "dev", "fake", R"("mode":"keeps-asking")", kAll,
+                                        R"(,"activation":["command"],"commands":[{"id":"go","label":"Go","contexts":["player"]}])"),
+                              false};
+    f.start();
+    const auto ask = [&] { f.host->run_command("fake", "go", {.source = "player", .path = {}}, [](const Result<void>&) {}); };
+    const auto answer = [&](bool accepted) {
+        REQUIRE(wait_until([&] { return f.host->prompts().size() == 1; }));
+        PromptAnswer a;
+        a.accepted = accepted;
+        const auto ticket = f.host->prompts()[0].ticket;
+        f.host->answer_prompt(ticket, a);
+        REQUIRE(wait_until([&] { return f.host->prompts().empty() || f.host->prompts()[0].ticket != ticket; }));
+    };
+    ask();
+    for (const bool accepted : {false, true, false, false}) answer(accepted);
+    // The second one in a row that the user has closed: it is told to give up, and nothing more is shown.
+    REQUIRE(wait_until([&] { return f.received().contains(R"("method":"cancel")") && f.received().contains(R"("id":105,"error")"); }));
+    REQUIRE(f.host->prompts().empty());
+    ask();  // the user wants something again
+    REQUIRE(wait_until([&] { return f.host->prompts().size() == 1; }));
+}
+
 TEST_CASE("Host: Restart looks again for what was missing", "[plugin][host][real]") {
     Fixture f;
     f.options.bwrap = f.tmp.path / "bwrap";

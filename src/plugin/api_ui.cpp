@@ -68,7 +68,7 @@ void toast(ApiContext& c, Call call) {
     const auto now = std::chrono::steady_clock::now();
     if (call.usage->toast && now < *call.usage->toast + kToastInterval) return call.reply(fail(ErrorCode::NotNow, "The last message was only just shown."));
     call.usage->toast = now;
-    c.app.notice({call.id, std::format("{}: {}", call.name, p->text), false});
+    c.app.notice({call.id, std::format("{}: {}", call.name, line(p->text, kMaxToastLength)), false});
     call.reply(Json("null"));
 }
 
