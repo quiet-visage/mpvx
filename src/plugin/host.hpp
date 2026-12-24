@@ -140,6 +140,8 @@ private:
     // One process, from its start to its end. After a fault it stays until the process is gone.
     struct Run {
         Session* session{nullptr};
+        std::shared_ptr<const Manifest> manifest;  // it was started with this one; a developer can break the session's meanwhile
+        std::optional<InUse> in_use;               // of an installed version
         std::unique_ptr<Process> process;
         std::unique_ptr<Channel> channel;
         bool ready{false};

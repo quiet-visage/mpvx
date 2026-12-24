@@ -5,9 +5,12 @@
 #include "sdk/channel.hpp"
 #include "sdk/process.hpp"
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <condition_variable>
 #include <format>
 #include <mutex>
@@ -47,6 +50,13 @@ struct Usage {
     }
     u.hidden = u.hidden || ec == std::errc::permission_denied;
     return u;
+}
+
+void remove_unless_used(const fs::path& folder) {
+    const int fd = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    const bool used = fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    if (!used) remove_tree(folder);
+    if (fd >= 0) ::close(fd);
 }
 
 [[nodiscard]] std::optional<InstallError> over(const Usage& u, const InstallLimits& limits) {
@@ -170,12 +180,22 @@ void PluginStore::prune(std::string_view id, std::string_view keep, std::string_
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(root_ / id, ec)) {
         const std::string name = entry.path().filename().string();
-        if (name != keep && name != also) remove_tree(entry.path());
+        if (name != keep && name != also) remove_unless_used(entry.path());
     }
 }
 
+void PluginStore::remove_version(std::string_view id, std::string_view version) const { remove_unless_used(folder(id, version)); }
+
 void PluginStore::remove(std::string_view id) const {
     if (is_plugin_id(id)) remove_tree(root_ / id);
+}
+
+InUse::InUse(const fs::path& folder) : fd_(::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)) {
+    if (fd_ >= 0) (void)::flock(fd_, LOCK_SH | LOCK_NB);
+}
+
+InUse::~InUse() {
+    if (fd_ >= 0) ::close(fd_);
 }
 
 } // namespace mpvx::plugin

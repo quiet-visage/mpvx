@@ -452,6 +452,21 @@ TEST_CASE("Host: a broken package, repaired while mpvx runs", "[plugin][host]") 
     REQUIRE(f.wait_state(PluginState::Ready));
 }
 
+TEST_CASE("Host: a package that is broken while the plugin runs", "[plugin][host]") {
+    Fixture f;
+    f.start_fake(R"("mode":"stays","subscribe":["player.file"])");
+    REQUIRE(f.wait_state(PluginState::Ready));
+    std::ofstream(f.tmp.path / "dev/fake/mpvx-plugin.json") << "{}";
+    f.host->restart("fake");
+    // The old process takes a while to end, and its events still come.
+    for (std::uint64_t load = 1; load < 500 && f.view().state != PluginState::Blocked; ++load) {
+        f.open_file(load);
+        std::this_thread::sleep_for(5ms);
+    }
+    REQUIRE(f.wait_state(PluginState::Blocked));
+    REQUIRE(f.view().reason == BlockReason::BadPackage);
+}
+
 TEST_CASE("Host: where mpvx was started with SIGCHLD ignored", "[plugin][host]") {
     struct Ignored {
         void (*before)(int) = ::signal(SIGCHLD, SIG_IGN);
@@ -587,7 +602,7 @@ TEST_CASE("Host (real): an isolated plugin, and the child it leaves behind", "[p
     REQUIRE(wait_until([&] { return f.view().state == PluginState::Ready || f.view().state == PluginState::Blocked; }));
     if (f.view().state == PluginState::Blocked) SKIP("bwrap can't isolate plugins on this system: " << f.view().message);
     REQUIRE(f.view().isolated);
-    REQUIRE(f.received().contains(R"("paths":{"state":"/state","cache":"/cache","run":"/run/mpvx-plugin"})"));
+    REQUIRE(wait_until([&] { return f.received().contains(R"("paths":{"state":"/state","cache":"/cache","run":"/run/mpvx-plugin"})"); }));
     const fs::path alive = f.options.state_dir / "plugins/fake/alive";
     REQUIRE(wait_until([&] { return fs::exists(alive); }));
     f.host->shutdown();

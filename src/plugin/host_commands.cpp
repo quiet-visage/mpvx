@@ -134,7 +134,7 @@ void Host::drop_waiting(Session& s, const std::string& why) {
 }
 
 void Host::send_command(Run& run, const Command& c) {
-    const Manifest& m = *run.session->manifest;
+    const Manifest& m = *run.manifest;
     wire::CommandRunParams p;
     p.command = c.command;
     p.context.source = c.context.source;

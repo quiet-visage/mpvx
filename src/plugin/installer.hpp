@@ -54,12 +54,27 @@ public:
     [[nodiscard]] std::expected<std::filesystem::path, InstallError> make_staging() const;
     // Moves the staging folder to its place. If that version is there already, it stays (E-73).
     [[nodiscard]] std::expected<std::filesystem::path, InstallError> put(const std::filesystem::path& staging, const Manifest& manifest) const;
-    // Deletes the versions other than these two. "" = none.
+    // Deletes the versions other than these two. "" = none. One that is InUse stays until the next time.
     void prune(std::string_view id, std::string_view keep, std::string_view also) const;
+    void remove_version(std::string_view id, std::string_view version) const;  // unless it is InUse
+    // All of them: what is left would be back at the next start.
     void remove(std::string_view id) const;
 
 private:
     std::filesystem::path root_;
+};
+
+// Held while a version runs, so that it stays where it is: another mpvx window can update the plugin
+// meanwhile (§18).
+class InUse {
+public:
+    explicit InUse(const std::filesystem::path& folder);
+    ~InUse();
+    InUse(const InUse&) = delete;
+    InUse& operator=(const InUse&) = delete;
+
+private:
+    int fd_;
 };
 
 // Also deletes folders that can't be written to.

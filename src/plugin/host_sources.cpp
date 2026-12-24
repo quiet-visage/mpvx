@@ -127,7 +127,7 @@ std::vector<std::string> Host::folders_of(const Session& s) {
 }
 
 void Host::tell_folders(Run& run) {
-    if (run.over || !run.ready || run.session->manifest->schemes.empty()) return;
+    if (run.over || !run.ready || run.manifest->schemes.empty()) return;
     std::vector<std::string> now = folders_of(*run.session);
     if (now == run.folders) return;
     run.folders = std::move(now);

@@ -162,6 +162,24 @@ TEST_CASE("Installer: stops a package that is too large, has too many files or t
     REQUIRE(std::chrono::steady_clock::now() - start < 10s);
 }
 
+TEST_CASE("Plugin store: a version that runs isn't deleted", "[plugin][installer]") {
+    const mpvx::test::TempDir tmp("store");
+    const PluginStore store(tmp.path);
+    for (const char* v : {"1.0.0", "1.1.0", "1.2.0"}) fs::create_directories(store.folder("foo", v) / "lib");
+    {
+        const InUse here(store.folder("foo", "1.0.0")), there(store.folder("foo", "1.0.0"));  // in two windows
+        store.prune("foo", "1.2.0", "1.1.0");
+        store.remove_version("foo", "1.0.0");
+        REQUIRE(fs::exists(store.folder("foo", "1.0.0") / "lib"));
+    }
+    store.prune("foo", "1.2.0", "1.1.0");
+    REQUIRE_FALSE(fs::exists(store.folder("foo", "1.0.0")));
+    REQUIRE(fs::exists(store.folder("foo", "1.1.0")));
+    const InUse here(store.folder("foo", "1.2.0"));
+    store.remove("foo");  // the user doesn't want it at all
+    REQUIRE_FALSE(fs::exists(tmp.path / "foo"));
+}
+
 TEST_CASE("Installer: nothing is unpacked without isolation", "[plugin][installer]") {
     const Fixture f;
     f.make("manifest()");

@@ -740,6 +740,8 @@ void Host::spawn(Session& s) {
     const auto run = std::make_shared<Run>();
     Run* const r = run.get();  // owns the process and the channel, whose callbacks use it
     r->session = &s;
+    r->manifest = std::make_shared<const Manifest>(*s.manifest);
+    if (s.origin == PluginOrigin::Index || s.origin == PluginOrigin::Unlisted) r->in_use.emplace(s.folder);
     r->heard = Loop::Clock::now();
     if (s.isolated) {
         r->paths = {"/state", "/cache", "/run/mpvx-plugin"};
@@ -788,7 +790,7 @@ void Host::open_channel(const std::shared_ptr<Run>& run) {
 }
 
 void Host::initialize(Run& run) {
-    const Manifest& m = *run.session->manifest;
+    const Manifest& m = *run.manifest;
     wire::InitializeParams p;
     p.protocol = m.protocol;
     p.host = {"mpvx", MPVX_VERSION, "linux"};
@@ -814,7 +816,7 @@ void Host::initialized(Run& run, const Json& result) {
     Session& s = *run.session;
     const auto r = wire::decode<wire::InitializeResult>(result);
     if (!r) return fault(run, std::format("answered \"initialize\" with something else: {}", r.error().message));
-    if (r->protocol != s.manifest->protocol) return block(s, BlockReason::Incompatible, std::format("{} needs a different version of mpvx.", s.manifest->name));
+    if (r->protocol != run.manifest->protocol) return block(s, BlockReason::Incompatible, std::format("{} needs a different version of mpvx.", run.manifest->name));
 
     run.ready = true;
     tell_folders(run);
@@ -841,11 +843,11 @@ void Host::subscribe(Run& run, const std::vector<std::string>& events) {
         if (name == "ping") {
             run.wants_ping = true;
         } else if (name == "library.changed") {
-            run.wants_library = s.manifest->has(Permission::LibraryRead);
+            run.wants_library = run.manifest->has(Permission::LibraryRead);
             if (!run.wants_library) problem(s, "can't get \"library.changed\" without the permission \"library.read\"");
         } else if (!event) {
             say(s, std::format("skipped the unknown event \"{}\"", name));
-        } else if (!s.manifest->has(Permission::PlayerObserve)) {
+        } else if (!run.manifest->has(Permission::PlayerObserve)) {
             problem(s, std::format("can't get \"{}\" without the permission \"player.observe\"", name));
         } else {
             run.events.insert(*event);
@@ -936,7 +938,8 @@ void Host::run_method(const std::shared_ptr<Run>& run, std::string_view method, 
     const auto autostart = [this, id = s.id](bool on) { save([id, on](PluginsFile& f) { f.plugins[id].autostart = on; }); };
     const std::size_t unread = run->process ? run->process->uncounted() : 0;
     const bool open = with_app([&] {
-        dispatch(*api_, method, {s.manifest->permissions, std::move(params), reply, autostart, s.id, s.manifest->name, s.usage, unread, run->commands > 0, &*s.manifest, std::move(request)});
+        const Manifest& m = *run->manifest;
+        dispatch(*api_, method, {m.permissions, std::move(params), reply, autostart, s.id, m.name, s.usage, unread, run->commands > 0, &m, std::move(request)});
     });
     if (!open) reply(std::unexpected(closing()));
 }
@@ -966,7 +969,7 @@ void Host::broadcast(const std::vector<PlayerWatch::Out>& events) {
 }
 
 void Host::send_event(Run& run, const PlayerWatch::Out& event) {
-    const bool paths = run.session->manifest->has(Permission::PlayerPaths) && !event.params_with_path.empty();
+    const bool paths = run.manifest->has(Permission::PlayerPaths) && !event.params_with_path.empty();
     const std::string_view name = event_name(event.event);
     std::string line = encode(Notification{std::string(name), paths ? event.params_with_path : event.params});
     trace(run, "→", line);
@@ -1045,6 +1048,7 @@ void Host::fault(Run& run, std::string reason) {
 // Its last call: what the process wrote has been read.
 void Host::exited(Run& run, int code, int signal) {
     Session& s = *run.session;
+    run.in_use.reset();
     if (!run.log_part.empty()) say(s, std::exchange(run.log_part, {}));
     if (!run.over) run.channel->finish(Loop::Clock::now());
     if (!run.over) {
@@ -1072,7 +1076,7 @@ void Host::retire(Session& s) {
     ending_.push_back(run);
     run->channel->close(fail(ErrorCode::Unavailable, "The plugin has stopped.").error());
     // Not from here: a plugin's call into the app may still be running.
-    if (s.manifest && !s.manifest->schemes.empty()) loop_.post([this, id = s.id] { with_app([&] { sync_->stopped(id); }); });
+    if (!run->manifest->schemes.empty()) loop_.post([this, id = s.id] { with_app([&] { sync_->stopped(id); }); });
     dialogs_.close(s.id);
     if (sign_in_) sign_in_->cancel(s.id);
     bool shown = jobs_.forget(s.id);
