@@ -2434,5 +2434,6 @@ Where the code differs from the text above, this section is right.
 | I-74 | §7.3, §11.4 | An update asks first if the new version makes a folder or a program of a setting that was something else, and `config.toml` has a path for it. So does the first installation. | The path was never chosen for that, but the sandbox would have shown it. |
 | I-75 | §10.4 | A command allows dialogs for 10 minutes after it was given or after the last answer. When the user closes two dialogs in a row, it is over, and the plugin gets `cancel`. `open_url` in a later answer is ignored. | A command that is never answered allowed them for ever, and a dialog covers the switch that turns the plugin off. |
 | I-76 | §11.4 | Names of repositories are compared without regard to capitals. | They are the same to GitHub. Typed differently, a listed plugin counted as unlisted, and the list couldn't withdraw it. |
+| I-77 | §10.1 | A keyring that is locked is unlocked to list a plugin's passwords, if it doesn't say otherwise whose they are. | GNOME's keyring hides that while it is locked. "Remove with its data" then left the passwords behind without a word. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.

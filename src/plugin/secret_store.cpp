@@ -474,14 +474,28 @@ Got<std::vector<std::string>> DbusSecretStore::keys(std::string_view kind) {
     MPVX_OPEN_BUS(bus);
     auto found = find_items(bus.b, kind, {}, cancelled);
     if (!found) return std::unexpected(found.error());
+    const auto [unlocked, locked] = std::move(*found);
     std::vector<std::string> out;
-    for (const auto* const items : {&found->first, &found->second}) {
-        for (const std::string& item : *items) {
-            auto attrs = get_attrs(bus.b, item, cancelled);
+    // False: an item doesn't say which key it is for.
+    const auto read = [&](const std::vector<std::string>& items) -> Got<bool> {
+        bool all = true;
+        for (const std::string& item : items) {
+            const auto attrs = get_attrs(bus.b, item, cancelled);
             if (!attrs) return std::unexpected(attrs.error());
-            out.push_back((*attrs)["key"]);
+            const auto name = attrs->find("key");
+            if (name == attrs->end()) all = false;
+            else out.push_back(name->second);
         }
+        return all;
+    };
+    auto known = read(unlocked);
+    if (known) known = read(locked);
+    if (known && !*known && !locked.empty()) {
+        // GNOME's keyring finds items that are locked, but shows what they are for only when it is open.
+        if (auto u = unlock(bus.b, locked, prompt_timeout_s, on_unlock_prompt, cancelled); !u) return std::unexpected(u.error());
+        known = read(locked);
     }
+    if (!known) return std::unexpected(known.error());
     return sorted(std::move(out));
 }
 

@@ -99,6 +99,7 @@ struct FakeSecretService {
     std::map<std::string, Item> items;  // path → item
     int next{1};
     bool locked{false};
+    bool hides{false};  // like GNOME's: a locked item doesn't show its attributes
     bool prompts{0};
     std::vector<std::jthread> threads;
 
@@ -241,7 +242,7 @@ struct FakeSecretService {
             auto f = self->items.find(path);
             sd_bus_message_open_container(reply, 'v', "a{ss}");
             sd_bus_message_open_container(reply, 'a', "{ss}");
-            if (f != self->items.end()) {
+            if (f != self->items.end() && !(self->locked && self->hides)) {
                 for (const auto& [k, v] : f->second.attrs) sd_bus_message_append(reply, "{ss}", k.c_str(), v.c_str());
             }
             sd_bus_message_close_container(reply);
@@ -292,6 +293,16 @@ TEST_CASE("DbusSecretStore against a fake Secret Service", "[cloud][secret]") {
 
     REQUIRE(store.keys(kSecretClient) == std::vector<std::string>{"cid"});
     REQUIRE(store.keys("other")->empty());
+    for (const bool hides : {false, true}) {
+        {
+            std::lock_guard lock(fake.mu);
+            fake.locked = true;
+            fake.hides = hides;
+            fake.prompts = false;
+        }
+        REQUIRE(store.keys(kSecretClient) == std::vector<std::string>{"cid"});
+        REQUIRE(fake.prompts == hides);  // the user is only asked if there is no other way
+    }
 
     REQUIRE(store.erase(kSecretRefresh, "acct"));
     REQUIRE(store.get(kSecretRefresh, "acct").error().code == ErrorCode::NotFound);
