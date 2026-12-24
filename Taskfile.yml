@@ -6,11 +6,16 @@ dotenv: ['android/local.env', 'android/toolchain.env']
 includes:
   android: ./taskfiles/android.yml
 
+# An included file's vars and env replace those of the same name here, for every task. So each file has names of its
+# own. PRESET and JOBS are only what the user sets (`task run PRESET=dev-release JOBS=2`); they have to be declared
+# before the vars that use them, or Task adds them too late.
 vars:
-  PRESET: '{{.PRESET | default "dev-debug"}}'
-  BUILD_DIR: 'build/{{.PRESET}}'
+  PRESET: '{{.PRESET | default ""}}'
+  JOBS: '{{.JOBS | default ""}}'
+  DESKTOP_PRESET: '{{.PRESET | default "dev-debug"}}'
+  DESKTOP_DIR: 'build/{{.DESKTOP_PRESET}}'
   # Bare -j means unlimited jobs with Make and OOMs the machine; keep it bounded.
-  JOBS: '{{.JOBS | default "3"}}'
+  DESKTOP_JOBS: '{{.JOBS | default "3"}}'
 
 tasks:
   default:
@@ -21,35 +26,35 @@ tasks:
   configure:
     desc: Configure CMake build directory for the active preset (PRESET=dev-debug|dev-release|dev-sanitize)
     status:
-      - test -f "{{.BUILD_DIR}}/Makefile"
+      - test -f "{{.DESKTOP_DIR}}/Makefile"
     cmds:
-      - cmake --preset "{{.PRESET}}"
+      - cmake --preset "{{.DESKTOP_PRESET}}"
 
   build:
     desc: Build mpvx and test binaries
     deps: [configure]
     cmds:
-      - cmake --build --preset "{{.PRESET}}" -j {{.JOBS}}
+      - cmake --build --preset "{{.DESKTOP_PRESET}}" -j {{.DESKTOP_JOBS}}
 
   build:release:
     desc: Configure and build the optimized release preset (dev-release)
     cmds:
       - cmake --preset dev-release
-      - cmake --build --preset dev-release -j {{.JOBS}}
+      - cmake --build --preset dev-release -j {{.DESKTOP_JOBS}}
 
   install:
     desc: Build and install the release build (default PREFIX=$HOME/.local); bundled libraries go to lib/mpvx
     cmds:
       # Only the app is installed, so skip building the release test binary.
       - cmake --preset dev-release
-      - cmake --build --preset dev-release --target mpvx -j {{.JOBS}}
+      - cmake --build --preset dev-release --target mpvx -j {{.DESKTOP_JOBS}}
       - cmake --install build/dev-release --prefix {{if .PREFIX}}"{{.PREFIX}}"{{else}}"$HOME/.local"{{end}}
 
   build:sanitize:
     desc: Configure and build with Address and Undefined Behavior Sanitizers (dev-sanitize)
     cmds:
       - cmake --preset dev-sanitize
-      - cmake --build --preset dev-sanitize -j {{.JOBS}}
+      - cmake --build --preset dev-sanitize -j {{.DESKTOP_JOBS}}
 
   test:sanitize:
     desc: Build and run the tests with Address and Undefined Behavior Sanitizers
@@ -61,43 +66,43 @@ tasks:
     desc: Build and run the tests with ThreadSanitizer
     cmds:
       - cmake --preset dev-tsan
-      - cmake --build --preset dev-tsan -j {{.JOBS}}
+      - cmake --build --preset dev-tsan -j {{.DESKTOP_JOBS}}
       - ctest --preset dev-tsan
 
   analyze:
     desc: Build the app with GCC's static analyzer on mpvx's own sources (dev-analyze)
     cmds:
       - cmake --preset dev-analyze
-      - cmake --build --preset dev-analyze -j {{.JOBS}}
+      - cmake --build --preset dev-analyze -j {{.DESKTOP_JOBS}}
 
   run:
     desc: Build and run mpvx (pass media file/URL after --, e.g. `task run -- video.mp4`)
     deps: [build]
     cmds:
-      - ./{{.BUILD_DIR}}/mpvx {{.CLI_ARGS}}
+      - ./{{.DESKTOP_DIR}}/mpvx {{.CLI_ARGS}}
 
   test:
     desc: Build and execute all Catch2 unit and headless Slint UI tests
     deps: [build]
     cmds:
-      - ctest --preset "{{.PRESET}}" --output-on-failure
+      - ctest --preset "{{.DESKTOP_PRESET}}" --output-on-failure
 
   format:
     desc: Format all C++ source and header files with clang-format
     deps: [configure]
     cmds:
-      - cmake --build --preset "{{.PRESET}}" --target format
+      - cmake --build --preset "{{.DESKTOP_PRESET}}" --target format
 
   format:check:
     desc: Verify C++ source formatting without modifying files
     deps: [configure]
     cmds:
-      - cmake --build --preset "{{.PRESET}}" --target format-check
+      - cmake --build --preset "{{.DESKTOP_PRESET}}" --target format-check
 
   clean:
     desc: Clean the build directory for the current preset
     cmds:
-      - rm -rf "{{.BUILD_DIR}}"
+      - rm -rf "{{.DESKTOP_DIR}}"
 
   clean:all:
     desc: Remove all CMake build directories
@@ -110,7 +115,7 @@ tasks:
       - |
         ndkbin="${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
         args=""
-        d="build/{{.DESKTOP_PRESET | default "dev-debug"}}/mpvx"; [ -x "$d" ] && args="$args --desktop $d"
+        d="{{.DESKTOP_DIR}}/mpvx"; [ -x "$d" ] && args="$args --desktop $d"
         lib="build/android-arm64-debug/libmpvx.so"
         [ -f "$lib" ] && args="$args --android $lib $ndkbin/llvm-nm $ndkbin/llvm-strings"
         [ -n "$args" ] || { echo "Nothing to audit: build the desktop app (task build) or Android (task android:build)" >&2; exit 1; }

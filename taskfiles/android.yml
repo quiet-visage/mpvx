@@ -4,9 +4,10 @@
 # Every adb call goes through {{.ADB}}; tasks that open the app on the phone are [interactive].
 version: '3'
 
+# These also apply to the tasks of Taskfile.yml, so they can't have the names of its vars.
 vars:
-  JOBS: '{{.JOBS | default "2"}}'
-  PRESET: '{{.PRESET | default "android-arm64-debug"}}'
+  ANDROID_JOBS: '{{.JOBS | default "2"}}'
+  ANDROID_PRESET: '{{.PRESET | default "android-arm64-debug"}}'
   SDK: '{{.ANDROID_SDK_ROOT | default (print (env "HOME") "/Android/Sdk")}}'
   TOOLS: '{{.ANDROID_TOOLS_DIR | default (print (env "HOME") "/Android/tools")}}'
   NDK: '{{.SDK}}/ndk/{{.NDK_VERSION}}'
@@ -23,28 +24,11 @@ vars:
   # that need the Android host tools start with `export PATH="{{.TOOLPATH}}"`.
   TOOLPATH: '{{.TOOLS}}/bin:{{.TOOLS}}/jdk/bin:{{env "HOME"}}/.cargo/bin:{{env "PATH"}}'
   IMPORT_DIR: /sdcard/Android/data/{{.APP_ID}}/files/import
-  BUILD_DIR: '{{.ROOT_DIR}}/build/{{.PRESET}}'
-  SYMBOLS: '{{.BUILD_DIR}}/symbols'
+  ANDROID_DIR: '{{.ROOT_DIR}}/build/{{.ANDROID_PRESET}}'
+  SYMBOLS: '{{.ANDROID_DIR}}/symbols'
   APK: '{{.OUT}}/mpvx-debug.apk'
   ACTIVITY: '{{.APP_ID}}/dev.mpvx.android.MpvxActivity'
-  LIB_SEARCH: '{{.BUILD_DIR}}:{{.BUILD_DIR}}/_deps/slint-build:{{.MPV_PREFIX}}/lib:{{.NDK}}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android'
-
-env:
-  ANDROID_SDK_ROOT: '{{.SDK}}'
-  ANDROID_HOME: '{{.SDK}}'
-  RUSTUP_TOOLCHAIN: '{{.RUST_TOOLCHAIN}}'
-  ANDROID_NDK_ROOT: '{{.NDK}}'
-  ANDROID_TOOLS_DIR: '{{.TOOLS}}'
-  JAVA_HOME: '{{.TOOLS}}/jdk'
-  JOBS: '{{.JOBS}}'
-  CARGO_BUILD_JOBS: '{{.JOBS}}'
-  MAKEFLAGS: '-j{{.JOBS}}'
-  # Rust (Slint's runtime library) and the cc crate link/compile through the NDK clang driver.
-  CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: '{{.NDK_BIN}}/aarch64-linux-android{{.MIN_SDK}}-clang'
-  CC_aarch64_linux_android: '{{.NDK_BIN}}/aarch64-linux-android{{.MIN_SDK}}-clang'
-  CXX_aarch64_linux_android: '{{.NDK_BIN}}/aarch64-linux-android{{.MIN_SDK}}-clang++'
-  AR_aarch64_linux_android: '{{.NDK_BIN}}/llvm-ar'
-  CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
+  LIB_SEARCH: '{{.ANDROID_DIR}}:{{.ANDROID_DIR}}/_deps/slint-build:{{.MPV_PREFIX}}/lib:{{.NDK}}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android'
 
 tasks:
   # ---------------------------------------------------------------- toolchain
@@ -74,12 +58,30 @@ tasks:
 
   setup:
     desc: Install the pinned SDK components, NDK, JDK, Rust target and host build tools (downloads several GB)
+    # For the tasks that build something. Not at the top of the file: there it would apply to the desktop's too.
+    env: &android_env
+      ANDROID_SDK_ROOT: '{{.SDK}}'
+      ANDROID_HOME: '{{.SDK}}'
+      RUSTUP_TOOLCHAIN: '{{.RUST_TOOLCHAIN}}'
+      ANDROID_NDK_ROOT: '{{.NDK}}'
+      ANDROID_TOOLS_DIR: '{{.TOOLS}}'
+      JAVA_HOME: '{{.TOOLS}}/jdk'
+      JOBS: '{{.ANDROID_JOBS}}'
+      CARGO_BUILD_JOBS: '{{.ANDROID_JOBS}}'
+      MAKEFLAGS: '-j{{.ANDROID_JOBS}}'
+      # Rust (Slint's runtime library) and the cc crate link/compile through the NDK clang driver.
+      CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: '{{.NDK_BIN}}/aarch64-linux-android{{.MIN_SDK}}-clang'
+      CC_aarch64_linux_android: '{{.NDK_BIN}}/aarch64-linux-android{{.MIN_SDK}}-clang'
+      CXX_aarch64_linux_android: '{{.NDK_BIN}}/aarch64-linux-android{{.MIN_SDK}}-clang++'
+      AR_aarch64_linux_android: '{{.NDK_BIN}}/llvm-ar'
+      CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
     prompt: This downloads several GB into {{.SDK}}, {{.TOOLS}} and ~/.rustup. Continue?
     cmds:
       - scripts/android/setup.sh
 
   toolchain:
     desc: Build the pinned clang-p2996 compiler plus its libc++ for host and aarch64-android (hours; cached)
+    env: *android_env
     status:
       - grep -q "{{.REFLECT_TOOLCHAIN}}" "{{.CLANG_PREFIX}}/REVISION"
       - test -f "{{.CLANG_PREFIX}}/android/aarch64/lib/libc++.a"
@@ -104,6 +106,7 @@ tasks:
   # ---------------------------------------------------------------- native deps
   deps:
     desc: Build libmpv + ffmpeg + libass + libplacebo for arm64 (mpv-android buildscripts) and fetch Slint source (cached)
+    env: *android_env
     status:
       - test -f "{{.MPV_PREFIX}}/lib/libmpv.so"
       - grep -qx "{{.MPV_ANDROID_REV}}+lavfi-indev" "{{.DEPS}}/mpv-android.stamp"
@@ -120,26 +123,29 @@ tasks:
   # ---------------------------------------------------------------- build & package
   configure:
     desc: Configure the Android CMake preset (PRESET=android-arm64-debug|android-arm64-release)
+    env: *android_env
     status:
-      - test -f "{{.BUILD_DIR}}/CMakeCache.txt"
+      - test -f "{{.ANDROID_DIR}}/CMakeCache.txt"
     cmds:
-      - export PATH="{{.TOOLPATH}}"; cmake --preset "{{.PRESET}}"
+      - export PATH="{{.TOOLPATH}}"; cmake --preset "{{.ANDROID_PRESET}}"
 
   build:
     desc: Build libmpvx.so, Slint's runtime library and the on-device test binary
+    env: *android_env
     deps: [configure]
     cmds:
-      - export PATH="{{.TOOLPATH}}"; cmake --build --preset "{{.PRESET}}" -j {{.JOBS}} --target mpvx mpvx_tests
+      - export PATH="{{.TOOLPATH}}"; cmake --build --preset "{{.ANDROID_PRESET}}" -j {{.ANDROID_JOBS}} --target mpvx mpvx_tests
 
   apk:
     desc: Package the debug APK with Gradle (no native build in Gradle; native libs come from the CMake build)
+    env: *android_env
     deps: [build]
     cmds:
       - rm -rf "{{.OUT}}/jniLibs"
-      - scripts/android/stage-libs.sh "{{.JNILIBS}}" "{{.SYMBOLS}}" "{{.NDK_BIN}}/llvm-readelf" "{{.LIB_SEARCH}}" "{{.BUILD_DIR}}/libmpvx.so"
+      - scripts/android/stage-libs.sh "{{.JNILIBS}}" "{{.SYMBOLS}}" "{{.NDK_BIN}}/llvm-readelf" "{{.LIB_SEARCH}}" "{{.ANDROID_DIR}}/libmpvx.so"
       - |
         export PATH="{{.TOOLPATH}}"
-        cd android && ./gradlew --no-daemon -q --max-workers={{.JOBS}} \
+        cd android && ./gradlew --no-daemon -q --max-workers={{.ANDROID_JOBS}} \
           -Pmpvx.appId={{.APP_ID}} -Pmpvx.agpVersion={{.AGP_VERSION}} -Pmpvx.compileSdk={{.PLATFORM_API}} \
           -Pmpvx.minSdk={{.MIN_SDK}} -Pmpvx.ndkVersion={{.NDK_VERSION}} -Pmpvx.jniLibsDir="{{.OUT}}/jniLibs" \
           assembleDebug
@@ -227,7 +233,7 @@ tasks:
     deps: [build, _one-device]
     cmds:
       - rm -rf "{{.OUT}}/test-stage"
-      - scripts/android/stage-libs.sh "{{.OUT}}/test-stage" "{{.SYMBOLS}}" "{{.NDK_BIN}}/llvm-readelf" "{{.LIB_SEARCH}}" "{{.BUILD_DIR}}/tests/mpvx_tests"
+      - scripts/android/stage-libs.sh "{{.OUT}}/test-stage" "{{.SYMBOLS}}" "{{.NDK_BIN}}/llvm-readelf" "{{.LIB_SEARCH}}" "{{.ANDROID_DIR}}/tests/mpvx_tests"
       - cp -r tests/data "{{.OUT}}/test-stage/data"
       - '{{.ADB}} shell rm -rf {{.DEVICE_TEST_DIR}}'
       - '{{.ADB}} push "{{.OUT}}/test-stage" {{.DEVICE_TEST_DIR}}'
