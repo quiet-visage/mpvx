@@ -157,6 +157,16 @@ TEST_CASE("SDK files: private, whole or not at all", "[sdk][files]") {
     REQUIRE(::stat(file.c_str(), &st) == 0);
     REQUIRE((st.st_mode & 0777) == 0600);
     REQUIRE(sdk::write_private_file(file, "two"));
+    // Names that are taken: in a sandbox, every process has the same number as the one before it.
+    const auto taken = [&](int i) { return std::format("{}.{}-{}.tmp", file.string(), ::getpid(), i); };
+    for (int i = 1; i <= 40; ++i) std::ofstream(taken(i)) << "of another";
+    REQUIRE(sdk::write_private_file(file, "three"));
+    REQUIRE(sdk::read_file(file) == "three");
+    for (int i = 1; i <= 40; ++i) {
+        REQUIRE(sdk::read_file(taken(i)) == "of another");
+        std::filesystem::remove(taken(i));
+    }
+    REQUIRE(sdk::write_private_file(file, "two"));
     REQUIRE(sdk::read_file(file) == "two");
     REQUIRE(std::ranges::distance(std::filesystem::directory_iterator(file.parent_path())) == 1);  // nothing left behind
     REQUIRE_FALSE(sdk::read_file(tmp.path / "nothing"));

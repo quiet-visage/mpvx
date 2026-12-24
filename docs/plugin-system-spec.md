@@ -2415,5 +2415,6 @@ Where the code differs from the text above, this section is right.
 | I-55 | §13.2 | **Reconnect** tries without the browser first if the keyring was locked. | It may be open by now, and then the user has nothing to do. |
 | I-56 | §9.2 | No sync starts before the saved list has been read. | It would have listed everything, which costs quota, and reading the file would have ended it. |
 | I-57 | §9.2 | The library's search looks at the first 20 000 entries (`kSearchTraversalBudget`), also in plugin folders. | The limit is older than plugins and the same for the built-in Drive. In a larger Drive, a search can miss videos that the folder shows. |
+| I-58 | §6.3 | Requests that wait side by side and all miss their deadline count as one miss. Any reply ends the row, also one that comes too late. | One slow server holds up several requests at once. A network that stalled for 5 s ended the Drive plugin and its uploads. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.

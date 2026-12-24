@@ -121,7 +121,7 @@ public:
     [[nodiscard]] std::optional<Time> next_deadline() const;
     // Fails overdue requests with Unavailable, after sending "cancel" for them.
     void tick(Time now);
-    // Deadlines missed since the last reply (§6.3: three in a row mean the plugin hangs).
+    // Deadlines missed one after the other since the last reply (§6.3: three mean the plugin hangs).
     [[nodiscard]] int missed_deadlines() const noexcept { return missed_; }
     [[nodiscard]] std::size_t unanswered() const noexcept { return incoming_.size(); }
 
@@ -141,6 +141,7 @@ private:
     std::set<RequestId> incoming_;             // theirs, not answered yet
     std::deque<Time> broken_;
     int missed_{0};
+    std::int64_t next_miss_{0};  // requests before this one don't count as another miss
     bool faulted_{false};
     bool closed_{false};
 };

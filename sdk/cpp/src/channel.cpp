@@ -347,6 +347,7 @@ void Channel::handle_lines(std::vector<std::string>& lines, Time now) {
 
 void Channel::handle(Message m) {
     if (auto* r = std::get_if<Reply>(&m)) {
+        missed_ = 0;  // also if it comes too late: the other side is slow, but it doesn't hang
         const auto* id = std::get_if<std::int64_t>(&r->id);
         const auto it = id ? pending_.find(*id) : pending_.end();
         if (it == pending_.end()) {
@@ -355,7 +356,6 @@ void Channel::handle(Message m) {
         }
         const OnReply on_reply = std::move(it->second.on_reply);
         pending_.erase(it);
-        missed_ = 0;
         on_reply(std::move(r->outcome));
         return;
     }
@@ -408,7 +408,11 @@ void Channel::tick(Time now) {
         cancel(id);
         const OnReply on_reply = std::move(it->second.on_reply);
         pending_.erase(it);
-        ++missed_;
+        // Requests that waited side by side are one miss: something slow can hold up all of them.
+        if (id >= next_miss_) {
+            ++missed_;
+            next_miss_ = next_id_;
+        }
         on_reply(fail(ErrorCode::Unavailable, "no reply in time"));
     }
 }

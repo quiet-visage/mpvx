@@ -32,8 +32,15 @@ bool write_private_file(const fs::path& file, std::string_view data) {
     const fs::path folder = file.parent_path();
     std::error_code ec;
     if (!folder.empty()) fs::create_directories(folder, ec);
-    const fs::path tmp = file.string() + std::format(".{}-{}.tmp", ::getpid(), ++counter);
-    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    // In a sandbox the process ID is always the same. So the name can be that of a file which was left behind when the
+    // plugin was killed, or which the plugin of another mpvx window is writing.
+    fs::path tmp;
+    int fd = -1;
+    for (int attempt = 0; fd < 0 && attempt < 64; ++attempt) {
+        tmp = file.string() + std::format(".{}-{}.tmp", ::getpid(), ++counter);
+        fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0 && errno != EEXIST) return false;
+    }
     if (fd < 0) return false;
     bool ok = write_all(fd, data) && ::fsync(fd) == 0;
     ok = ::close(fd) == 0 && ok;
@@ -58,6 +65,7 @@ std::optional<std::string> read_file(const fs::path& file, std::size_t max) {
     if (!in) return out;
     std::string data(static_cast<std::size_t>(size), '\0');
     in.read(data.data(), static_cast<std::streamsize>(data.size()));
+    if (in.bad()) return out;
     data.resize(static_cast<std::size_t>(in.gcount()));
     out = std::move(data);
     return out;

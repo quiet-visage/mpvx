@@ -356,14 +356,21 @@ TEST_CASE("Channel: deadlines", "[plugin][channel]") {
     REQUIRE(errors[0].code == ErrorCode::Unavailable);
     REQUIRE(p.sent.back().contains("\"cancel\""));
     REQUIRE(p.ch.missed_deadlines() == 1);
-    p.feed("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":1}\n");  // too late
-    REQUIRE(replies == 0);
-    REQUIRE(p.ch.missed_deadlines() == 1);
     p.ch.tick(p.now + 10s);
+    REQUIRE(errors.size() == 2);
+    REQUIRE(p.ch.missed_deadlines() == 1);  // it waited next to the other one
+    p.ch.request("next", "", cb, p.now + 15s);
+    p.ch.tick(p.now + 15s);
     REQUIRE(p.ch.missed_deadlines() == 2);
     p.feed("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":1}\n");
     REQUIRE(replies == 1);
     REQUIRE(p.ch.missed_deadlines() == 0);  // only misses in a row count
+    p.ch.request("last", "", cb, p.now + 20s);
+    p.ch.tick(p.now + 20s);
+    REQUIRE(p.ch.missed_deadlines() == 1);
+    p.feed("{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":1}\n");  // too late, but a sign of life
+    REQUIRE(replies == 1);
+    REQUIRE(p.ch.missed_deadlines() == 0);
     REQUIRE_FALSE(p.ch.next_deadline());
 }
 
