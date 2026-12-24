@@ -2416,5 +2416,8 @@ Where the code differs from the text above, this section is right.
 | I-56 | §9.2 | No sync starts before the saved list has been read. | It would have listed everything, which costs quota, and reading the file would have ended it. |
 | I-57 | §9.2 | The library's search looks at the first 20 000 entries (`kSearchTraversalBudget`), also in plugin folders. | The limit is older than plugins and the same for the built-in Drive. In a larger Drive, a search can miss videos that the folder shows. |
 | I-58 | §6.3 | Requests that wait side by side and all miss their deadline count as one miss. Any reply ends the row, also one that comes too late. | One slow server holds up several requests at once. A network that stalled for 5 s ended the Drive plugin and its uploads. |
+| I-64 | §11.4 | A package with a folder that its owner can't read or enter is refused. | What is in such a folder escaped the limits. |
+| I-70 | §4.2 | `name` and `author` need characters that can be seen, and can't have ones that change how others look. `name` can't start with "mpvx", and `author` can't contain " · ". | Dialogs name the plugin, so that they can't be taken for mpvx's own (§17). |
+| I-76 | §11.4 | Names of repositories are compared without regard to capitals. | They are the same to GitHub. Typed differently, a listed plugin counted as unlisted, and the list couldn't withdraw it. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.

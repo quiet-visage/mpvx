@@ -134,6 +134,17 @@ TEST_CASE("Manifest: id, text and version", "[plugin][manifest]") {
         INFO(bad);
         REQUIRE(id(bad) == "id");
     }
+    // Dialogs name the plugin, so nobody may be left guessing whose they are (§17).
+    for (const char* bad : {" ", "\u200b", "\u3000\u00a0", "Foo\u202e", "Foo\u0085", "mpvx", "MPVX", " mpv x", "mpvx Settings"}) {
+        INFO(bad);
+        REQUIRE(bad_field("name", std::format("\"{}\"", bad)) == "name");
+    }
+    for (const char* good : {"Remote for mpvx", "Über", "映画", "می‌خواهم", "👨‍💻"}) {
+        INFO(good);
+        REQUIRE(bad_field("name", std::format("\"{}\"", good)) == "(accepted)");
+    }
+    REQUIRE(bad_field("author", "\"mpvx · github.com/quiet-visage/mpvx\"") == "author");
+    REQUIRE(bad_field("author", "\"Gal·la\"") == "(accepted)");
     const std::string c64(64, 'x');
     for (const char* field : {"name", "author", "license"}) {
         INFO(field);

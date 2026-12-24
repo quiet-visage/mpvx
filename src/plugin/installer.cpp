@@ -30,24 +30,27 @@ constexpr std::chrono::hours kLeftOver{24};
 struct Usage {
     std::uintmax_t bytes{0};
     std::size_t files{0};
+    bool hidden{false};  // there is a folder that can't be read, so the rest means nothing
 };
 
 // While tar runs, files appear and change; what can't be read now is counted the next time.
 [[nodiscard]] Usage usage_of(const fs::path& folder) {
     Usage u;
     std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(folder, fs::directory_options::skip_permission_denied, ec); it != fs::recursive_directory_iterator();
-         it.increment(ec)) {
+    for (auto it = fs::recursive_directory_iterator(folder, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
         ++u.files;
         std::error_code gone;
         if (it->symlink_status(gone).type() == fs::file_type::regular) {
             if (const auto size = it->file_size(gone); !gone) u.bytes += size;
         }
+        u.hidden = u.hidden || gone == std::errc::permission_denied;
     }
+    u.hidden = u.hidden || ec == std::errc::permission_denied;
     return u;
 }
 
 [[nodiscard]] std::optional<InstallError> over(const Usage& u, const InstallLimits& limits) {
+    if (u.hidden) return InstallError::ForbiddenEntry;
     if (u.files > limits.files) return InstallError::TooManyFiles;
     if (u.bytes > limits.bytes) return InstallError::TooLarge;
     return std::nullopt;
@@ -104,6 +107,9 @@ std::expected<void, InstallError> unpack(const fs::path& archive, const fs::path
     const auto r = sdk::run_process(argv, false, {}, &stop);
     watch.request_stop();
     watch.join();
+    // An archive of "." gives it the time of the author's folder, and it would look like one that was left over.
+    std::error_code late;
+    fs::last_write_time(staging, fs::file_time_type::clock::now(), late);
 
     if (!why) why = over(usage_of(staging), limits);
     if (!why && (!r || r->exit_code != 0)) {
@@ -129,6 +135,7 @@ std::expected<Manifest, InstallError> check_unpacked(const fs::path& staging, co
         fs::permissions(it->path(), runs ? fs::perms(0755) : fs::perms(0644), ec);
     }
     if (ec) return std::unexpected(InstallError::BadArchive);
+    if (const auto why = over(usage_of(staging), limits)) return std::unexpected(*why);  // now that all of it can be seen
     auto manifest = load_package(staging);
     if (!manifest) return std::unexpected(InstallError::BadManifest);
     return std::move(*manifest);

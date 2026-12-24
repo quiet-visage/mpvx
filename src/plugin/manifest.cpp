@@ -88,6 +88,32 @@ constexpr auto kPermissionNames = std::to_array<std::pair<Permission, std::strin
     });
 }
 
+// A character that shows nothing, or changes how others look. Not the joiners and direction marks that
+// some languages need.
+[[nodiscard]] bool is_hidden(char32_t c) noexcept {
+    return (c >= 0x80 && c <= 0x9F) || c == 0x200B || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF ||
+           (c >= 0xFFF9 && c <= 0xFFFB) || (c >= 0xE0000 && c <= 0xE0FFF);
+}
+[[nodiscard]] bool is_blank(char32_t c) noexcept {
+    return c == ' ' || c == 0xA0 || c == 0xAD || c == 0x115F || c == 0x1160 || c == 0x1680 || (c >= 0x2000 && c <= 0x200F) || c == 0x202F || c == 0x205F ||
+           c == 0x2800 || c == 0x3000 || c == 0x3164 || c == 0xFFA0;
+}
+// Whether somebody can read it as what it is. For the names in front of which dialogs are shown (§17), not for the
+// titles of videos.
+[[nodiscard]] bool is_readable(std::string_view s) noexcept {
+    bool seen = false;
+    for (std::size_t i = 0; i < s.size();) {
+        const auto lead = static_cast<unsigned char>(s[i]);
+        const std::size_t length = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+        char32_t c = length == 1 ? lead : lead & (0xFFu >> (length + 1));
+        for (std::size_t k = 1; k < length && i + k < s.size(); ++k) c = (c << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3Fu);
+        if (is_hidden(c)) return false;
+        seen = seen || !is_blank(c);
+        i += length;
+    }
+    return seen;
+}
+
 // `first` [a-z], then `rest`: [a-z0-9] and one extra character.
 [[nodiscard]] bool is_name(std::string_view s, std::size_t min, std::size_t max, char extra) noexcept {
     if (s.size() < min || s.size() > max || s.front() < 'a' || s.front() > 'z') return false;
@@ -590,10 +616,17 @@ namespace {
     r.check(is_plugin_id(m.id), "id", "must match [a-z][a-z0-9-]{1,31}");
     r.check(!m.id.starts_with("mpvx"), "id", "names starting with \"mpvx\" are reserved");
     m.name = r.text(raw.name, "name", 64, true);
+    r.check(is_readable(m.name), "name", "is blank, or has characters that can't be seen");
+    std::string plain = m.name;
+    for (char& c : plain) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    std::erase(plain, ' ');
+    r.check(!plain.starts_with("mpvx"), "name", "names starting with \"mpvx\" are reserved");
     m.version = r.required<std::string>(raw.version, "version");
     r.check(parse_version(m.version).has_value(), "version", "is not a semantic version, such as 1.0.0");
     m.description = r.text(raw.description, "description", 300, false);
     m.author = r.text(raw.author, "author", 64, false);
+    r.check(m.author.empty() || is_readable(m.author), "author", "is blank, or has characters that can't be seen");
+    r.check(!m.author.contains(" · "), "author", "can't contain \" · \"");  // after that, mpvx names the repository
     m.license = r.text(raw.license, "license", 64, false);
     m.homepage = r.optional<std::string>(raw.homepage, "homepage");
     r.check(m.homepage.empty() || (is_https_url(m.homepage, true) && !m.homepage.contains('*')), "homepage", "must be an https address");

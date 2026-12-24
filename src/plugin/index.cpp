@@ -116,7 +116,7 @@ std::string_view install_error_text(InstallError e) noexcept {
         case InstallError::TooManyFiles: return "The package has more than 5000 files.";
         case InstallError::TimedOut: return "Unpacking took too long.";
         case InstallError::BadArchive: return "The package can't be unpacked.";
-        case InstallError::ForbiddenEntry: return "The package contains links or special files, which aren't allowed.";
+        case InstallError::ForbiddenEntry: return "The package contains links, special files or folders that can't be read, which aren't allowed.";
         case InstallError::BadManifest: return "The package has no valid mpvx-plugin.json.";
         case InstallError::Mismatch: return "The package isn't what the list of plugins says it is.";
         case InstallError::RepositoryChanged: return "The repository now belongs to someone else, or was created again. mpvx doesn't update from it.";
@@ -250,6 +250,11 @@ bool is_repository(std::string_view s) noexcept {
     };
     return !owner.empty() && owner.size() <= 39 && !owner.starts_with('-') && all(owner, "-") && !name.empty() && name.size() <= 100 &&
            name != "." && name != ".." && all(name, "-_.");
+}
+
+bool same_repository(std::string_view a, std::string_view b) noexcept {
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+    return std::ranges::equal(a, b, {}, lower, lower);
 }
 
 } // namespace mpvx::plugin

@@ -132,6 +132,8 @@ TEST_CASE("Unlisted plugins: the release's version, files and checksums", "[plug
     for (const std::string& bad : {kHash, "sha512:" + kHash, "sha256:" + kHash + "a", std::string("sha256:"), std::string()}) REQUIRE_FALSE(parse_digest(bad));
     for (const char* good : {"o/r", "quiet-visage/mpvx-plugin_1.x"}) REQUIRE(is_repository(good));
     for (const char* bad : {"", "o", "o/", "/r", "o/r/x", "o/..", "o r/x", "-o/r", "https://github.com/o/r"}) REQUIRE_FALSE(is_repository(bad));
+    REQUIRE(same_repository("Quiet-Visage/mpvx", "quiet-visage/MPVX"));
+    REQUIRE_FALSE(same_repository("o/r", "o/r2"));
 }
 
 TEST_CASE("Index: what scripts/plugin-index makes is what mpvx accepts", "[plugin][index]") {

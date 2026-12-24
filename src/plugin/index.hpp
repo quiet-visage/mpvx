@@ -78,5 +78,6 @@ struct Release {
 [[nodiscard]] std::expected<Asset, InstallError> pick_unlisted_asset(const std::vector<Asset>& assets, std::string_view platform);
 [[nodiscard]] std::optional<std::string> parse_digest(std::string_view digest);  // "sha256:<64 hex>" → lowercase hex
 [[nodiscard]] bool is_repository(std::string_view s) noexcept;                   // "owner/name"
+[[nodiscard]] bool same_repository(std::string_view a, std::string_view b) noexcept;  // to GitHub, "Owner/Name" is the same
 
 } // namespace mpvx::plugin

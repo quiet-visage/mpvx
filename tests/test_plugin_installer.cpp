@@ -115,6 +115,26 @@ TEST_CASE("Installer: what a package may not contain", "[plugin][installer]") {
     REQUIRE(f.install() == unpack_fails(InstallError::BadArchive));
 }
 
+TEST_CASE("Installer: a folder can't hide what is in it from the limits", "[plugin][installer]") {
+    NEEDS_SANDBOX();
+    for (const char* mode : {"0o000", "0o300", "0o444", "0o600"}) {
+        const Fixture f;
+        CAPTURE(mode);
+        f.make(std::format("manifest()\ni = tarfile.TarInfo('d'); i.type = tarfile.DIRTYPE; i.mode = {}\nt.addfile(i)\nfor n in range(60): add('d/f%d' % n)", mode));
+        const std::string r = f.install({.bytes = 4u << 20, .files = 50, .time = 20s});
+        remove_tree(f.staging);
+        REQUIRE((r == unpack_fails(InstallError::ForbiddenEntry) || r == unpack_fails(InstallError::TooManyFiles)));
+    }
+}
+
+TEST_CASE("Installer: the package's folder doesn't look like one that was left over", "[plugin][installer]") {
+    NEEDS_SANDBOX();
+    const Fixture f;
+    f.make("i = tarfile.TarInfo('.'); i.type = tarfile.DIRTYPE; i.mode = 0o755; i.mtime = 1000\nt.addfile(i)\nmanifest()");  // tar -C folder -cz .
+    REQUIRE(f.install() == "foo");
+    REQUIRE(fs::file_time_type::clock::now() - fs::last_write_time(f.staging) < 1h);
+}
+
 TEST_CASE("Installer: stops a package that is too large, has too many files or takes too long", "[plugin][installer]") {
     NEEDS_SANDBOX();
     const InstallLimits small{.bytes = 4u << 20, .files = 50, .time = 20s};
