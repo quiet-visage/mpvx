@@ -37,20 +37,31 @@ void Host::evaluate(Session& s) {
 }
 
 void Host::set_settings(std::string_view id, PluginSettings values) {
+    loop_.post([this, id = std::string(id), values] { values_[id] = values; });
     post_to(id, [this, values = std::move(values)](Session& s) {
         if (values == s.values) return;
         s.values = values;
         const PluginSettingsState old = s.settings;
         evaluate(s);
         publish(s);
-        if (!s.manifest || !s.run) return;
-        if (s.isolated && (old.read_write != s.settings.read_write || old.read_only != s.settings.read_only)) {
-            return apply(s, Event::NewVersion);  // what a sandbox shows is set when it starts
-        }
-        Json json = settings_json(s.settings.settings);
-        if (!s.run->ready || json == settings_json(old.settings)) return;
-        s.run->channel->notify("settings.changed", wire::encode(wire::SettingsChangedParams{glz::raw_json(std::move(json))}));
+        if (!s.manifest) return;
+        const bool grants = old.read_write != s.settings.read_write || old.read_only != s.settings.read_only;
+        const PluginState state = s.supervisor.state();
+        // A folder that was missing can be why it didn't start.
+        if (grants && (state == PluginState::Backoff || state == PluginState::Failed)) return check(s, Event::NewVersion);
+        if (!s.run) return;
+        if (s.isolated && grants) return apply(s, Event::NewVersion);  // what a sandbox shows is set when it starts
+        tell_settings(*s.run);
     });
+}
+
+// A plugin that hasn't answered `initialize` yet gets them right after that.
+void Host::tell_settings(Run& run) {
+    if (run.over || !run.ready) return;
+    Json now = settings_json(run.session->settings.settings);
+    if (now == run.settings) return;
+    run.settings = now;
+    run.channel->notify("settings.changed", wire::encode(wire::SettingsChangedParams{glz::raw_json(std::move(now))}));
 }
 
 void Host::allow_without_isolation(std::string_view id, bool allow) {
@@ -81,7 +92,8 @@ void Host::forget_site(std::string_view id, std::string_view site) {
 
 void Host::page_opened(std::string_view id) {
     post_to(id, [this](Session& s) {
-        if (s.manifest && s.manifest->activates_on("settings") && !s.run) check(s, Event::Activate);
+        const bool stopping = s.supervisor.state() == PluginState::Stopping;
+        if (s.manifest && s.manifest->activates_on("settings") && (!s.run || stopping)) check(s, Event::Activate);
     });
 }
 
@@ -123,7 +135,7 @@ void Host::send_or_wait(Session& s, Waiting w, std::optional<Loop::Time> until) 
     s.waiting.push_back(std::move(w));
     if (!s.supervisor.enabled()) return drop_waiting(s, "It is turned off.");
     if (state == PluginState::Failed) return drop_waiting(s, "It stopped after repeated errors.");
-    if (state == PluginState::Stopped || state == PluginState::Blocked) check(s, Event::Activate);
+    if (state == PluginState::Stopped || state == PluginState::Blocked || state == PluginState::Stopping) check(s, Event::Activate);
 }
 
 void Host::drop_waiting(Session& s, const std::string& why) {

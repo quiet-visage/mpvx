@@ -149,6 +149,7 @@ private:
         bool killed{false};  // by mpvx
         std::array<std::string, 3> paths;  // state, cache and run, as the plugin sees them
         std::vector<std::string> folders;  // the user's library folders of this plugin, as it knows them
+        Json settings;                     // the same for its settings
         std::set<PlayerEvent> events;
         int commands{0};  // command.run requests without an answer
         bool wants_library{false}, wants_ping{false};
@@ -267,6 +268,7 @@ private:
     void needed(const std::string& id);
     [[nodiscard]] std::vector<std::string> folders_of(const Session& s);
     void tell_folders(Run& run);  // if the user has others now
+    void tell_settings(Run& run);  // the same
     void set_presence(const Session& s);
     // Dialogs, pages and jobs (§10.4, §10.5)
     void ask_folders(std::uint64_t ticket, std::string method, Json params, OnReply reply);
@@ -332,6 +334,9 @@ private:
     bool shut_down_{false};  // the thread that calls shutdown()
 
     PluginsFile file_;
+    // The plugins' tables in config.toml. Also of plugins that aren't installed: they count once they are.
+    std::map<std::string, bool> switches_{options_.enabled};
+    std::map<std::string, PluginSettings> values_{options_.settings};
     std::map<std::string, std::unique_ptr<Session>, std::less<>> sessions_;
     std::vector<std::shared_ptr<Run>> ending_;
     std::unique_ptr<Instance> instance_;

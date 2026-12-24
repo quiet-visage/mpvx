@@ -184,6 +184,7 @@ std::expected<ProcessSpec, std::string> Host::prepare(const std::string& id, std
 }
 
 void Host::set_enabled(std::string_view id, bool on) {
+    loop_.post([this, id = std::string(id), on] { switches_[id] = on; });
     post_to(id, [this, on](Session& s) {
         apply(s, on ? Event::Enable : Event::Disable);
         if (on && (wanted(s) || s.defect != BlockReason::None)) check(s, Event::Activate);
@@ -428,12 +429,12 @@ Host::Session* Host::add(std::unique_ptr<Session> s, const std::expected<Manifes
     if (sessions_.contains(s->id)) return nullptr;  // --plugin-dev replaces the installed one
 
     const bool dev = s->origin == PluginOrigin::Development;
-    const auto on = options_.enabled.find(s->id);
+    const auto on = switches_.find(s->id);
     const auto record = file_.plugins.find(s->id);
     const bool failed = !dev && m && record != file_.plugins.end() && record->second.failed_version == m->version;
-    s->supervisor = Supervisor(dev || on == options_.enabled.end() || on->second, failed);
+    s->supervisor = Supervisor(dev || on == switches_.end() || on->second, failed);
     s->allowed_without = dev ? !options_.dev->isolated : record != file_.plugins.end() && record->second.no_isolation;
-    if (const auto values = options_.settings.find(s->id); values != options_.settings.end()) s->values = values->second;
+    if (const auto values = values_.find(s->id); values != values_.end()) s->values = values->second;
     Session& added = *sessions_.emplace(s->id, std::move(s)).first->second;
     use_manifest(added, m);
     publish(added);
@@ -797,7 +798,8 @@ void Host::initialize(Run& run) {
     p.instance = instance_->id();
     p.paths = {run.paths[0], run.paths[1], run.paths[2]};
     for (const Permission permission : m.permissions) p.permissions.emplace_back(permission_name(permission));
-    p.settings = glz::raw_json(settings_json(run.session->settings.settings));
+    run.settings = settings_json(run.session->settings.settings);
+    p.settings = glz::raw_json(run.settings);
     if (!m.schemes.empty()) p.folders = run.folders = folders_of(*run.session);
     ask(run, "initialize", wire::encode(p),
         [this, &run](const Result<Json>& r) {
@@ -820,6 +822,7 @@ void Host::initialized(Run& run, const Json& result) {
 
     run.ready = true;
     tell_folders(run);
+    tell_settings(run);
     // Before subscribing, so that nothing is sent twice.
     with_app([this] { refresh_player(); });
     subscribe(run, r->subscribe.value_or(std::vector<std::string>{}));

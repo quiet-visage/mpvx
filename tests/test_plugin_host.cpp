@@ -467,6 +467,34 @@ TEST_CASE("Host: a package that is broken while the plugin runs", "[plugin][host
     REQUIRE(f.view().reason == BlockReason::BadPackage);
 }
 
+TEST_CASE("Host: what changes while a plugin starts or ends", "[plugin][host]") {
+    constexpr std::string_view more = R"(,"activation":["command"],"commands":[{"id":"go","label":"Go","contexts":["player"]}],)"
+                                      R"("settings":[{"key":"n","kind":"number","label":"N","min":1,"max":5,"step":1,"default":2}])";
+    Fixture f;
+    const auto answered = [&] {
+        const auto done = std::make_shared<std::promise<bool>>();
+        f.host->run_command("fake", "go", {.source = "player", .path = {}}, [done](const Result<void>& r) { done->set_value(r.has_value()); });
+        auto r = done->get_future();
+        return r.wait_for(20s) == std::future_status::ready && r.get();
+    };
+    SECTION("a setting reaches a plugin that hasn't answered yet") {
+        f.start_fake(R"("mode":"answers-late","seconds":0.5)", kAll, more);
+        REQUIRE(wait_until([&] { return f.starts() == 1; }));
+        f.host->set_settings("fake", {{"n", 3.0}});
+        REQUIRE(wait_until([&] { return f.received().contains(R"("method":"settings.changed","params":{"values":{"n":3}})"); }));
+        REQUIRE(f.received().contains(R"("settings":{"n":2})"));
+    }
+    SECTION("a command waits for the end of the old process") {
+        f.options.dev = DevPlugin{make_fake(f.tmp.path / "dev", "fake", R"("mode":"stays")", kAll, more), false};
+        f.start();
+        REQUIRE(answered());
+        f.host->set_enabled("fake", false);
+        f.host->set_enabled("fake", true);
+        REQUIRE(answered());
+        REQUIRE(f.starts() == 2);
+    }
+}
+
 TEST_CASE("Host: where mpvx was started with SIGCHLD ignored", "[plugin][host]") {
     struct Ignored {
         void (*before)(int) = ::signal(SIGCHLD, SIG_IGN);
