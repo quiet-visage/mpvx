@@ -75,8 +75,8 @@ TEST_CASE("Drive plugin: saving what is playing", "[gdrive][saving]") {
     REQUIRE(shown);
     REQUIRE(shown->starts_with(R"({"open_url":"https://drive.google.com/file/d/)"));
     REQUIRE(m.shown("ui.notify").size() == 1);
-    // Every run of yt-dlp asks for the browser's sign-in, and goes on without it.
-    REQUIRE(m.shown("cookies.get").size() == 1);
+    // Asked for during the command, because mpvx doesn't ask the user later. The transfer asks again, and goes on without it.
+    REQUIRE(m.shown("cookies.get").size() == 2);
     REQUIRE(m.autostart == false);
 
     // Known by what it is, not by its address.
@@ -92,6 +92,81 @@ TEST_CASE("Drive plugin: saving what is playing", "[gdrive][saving]") {
 
     REQUIRE(m.run("remove", job.actions->at(1).args->str));
     REQUIRE(wait_until([&] { return m.all_jobs().empty(); }));
+    REQUIRE(m.wrong == "");
+}
+
+TEST_CASE("Drive plugin: the first command after a start", "[gdrive][saving]") {
+    World m;
+    m.stop();
+    m.start();  // Google hasn't been asked about the account yet
+    m.plays("ytdlp_merged.json");
+    m.will("ui.form", kHere);
+    REQUIRE(m.refused("save-current") == "");
+    REQUIRE(wait_until([&] { return m.first_job().starts_with("done"); }));
+
+    // One that can't be reached is named.
+    m.stop();
+    m.google.fail({.path_prefix = "/drive/v3/about", .status = 503, .reason = "backendError", .count = 1000});
+    m.start();
+    m.plays("ytdlp_merged.json", "https://example.com/2");
+    REQUIRE(m.refused("save-current") == "me@example.com: Google Drive has a problem at the moment.");
+    REQUIRE(m.wrong == "");
+}
+
+TEST_CASE("Drive plugin: a full Drive, and room again", "[gdrive][saving]") {
+    World m;
+    m.google.set_quota(1000, 1000);
+    m.stop();
+    m.start();
+    const Env json("FAKE_YTDLP_JSON", fixture_path("ytdlp_merged.json"));
+    m.plays("ytdlp_merged.json");
+    m.will("ui.form", kHere);
+    REQUIRE(m.refused("save-current") == "");
+    REQUIRE(wait_until([&] { return m.first_job().starts_with("failed"); }));
+    REQUIRE(m.all_jobs()[0].message == "Not enough space in me@example.com's Drive.");
+    m.google.set_quota(0, 0);
+    const auto asked = m.shown("cookies.get").size();
+    REQUIRE(m.run("retry", std::format(R"({{"id":"{}"}})", m.all_jobs()[0].id)));
+    REQUIRE(m.shown("cookies.get").size() > asked);  // while mpvx can ask the user
+    REQUIRE(wait_until([&] { return m.first_job().starts_with("done"); }));
+    REQUIRE(m.wrong == "");
+}
+
+// What an earlier start of the plugin has left.
+void leave_transfers(World& m, int count, std::string_view state, std::string_view code) {
+    std::string all;
+    for (int i = 0; i < count; ++i) {
+        all += std::format(R"({}{{"id":"{:04x}","account":"me1","title":"Video {}","page_url":"https://example.com/{}","kind":"staged","state":"{}","error_code":"{}"}})",
+                           i == 0 ? "" : ",", i, i, i, state, code);
+    }
+    std::ofstream(m.tmp.path / "state/transfers.json") << std::format(R"({{"transfers":[{}]}})", all);
+}
+
+TEST_CASE("Drive plugin: more transfers than mpvx shows", "[gdrive][saving]") {
+    World m;
+    m.stop();
+    leave_transfers(m, 230, "paused", "user");
+    m.start();
+    REQUIRE(wait_until([&] { return m.all_jobs().size() == 200; }));
+    const std::string first = m.all_jobs()[0].id;
+    REQUIRE(m.run("cancel", std::format(R"({{"id":"{}"}})", first)));
+    // The next one has its place.
+    REQUIRE(wait_until([&] { return m.all_jobs().size() == 200 && std::ranges::none_of(m.all_jobs(), [&](const auto& j) { return j.id == first; }); }));
+    REQUIRE(m.wrong == "");
+}
+
+TEST_CASE("Drive plugin: transfers go on after a new sign-in", "[gdrive][saving]") {
+    World m;
+    const Env json("FAKE_YTDLP_JSON", fixture_path("ytdlp_merged.json"));
+    m.stop();
+    leave_transfers(m, 1, "queued", "");
+    m.google.fail_token("invalid_grant");
+    m.start();
+    REQUIRE(wait_until([&] { return m.first_job() == "paused Video 0"; }));
+    REQUIRE(m.all_jobs()[0].message == "me@example.com needs to sign in again.");
+    m.will_sign_in();
+    REQUIRE(m.refused("reconnect", R"({"account":"me1"})") == "");
+    REQUIRE(wait_until([&] { return m.first_job().starts_with("done"); }, std::chrono::seconds(20)));
     REQUIRE(m.wrong == "");
 }
 

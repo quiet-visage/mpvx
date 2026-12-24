@@ -255,7 +255,7 @@ TEST_CASE("Drive plugin in mpvx: sign in, browse, play, save, and start again", 
     World w;
     w.use(inside);
     w.start();
-    REQUIRE(w.view().id == "gdrive");
+    REQUIRE(wait_until([&] { return w.view().id == "gdrive"; }));
     REQUIRE(w.view().state == PluginState::Stopped);  // Drive isn't used yet
     w.connect();
     REQUIRE(w.view().state == PluginState::Ready);

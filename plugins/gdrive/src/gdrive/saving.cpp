@@ -32,6 +32,7 @@ using namespace std::chrono_literals;
 constexpr auto kJobsInterval = 250ms;
 constexpr auto kCookies = 3min;  // mpvx gives up after 2
 constexpr std::size_t kMaxPlaylist = 5000;
+constexpr std::size_t kMaxJobs = 200;  // that mpvx shows of one plugin
 constexpr std::string_view kRuntimesSince = "2025.11.12";  // yt-dlp's option for them
 constexpr std::string_view kSignInHint = "This video needs a sign-in. Choose your browser in Settings › Plugins.";
 constexpr double kMegabyte = 1'000'000;
@@ -58,6 +59,13 @@ struct Choice {
 }
 
 [[nodiscard]] bool running(TransferState s) { return s == TransferState::Resolving || s == TransferState::Downloading || s == TransferState::Uploading; }
+
+// If there are more than mpvx shows: what runs or needs the user comes first, and what is done last.
+[[nodiscard]] int importance(TransferState s) {
+    if (running(s)) return 0;
+    if (s == TransferState::Failed || s == TransferState::Paused) return 1;
+    return s == TransferState::Queued ? 2 : 3;
+}
 
 // --- Jobs ---
 
@@ -211,7 +219,7 @@ cloud::YtdlpConfig Saving::ytdlp(const std::string& url) const {
     c.sign_in_hint = kSignInHint;
     const auto r = ask<proto::CookiesGetResult>(d_.mpvx, "cookies.get", proto::CookiesGetParams{url}, kCookies);
     if (r) c.cookies = std::make_shared<cloud::CookieFile>(r->cookies);
-    else if (r.error().code == plugin::ErrorCode::NotNow) c.sign_in_hint = "This video needs a sign-in. Save it again, and allow the use of your browser's sign-in.";
+    else if (r.error().code == plugin::ErrorCode::NotNow) c.sign_in_hint = "This video needs a sign-in. Try again, and allow the use of your browser's sign-in.";
     else if (r.error().code == plugin::ErrorCode::Unavailable && has_text(r.error())) c.sign_in_hint = r.error().user_message;
     return c;
 }
@@ -257,7 +265,7 @@ plugin::Result<void> Saving::save_address(Cancel cancel) {
 // The default first, then the "mpvx" folder of each account.
 std::vector<Saving::Target> Saving::targets() const {
     std::vector<Target> out;
-    const auto accounts = d_.accounts.accounts();
+    const auto accounts = d_.accounts.checked_accounts();
     const auto usable = [](const Account& a) { return a.state == AccountState::Connected && a.can_write; };
     if (const auto t = d_.accounts.target()) {
         const auto a = std::ranges::find(accounts, t->account, &Account::id);
@@ -273,7 +281,12 @@ std::vector<Saving::Target> Saving::targets() const {
 plugin::Result<SaveTarget> Saving::ask_target(Request& r, bool with_address) {
     if (transfers_.open(); transfers_.read_only()) return refuse("Transfers are managed by another mpvx window.");
     const auto list = targets();
-    if (list.empty()) return refuse("Connect a Google account that can save to Drive first, in Settings › Plugins › Google Drive.");
+    if (list.empty()) {
+        const auto accounts = d_.accounts.accounts();
+        const auto a = std::ranges::find_if(accounts, [](const Account& x) { return x.can_write && !x.status_message.empty(); });
+        if (a != accounts.end()) return refuse(std::format("{}: {}", a->email, a->status_message));
+        return refuse("Connect a Google account that can save to Drive first, in Settings › Plugins › Google Drive.");
+    }
     constexpr std::string_view other = "other";
     std::vector<Choice> choices;
     for (std::size_t i = 0; i < list.size(); ++i) choices.push_back({std::to_string(i), label_text(list[i].label, 60)});
@@ -386,6 +399,7 @@ plugin::Result<void> Saving::save(Request r, const SaveTarget& to, Cancel cancel
     t.folder_name = to.folder_name;
     t.title = r.title;
     std::string key;
+    std::string page;  // where the transfer will use the browser's sign-in, if the user hasn't been asked for it yet
     if (const auto link = cloud::parse_drive_link(r.url)) {
         // It is on Drive already: Google copies it.
         const auto api = d_.accounts.api(to.account);
@@ -398,7 +412,8 @@ plugin::Result<void> Saving::save(Request r, const SaveTarget& to, Cancel cancel
         t.total_bytes = f->size ? cloud::parse_u64(*f->size).value_or(0) : 0;
         key = "gdrive:" + link->id;
     } else {
-        if (r.info.empty()) {
+        const bool played = !r.info.empty();
+        if (!played) {
             toast("Looking at the video…");
             const auto count = save_playlist(r, to, cancel);
             if (!count) return std::unexpected(count.error());
@@ -418,12 +433,14 @@ plugin::Result<void> Saving::save(Request r, const SaveTarget& to, Cancel cancel
         t.title = plan->title;
         t.source_key = key = plan->source_key;
         t.kind = plan->kind == cloud::TransferKind::Staged ? "staged" : "direct";
+        if (played && t.kind == "staged") page = plan->webpage_url.empty() ? r.url : plan->webpage_url;
         t.format = cloud::effective_format(d_.settings().prefs.save_format, tools().ffmpeg);
     }
     if (cancel) return plugin::fail(plugin::ErrorCode::Cancelled, "cancelled");
     const auto again = save_again(key, to);
     if (!again) return std::unexpected(again.error());
     if (!*again) return {};
+    if (!page.empty()) (void)ytdlp(page);  // mpvx asks the user only during a command
     const std::string title = t.title;
     (void)transfers_.add(std::move(t), std::move(r.info));
     toast(title.empty() ? "Saving the video to Google Drive." : std::format("Saving “{}” to Google Drive.", plugin::truncate_chars(title, 100)));
@@ -433,6 +450,10 @@ plugin::Result<void> Saving::save(Request r, const SaveTarget& to, Cancel cancel
 // --- Transfers ------------------------------------------------------------------------------------
 
 void Saving::change(std::string_view verb, const std::string& id) {
+    if (verb == "retry") {
+        // Its page may need the browser's sign-in, and mpvx asks the user for that only during a command.
+        if (const auto r = transfers_.record(id); r && r->kind != "copy") (void)ytdlp(r->page_url);
+    }
     if (verb == "pause") transfers_.pause(id);
     else if (verb == "resume") transfers_.resume(id);
     else if (verb == "retry") transfers_.retry(id);
@@ -455,22 +476,25 @@ void Saving::jobs_changed() {
 
 void Saving::show_jobs() {
     showing_ = false;  // first: what changes from here on is shown next time
-    const auto views = transfers_.views();
+    auto views = transfers_.views();
     const bool other = transfers_.read_only();
+    std::erase_if(views, [](const TransferView& v) { return v.state == TransferState::Cancelled; });
+    const bool unfinished = std::ranges::any_of(views, [](const TransferView& v) { return running(v.state) || v.state == TransferState::Queued; });
+    if (views.size() > kMaxJobs) {
+        std::ranges::stable_sort(views, {}, [](const TransferView& v) { return importance(v.state); });
+        views.resize(kMaxJobs);
+    }
     std::map<std::string, std::string> now;
-    bool unfinished = false;
-    for (const TransferView& v : views) {
-        if (v.state == TransferState::Cancelled) continue;
-        unfinished = unfinished || running(v.state) || v.state == TransferState::Queued;
-        now.emplace(v.id, proto::encode(to_job(v, other)));
-    }
+    for (const TransferView& v : views) now.emplace(v.id, proto::encode(to_job(v, other)));
     const auto before = std::exchange(shown_, now);
-    for (const auto& [id, job] : now) {
-        const auto it = before.find(id);
-        if (it == before.end() || it->second != job) d_.mpvx.send("jobs.update", job, {});
-    }
+    // First, to make room for the others.
     for (const auto& [id, job] : before) {
         if (!now.contains(id)) tell(d_.mpvx, "jobs.remove", proto::JobRemoveParams{id});
+    }
+    for (const TransferView& v : views) {  // in the order in which they were added
+        const std::string& job = now.at(v.id);
+        const auto it = before.find(v.id);
+        if (it == before.end() || it->second != job) d_.mpvx.send("jobs.update", job, {});
     }
     // They go on the next time mpvx starts, not only when Drive is needed.
     const bool wanted = unfinished && d_.settings().prefs.resume_transfers_on_start;

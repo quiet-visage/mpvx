@@ -80,12 +80,8 @@ Result<proto::HttpSource> Streams::media(cloud::DriveApi& api, const std::string
 plugin::Result<proto::OpenSourceResult> Streams::open(const std::string& uri, Cancel cancel) {
     const auto at = parse_address(uri);
     if (!at || at->kind != Address::Kind::File) return refuse(plugin::ErrorCode::InvalidParams, "This isn't the address of a file on Google Drive.");
-    auto a = accounts_.account(at->account);
-    if (a && a->state == AccountState::Refreshing && !accounts_.api(a->id)) {  // just started
-        accounts_.check(a->id);
-        a = accounts_.account(at->account);
-    }
-    const auto api = accounts_.api(at->account);
+    const auto api = accounts_.first_api(at->account);
+    const auto a = accounts_.account(at->account);
     if (!a) {
         plugin::Error e = plugin::fail(plugin::ErrorCode::NotFound, "no such account", "Connect this Google account to play the video.").error();
         e.action = action("Add account…", "sign-in", {});
@@ -97,7 +93,7 @@ plugin::Result<proto::OpenSourceResult> Streams::open(const std::string& uri, Ca
     q.url = std::format("{}/files/{}?supportsAllDrives=true&fields={}", api->endpoints().api, at->id, cloud::url_escape("id,name,size,mimeType"));
     q.timeout_ms = kOpenTimeout;
     q.cancel = &cancel;
-    const auto r = api->call(std::move(q));
+    const auto r = api->call(std::move(q), /*auth=*/true, /*retry_transient=*/false);  // there is no time for another try
     Result<cloud::wire::File> f = fail(ErrorCode::Cancelled, "Cancelled.");
     if (!r) f = std::unexpected(r.error());
     else if (r->status != 200) f = std::unexpected(cloud::api_error_from(*r));
@@ -116,9 +112,15 @@ plugin::Result<proto::OpenSourceResult> Streams::open(const std::string& uri, Ca
 
 plugin::Result<proto::RenewResult> Streams::renew(const proto::RenewParams& p) {
     const auto at = parse_address(p.uri);
+    const auto api = at ? accounts_.first_api(at->account) : nullptr;  // the plugin may have started again while the video plays
     const auto a = at ? accounts_.account(at->account) : std::nullopt;
-    const auto api = a ? accounts_.api(a->id) : nullptr;
-    if (!api) return problem({ErrorCode::NeedsSignIn, "Sign in to play this video."}, a, "");
+    if (!api || !a) return problem({ErrorCode::NeedsSignIn, "Sign in to play this video."}, a, "");
+    bool new_key_refused = false;
+    {
+        std::lock_guard lock(mu_);
+        if (p.attempt <= 1) renewed_.erase(p.uri);  // something was loaded since then
+        new_key_refused = p.status == 401 && renewed_.contains(p.uri);
+    }
     proto::RenewResult out;
     if (p.status != 0) {  // otherwise the token only ends soon
         cloud::HttpResponse refused;
@@ -130,8 +132,9 @@ plugin::Result<proto::RenewResult> Streams::renew(const proto::RenewParams& p) {
             out.retry_after_ms = std::max(wait, p.retry_after_s.value_or(0) * 1000);
             return out;
         }
-        // A second 401 is about the account, not about the age of the token.
-        if (p.status != 401 || p.attempt > 1) {
+        // If Google refuses even a key that was made for this, it is about the account. Without a new one, for example
+        // because the connection was lost for a moment, a second 401 says nothing.
+        if (p.status != 401 || new_key_refused) {
             accounts_.note(a->id, e);
             return problem(e, a, at->id);
         }
@@ -140,6 +143,10 @@ plugin::Result<proto::RenewResult> Streams::renew(const proto::RenewParams& p) {
     auto http = media(*api, at->id);
     if (http) {
         out.http = std::move(*http);
+        if (p.status == 401) {
+            std::lock_guard lock(mu_);
+            renewed_.insert(p.uri);
+        }
     } else if (http.error().code == ErrorCode::Network || http.error().code == ErrorCode::Timeout) {
         out.retry_after_ms = 2000;  // mpvx gives up by itself
     } else {
@@ -163,7 +170,7 @@ plugin::Result<proto::ThumbnailResult> Streams::thumbnail(const proto::Thumbnail
         q.url = std::format("{}/files/{}?supportsAllDrives=true&fields=id,thumbnailLink", api->endpoints().api, at->id);
         q.timeout_ms = 4'000;
         q.cancel = &cancel;
-        const auto r = api->call(std::move(q));
+        const auto r = api->call(std::move(q), /*auth=*/true, /*retry_transient=*/false);
         const auto f = r && r->status == 200 ? cloud::json::read<cloud::wire::File>(r->body) : fail(ErrorCode::NotFound, "");
         link = f ? f->thumbnailLink.value_or("") : std::string();
         if (f) saw_thumbnail(at->id, *link);
@@ -209,13 +216,17 @@ plugin::Result<proto::ResolveLinkResult> Streams::resolve(const std::string& url
     }
     std::ranges::sort(accounts, std::ranges::greater{}, &Account::last_used_at);
     for (const Account& a : accounts) {
-        if (a.state == AccountState::Refreshing && !accounts_.api(a.id)) accounts_.check(a.id);  // just started
-        const auto api = accounts_.api(a.id);
+        const auto api = accounts_.first_api(a.id);
         if (!api) continue;
         const auto f = api->get_file(link->id, "id,name,mimeType,driveId");
         if (!f) continue;
         const bool folder = link->folder || f->mimeType == cloud::kFolderMime;
-        if (folder) library_.saw_folder(a.id, link->id, {f->name.value_or(""), f->driveId.value_or("")});
+        if (folder) {
+            if (const auto root = api->get_file("root", "id"); root && root->id == link->id) {
+                return proto::ResolveLinkResult{format_address({Address::Kind::MyDrive, a.id, ""}), "folder", f->name};
+            }
+            library_.saw_folder(a.id, link->id, {f->name.value_or(""), f->driveId.value_or("")});
+        }
         return proto::ResolveLinkResult{format_address({folder ? Address::Kind::Folder : Address::Kind::File, a.id, link->id}), folder ? "folder" : "file", f->name};
     }
     return refuse(plugin::ErrorCode::NotFound, "None of your connected accounts can open this file.");
@@ -227,7 +238,7 @@ plugin::Result<proto::BrowseResult> Streams::places(const std::string& purpose) 
     proto::BrowseResult out;
     const bool save = purpose == "save";
     bool any = false;
-    for (const Account& a : accounts_.accounts()) {
+    for (const Account& a : accounts_.checked_accounts()) {
         if (a.state != AccountState::Connected || (save && !a.can_write)) continue;
         any = true;
         const auto place = [&](std::string_view folder, std::string name, bool selectable) { out.entries.push_back({a.id, std::string(folder), std::move(name), selectable, a.email}); };

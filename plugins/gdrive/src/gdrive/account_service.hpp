@@ -42,6 +42,10 @@ public:
 
     // Asks Google whether the account still works, and how full it is.
     void check(const std::string& account);
+    // What mpvx or the user wants can be what started the plugin, before the accounts were checked:
+    // the connection, made now if it isn't there yet, and the accounts once each has been checked.
+    [[nodiscard]] std::shared_ptr<cloud::DriveApi> first_api(const std::string& account);
+    [[nodiscard]] std::vector<cloud::Account> checked_accounts();
     // What an answer from Google says about the account.
     void note(const std::string& account, const cloud::Error& e);
     // Something else that keeps a connected account from working. It is checked again later.
@@ -68,6 +72,9 @@ private:
     void forget_secret(const std::string& key) const;
     [[nodiscard]] std::shared_ptr<cloud::TokenProvider> tokens(const std::string& account, const std::string& client_id, std::string refresh_token);
     void connect(const std::string& account, std::shared_ptr<cloud::TokenProvider> tokens);
+    [[nodiscard]] std::shared_ptr<cloud::DriveApi> connection(const std::string& account);
+    [[nodiscard]] std::unique_lock<std::mutex> only_check(const std::string& account);
+    void check_now(const std::string& account);
     void set_state(const std::string& account, cloud::AccountState s, std::string message = {});
     void save() const;
 
@@ -76,7 +83,9 @@ private:
     cloud::Registry registry_;
     std::map<std::string, std::shared_ptr<cloud::DriveApi>, std::less<>> apis_;
     mutable std::mutex saving_;
-    std::mutex folder_;  // held while the mpvx folder is made
+    std::mutex folder_;      // held while the mpvx folder is made
+    std::mutex connecting_;  // held while a password is read
+    std::map<std::string, std::mutex> checks_;  // of an account: held during its check. The map is under mu_.
 };
 
 } // namespace mpvx::gdrive

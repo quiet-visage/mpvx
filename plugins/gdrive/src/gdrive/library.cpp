@@ -385,14 +385,16 @@ Result<void> Library::add(const Address& a) {
     }
     save(a.account);  // its name
     const auto r = change({uri}, {});
+    bool has_it = r.has_value();
     if (!r) {
         out = std::unexpected(from_mpvx(r.error(), "The folder couldn't be added."));
     } else if (const auto it = std::ranges::find(r->refused, uri, &proto::RefusedRoot::uri); it != r->refused.end()) {
-        out = fail(ErrorCode::Invalid, it->reason == "already_added" ? "This folder is in your library already."
-                                       : it->reason == "limit"       ? "Your library has as many folders as it can have. Remove one in Settings › Library."
-                                                                     : "The folder couldn't be added.");
+        has_it = it->reason == "already_added";
+        out = fail(ErrorCode::Invalid, has_it                  ? "This folder is in your library already."
+                                       : it->reason == "limit" ? "Your library has as many folders as it can have. Remove one in Settings › Library."
+                                                               : "The folder couldn't be added.");
     }
-    if (!out && out.error().message.contains("couldn't")) {
+    if (!has_it) {
         std::lock_guard lock(mu_);
         folders_.erase(uri);
     }
@@ -474,6 +476,11 @@ std::vector<std::string> Library::parents_of(const IndexNode& n, const Space& s)
     return out;
 }
 
+void Library::saw_name(const cloud::wire::File& folder, Space& s) {
+    const auto it = s.known.find(folder.id);
+    if (it != s.known.end() && folder.name && *folder.name != it->second.name) s.renamed.insert_or_assign(folder.id, *folder.name);
+}
+
 bool Library::add_file(const cloud::wire::File& f, const Space& s, Pages& out) const {
     const auto n = cloud::node_from_wire(f);
     if (n && !n->thumb.empty()) d_.saw_thumbnail(n->id, n->thumb);
@@ -489,8 +496,9 @@ Result<std::string> Library::list_all(cloud::DriveApi& api, const Corpus& c, Spa
     if (!token) return std::unexpected(token.error());
     if (drive.empty()) {
         const auto root = api.get_file("root", "id");
-        if (!root) return std::unexpected(root.error());
-        s.root_id = root->id;
+        // An account that lets mpvx see only what mpvx has made has no "My Drive" for it.
+        if (!root && root.error().code != ErrorCode::NotFound) return std::unexpected(root.error());
+        s.root_id = root ? root->id : std::string();
         out.add(folder_node(kMyDrive, "My Drive"));
         out.add(folder_node(kSharedWithMe, "Shared with me"));
     } else {
@@ -503,7 +511,10 @@ Result<std::string> Library::list_all(cloud::DriveApi& api, const Corpus& c, Spa
             const auto page = api.list(q);
             if (!page) return std::unexpected(page.error());
             if (folders) {
-                for (const auto& f : page->files) s.folders.insert(f.id);
+                for (const auto& f : page->files) {
+                    s.folders.insert(f.id);
+                    saw_name(f, s);
+                }
             }
             for (const auto& f : page->files) (void)add_file(f, s, out);
             out.flush();  // on the first time, they appear as they come
@@ -522,8 +533,12 @@ Result<std::string> Library::list_changes(cloud::DriveApi& api, const Corpus& c,
         const auto gone = [](const cloud::wire::Change& x) { return x.removed.value_or(false) || (x.file && x.file->trashed.value_or(false)); };
         const auto id_of = [](const cloud::wire::Change& x) { return x.fileId ? *x.fileId : x.file ? x.file->id : std::string(); };
         for (const auto& x : page->changes) {  // the folders first: where a file is shown depends on them
-            if (gone(x)) s.folders.erase(id_of(x));
-            else if (x.file && x.file->mimeType == cloud::kFolderMime) s.folders.insert(x.file->id);
+            if (gone(x)) {
+                s.folders.erase(id_of(x));
+            } else if (x.file && x.file->mimeType == cloud::kFolderMime) {
+                s.folders.insert(x.file->id);
+                saw_name(*x.file, s);
+            }
         }
         for (const auto& x : page->changes) {
             const std::string id = id_of(x);
@@ -578,7 +593,7 @@ void Library::sync(const std::string& account, const std::optional<std::string>&
         out.start_again();
     };
     const bool dropped = std::ranges::any_of(before, [&](const auto& x) { return !lists.contains(x.first); });
-    if (before.empty() || dropped || (s.root_id.empty() && before.contains("user"))) everything();
+    if (before.empty() || dropped || (s.root_id.empty() && a->can_read && before.contains("user"))) everything();
     s.gone.clear();
     std::optional<cloud::Error> failed;
     for (auto c = lists.begin(); c != lists.end() && !failed;) {
@@ -614,6 +629,12 @@ void Library::sync(const std::string& account, const std::optional<std::string>&
         now.root_id = std::move(s.root_id);
         now.folders = std::move(s.folders);
         now.gone = std::move(s.gone);
+        for (auto& [id, name] : s.renamed) {
+            const auto it = now.known.find(id);
+            if (it == now.known.end()) continue;
+            it->second.name = std::move(name);
+            other = true;
+        }
     }
     save(account);
     if (other) describe();

@@ -69,6 +69,7 @@ private:
         std::set<std::string, std::less<>> folders;              // all that were listed
         std::map<std::string, std::string, std::less<>> drives;  // ID → name
         std::map<std::string, KnownFolder, std::less<>> known;   // folders one may have in the library
+        std::map<std::string, std::string> renamed;              // of those: what this sync has found
         std::set<cloud::Corpus> gone;                            // that Google didn't let us list
     };
     class Pages;
@@ -81,6 +82,7 @@ private:
     [[nodiscard]] plugin::Result<plugin::wire::RootsResult> change(const std::vector<std::string>& add, const std::vector<std::string>& forget);
     [[nodiscard]] std::set<cloud::Corpus> wanted(const std::string& account);
     [[nodiscard]] static std::vector<std::string> parents_of(const cloud::IndexNode& n, const Space& s);
+    static void saw_name(const cloud::wire::File& folder, Space& s);
     bool add_file(const cloud::wire::File& f, const Space& s, Pages& out) const;
     void add_upload(cloud::DriveApi& api, const std::string& id, Space& s, Pages& out) const;
     [[nodiscard]] cloud::Result<std::string> list_all(cloud::DriveApi& api, const cloud::Corpus& c, Space& s, Pages& out);

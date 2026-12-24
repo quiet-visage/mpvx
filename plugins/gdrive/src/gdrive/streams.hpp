@@ -43,6 +43,7 @@ private:
     Library& library_;
     std::mutex mu_;
     std::set<std::string> allowed_;
+    std::set<std::string> renewed_;  // addresses that got another key because of a 401 and haven't loaded anything since
     cloud::RecentCache<std::string> thumbnails_{2000, std::chrono::hours(1)};  // Google's links end after some hours
 };
 

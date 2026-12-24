@@ -187,23 +187,69 @@ void AccountService::connect(const std::string& account, std::shared_ptr<cloud::
     apis_[account] = std::move(api);
 }
 
-void AccountService::check(const std::string& id) {
-    const auto a = account(id);
-    if (!a || a->state == AccountState::Removing) return;
-    if (!api(id)) {
-        std::string client_id;
-        {
-            std::lock_guard lock(mu_);
-            if (const auto* c = registry_.client(a->client)) client_id = c->client_id;
-        }
-        if (client_id.empty()) return set_state(id, AccountState::NeedsSignIn, std::string(kClientGone));
-        auto token = secret(refresh_key(id));
-        if (!token) {
-            return set_state(id, AccountState::NeedsSignIn, token.error().code == ErrorCode::NotFound ? "Sign in to connect this account." : token.error().message);
-        }
-        connect(id, tokens(id, client_id, std::move(*token)));
+std::unique_lock<std::mutex> AccountService::only_check(const std::string& id) {
+    std::mutex* one = nullptr;
+    {
+        std::lock_guard lock(mu_);
+        one = &checks_[id];
     }
-    const auto about = api(id)->about();
+    return std::unique_lock(*one);
+}
+
+void AccountService::check(const std::string& id) {
+    const auto one = only_check(id);
+    check_now(id);
+}
+
+std::vector<Account> AccountService::checked_accounts() {
+    const auto unchecked = [&](const std::string& id) {
+        const auto a = account(id);
+        return a && a->state == AccountState::Refreshing;
+    };
+    for (const Account& a : accounts()) {
+        if (!unchecked(a.id)) continue;
+        const auto one = only_check(a.id);  // the check at the start may be about to end
+        if (unchecked(a.id)) check_now(a.id);
+    }
+    return accounts();
+}
+
+// Null if there is none: the account's state says why.
+std::shared_ptr<cloud::DriveApi> AccountService::connection(const std::string& id) {
+    auto out = api(id);
+    if (out) return out;
+    std::lock_guard one(connecting_);
+    out = api(id);  // made meanwhile
+    const auto a = account(id);
+    if (out || !a || a->state == AccountState::Removing) return out;
+    std::string client_id;
+    {
+        std::lock_guard lock(mu_);
+        if (const auto* c = registry_.client(a->client)) client_id = c->client_id;
+    }
+    if (client_id.empty()) {
+        set_state(id, AccountState::NeedsSignIn, std::string(kClientGone));
+        return out;
+    }
+    auto token = secret(refresh_key(id));
+    if (!token) {
+        set_state(id, AccountState::NeedsSignIn, token.error().code == ErrorCode::NotFound ? "Sign in to connect this account." : token.error().message);
+        return out;
+    }
+    connect(id, tokens(id, client_id, std::move(*token)));
+    out = api(id);
+    return out;
+}
+
+std::shared_ptr<cloud::DriveApi> AccountService::first_api(const std::string& id) {
+    const auto a = account(id);
+    return a && a->state == AccountState::Refreshing ? connection(id) : api(id);
+}
+
+void AccountService::check_now(const std::string& id) {
+    const auto drive = connection(id);
+    if (!drive) return;
+    const auto about = drive->about();
     if (!about) return note(id, about.error());
     bool other = false;
     {

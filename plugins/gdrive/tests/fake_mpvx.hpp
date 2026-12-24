@@ -361,6 +361,7 @@ private:
             if (method == "jobs.update") {
                 auto p = proto::decode<proto::JobParams>(params);
                 if (!p) return refuse("jobs.update: " + p.error().message);
+                if (!jobs.contains(p->id) && jobs.size() >= 200) return refuse("too many jobs");
                 jobs[p->id] = std::move(*p);
                 return "null";
             }
@@ -450,7 +451,8 @@ private:
             if (n.name.empty() || n.kind.empty() || (n.parents && n.parents->size() > 32)) return refuse("a bad entry: " + n.id);
             to[n.id] = std::move(n);
         }
-        if (!p->done || !l.syncing) return "null";
+        // Without either of the two, the page isn't the last one of a sync, but about something else.
+        if (!p->done || !l.syncing || (!p->cursor && !p->reset.value_or(false))) return "null";
         if (std::exchange(l.replacing, false)) l.nodes = std::exchange(l.next, {});
         l.cursor = std::move(p->cursor);
         l.syncing = false;

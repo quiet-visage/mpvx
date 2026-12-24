@@ -65,9 +65,28 @@ TEST_CASE("Drive plugin: opening a file, and a new key for it", "[gdrive][stream
     REQUIRE(other.action->command == "sign-in");
 
     // A new key that isn't good either: it's the account.
-    REQUIRE(m.renew(401, "", 2).starts_with("error: me@example.com needs to sign in again."));
+    REQUIRE(m.renew(401).contains("Bearer"));
+    REQUIRE(m.renew(429, "", 2).contains("retry_after_ms"));
+    REQUIRE(m.renew(401, "", 3).starts_with("error: me@example.com needs to sign in again."));
     REQUIRE(wait_until([&] { return m.state_of("me1") == "needs_sign_in"; }));
     REQUIRE(m.open_error("gdrive://me1/file/a").action->command == "reconnect");
+    REQUIRE(m.wrong == "");
+}
+
+TEST_CASE("Drive plugin: what isn't the end of a sign-in", "[gdrive][streams]") {
+    World m;
+    const std::string key = m.open("a").http->headers->at("Authorization");
+    // The first attempt got no new key, for example because the connection was lost for a moment.
+    const std::string next = m.renew(401, "", 2);
+    REQUIRE(next.contains("Bearer"));
+    REQUIRE_FALSE(next.contains(key));
+    REQUIRE(m.state_of("me1") == "ready");
+
+    // The plugin has started again while the video plays, and hasn't read the password yet.
+    m.stop();
+    m.start();
+    REQUIRE(m.renew(401).contains("Bearer"));
+    REQUIRE(wait_until([&] { return m.state_of("me1") == "ready"; }));
     REQUIRE(m.wrong == "");
 }
 
@@ -99,6 +118,9 @@ TEST_CASE("Drive plugin: links", "[gdrive][streams]") {
     World m;
     REQUIRE(m.call("source.resolve_link", R"({"url":"https://drive.google.com/file/d/a/view"})") == R"({"uri":"gdrive://me1/file/a","kind":"file","name":"A.mkv"})");
     REQUIRE(m.call("source.resolve_link", R"({"url":"https://drive.google.com/open?id=films"})").contains(R"("uri":"gdrive://me1/folder/films","kind":"folder")"));
+    // My Drive has an ID as well, but no entry of the list is in a folder with that ID.
+    m.google.add_file(drive_folder("ROOT", "My Drive", ""));
+    REQUIRE(m.call("source.resolve_link", R"({"url":"https://drive.google.com/drive/folders/ROOT"})") == R"({"uri":"gdrive://me1/root","kind":"folder","name":"My Drive"})");
     REQUIRE(m.try_call("source.resolve_link", R"({"url":"https://drive.google.com/file/d/none/view"})").error().user_message == "None of your connected accounts can open this file.");
     REQUIRE_FALSE(m.try_call("source.resolve_link", R"({"url":"https://drive.google.com/about"})"));
 

@@ -152,6 +152,10 @@ TEST_CASE("Drive plugin: a folder that was added with a link", "[gdrive][library
     REQUIRE(wait_until([&] { return m.root("gdrive://me1/folder/films").has_value(); }));
     REQUIRE(m.root("gdrive://me1/folder/films")->name == "Films");
     REQUIRE(m.root("gdrive://me1/folder/films")->folder == "films");
+    m.sync();
+    m.google.update_file(drive_folder("films", "Movies", "ROOT"));  // renamed on Drive
+    m.sync();
+    REQUIRE(wait_until([&] { return m.root("gdrive://me1/folder/films")->name == "Movies"; }));
     m.notify("library.folders", R"({"folders":[]})");
     REQUIRE(wait_until([&] { return !m.root("gdrive://me1/folder/films"); }));
 
@@ -160,6 +164,33 @@ TEST_CASE("Drive plugin: a folder that was added with a link", "[gdrive][library
     REQUIRE(wait_until([&] { return m.root("gdrive://gone/folder/x").has_value(); }));
     REQUIRE(m.root("gdrive://gone/folder/x")->state == "missing");
     REQUIRE(m.root("gdrive://gone/folder/x")->action->command == "sign-in");
+    REQUIRE(m.wrong == "");
+}
+
+TEST_CASE("Drive plugin: an account that shows mpvx only its own files", "[gdrive][library]") {
+    FakeMpvx m;
+    m.options.recheck = std::chrono::hours(1);
+    m.scope = "https://www.googleapis.com/auth/drive.file";
+    m.google.fail({.path_prefix = "/drive/v3/files/root", .status = 404, .reason = "notFound"});
+    m.start();
+    m.connect();
+    m.google.add_file(drive_file("saved", "Saved.mkv", "ROOT"));
+    m.sync();
+    REQUIRE(m.node("saved"));
+    REQUIRE(m.state_of("me1") == "ready");  // so that saving works
+    m.google.clear_requests();
+    m.sync();
+    REQUIRE(m.google.count("GET", "/drive/v3/files") == 0);  // only what has changed
+    REQUIRE(m.state_of("me1") == "ready");
+
+    // Once it may see more, everything is listed.
+    m.google.add_file(drive_file("other", "Other.mkv", "ROOT"));
+    m.scope = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file";
+    m.will_sign_in();
+    REQUIRE(m.refused("reconnect", R"({"account":"me1"})") == "");
+    m.sync();
+    REQUIRE(m.node("other"));
+    REQUIRE(m.node("saved")->parents == Texts{"root"});
     REQUIRE(m.wrong == "");
 }
 
