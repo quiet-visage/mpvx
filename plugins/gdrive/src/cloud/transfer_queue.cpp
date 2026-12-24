@@ -336,15 +336,18 @@ void TransferQueue::worker(std::stop_token st) {
         const auto rt = runtime_.find(r.id);
         return rt == runtime_.end() || !rt->second.cancel;  // its last run may still be ending
     };
+    // Paused below, until the account can be used again.
+    const auto signed_out = [](const wire::TransferRecord& r) { return r.state == "paused" && r.error_code == "needs_sign_in"; };
     while (!st.stop_requested()) {
         std::string id;
+        bool changed = false;
         std::shared_ptr<std::atomic<bool>> cancel;
         {
             std::unique_lock lock(mu_);
             cv_.wait_for(lock, st, std::chrono::seconds(5), [&] {
                 const int64_t now = now_s();
                 for (const auto& r : records_) {
-                    if (!waits(r, now)) continue;
+                    if (!waits(r, now) && !signed_out(r)) continue;
                     const auto a = d_.account ? d_.account(r.account) : std::nullopt;
                     if (a && a->state == AccountState::Connected) return true;
                 }
@@ -353,29 +356,36 @@ void TransferQueue::worker(std::stop_token st) {
             if (st.stop_requested()) return;
             const int64_t now = now_s();
             for (auto& r : records_) {
-                if (!waits(r, now)) continue;
+                const bool was_signed_out = signed_out(r);
+                if (!was_signed_out && !waits(r, now)) continue;
                 const auto a = d_.account ? d_.account(r.account) : std::nullopt;
                 if (!a) continue;
-                if (a->state == AccountState::NeedsSignIn) {
+                if (a->state == AccountState::NeedsSignIn && !was_signed_out) {
                     r.state = "paused";
                     r.error_code = "needs_sign_in";
                     r.error_message = std::format("{} needs to sign in again.", a->email);
-                    continue;
+                    changed = true;
                 }
                 if (a->state != AccountState::Connected) continue;
+                if (was_signed_out) {
+                    r.state = "queued";
+                    r.error_code.clear();
+                    r.error_message.clear();
+                    changed = true;
+                }
+                if (!id.empty()) continue;  // the next worker, or the next round
                 id = r.id;
                 r.state = "resolving";
                 auto& rt = runtime_[id];
                 rt.cancel = std::make_shared<std::atomic<bool>>(false);
                 rt.stop_state.clear();
                 cancel = rt.cancel;
-                save_locked(true);
-                break;
+                changed = true;
             }
+            if (changed) save_locked(true);
         }
-        if (id.empty()) continue;
-        if (d_.on_changed) d_.on_changed();
-        run(id, std::move(cancel));
+        if (changed && d_.on_changed) d_.on_changed();
+        if (!id.empty()) run(id, std::move(cancel));
     }
 }
 
@@ -831,6 +841,13 @@ Result<void> TransferQueue::upload_file(wire::TransferRecord& rec, DriveApi& api
     }
 }
 
+namespace {
+
+// Whether a Drive has room for `size` bytes more. A limit of 0: it has none, or it isn't known.
+[[nodiscard]] bool fits(uint64_t size, uint64_t limit, uint64_t usage) { return limit == 0 || size <= limit - std::min(usage, limit); }
+
+} // namespace
+
 Result<void> TransferQueue::run_staged(wire::TransferRecord& rec, const TransferPlan& plan, DriveApi& api,
                                        const std::atomic<bool>& cancel) {
     const CloudPrefs prefs = d_.prefs ? d_.prefs() : CloudPrefs{};
@@ -862,9 +879,14 @@ Result<void> TransferQueue::run_staged(wire::TransferRecord& rec, const Transfer
                 return fail(ErrorCode::DiskFull, std::format("Not enough space in {} to prepare this video.", dir.parent_path().string()));
             }
         }
-        if (auto a = d_.account(rec.account); a && a->quota_limit > 0 && plan.size &&
-                                              *plan.size > a->quota_limit - std::min(a->quota_usage, a->quota_limit)) {
-            return fail(ErrorCode::StorageFull, std::format("Not enough space in {}'s Drive.", a->email));
+        if (const auto a = d_.account(rec.account); a && plan.size && !fits(*plan.size, a->quota_limit, a->quota_usage)) {
+            // The user may have made room since the account was checked.
+            const auto about = api.about();
+            if (!about) return std::unexpected(about.error());
+            const auto bytes = [](const std::optional<std::string>& s) { return s ? parse_u64(*s).value_or(0) : 0; };
+            if (about->storageQuota && !fits(*plan.size, bytes(about->storageQuota->limit), bytes(about->storageQuota->usage))) {
+                return fail(ErrorCode::StorageFull, std::format("Not enough space in {}'s Drive.", a->email));
+            }
         }
         update(rec.id, [](wire::TransferRecord& r) { r.state = "downloading"; });
         {
