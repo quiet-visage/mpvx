@@ -134,6 +134,24 @@ TEST_CASE("Folder banner: the first folder that needs something, and its button"
     h.g().invoke_banner_clicked();
 }
 
+TEST_CASE("Folder banner: several folders with the same problem are closed at once", "[ui][plugin][sources]") {
+    Harness h(R"("vid://a/folder/1", "vid://a/folder/2", "vid://a/folder/3")");
+    LibraryFolderView off = folder(Is::Missing, Fix::TurnOn);
+    off.message = "Videos is turned off.";
+    for (const char* name : {"1", "2"}) {
+        off.name = name;
+        h.host->folders[std::string("vid://a/folder/") + name] = off;
+    }
+    h.host->folders["vid://a/folder/3"] = folder(Is::Offline);
+    h.attach();
+    REQUIRE(h.banner() == Texts{"Videos is turned off.", "Turn on"});
+    h.g().invoke_banner_closed();
+    REQUIRE(h.banner() == Texts{"Films can't be reached.", ""});
+    h.g().invoke_banner_closed();
+    REQUIRE(h.banner() == Texts{"", ""});  // and not the first one again
+    h.g().invoke_banner_closed();  // a late click
+}
+
 TEST_CASE("Library folders of plugins: added to the user's list and removed from it", "[ui][plugin][sources]") {
     Harness h;
     h.attach();
@@ -225,6 +243,12 @@ TEST_CASE("Links of plugins: a video plays, a folder joins the library", "[ui][p
     REQUIRE(h.roots() == Texts{"/home/me/Videos", "vid://a/folder/films"});
     open(plugin::OpenedLink{"vid://a/folder/films", "Films", true});
     REQUIRE(h.said.back() == "notice This folder is already in your library.");
+    std::vector<std::string> many = h.roots();
+    for (int i = 0; many.size() < kMaxLibraryRoots; ++i) many.push_back("/videos/" + std::to_string(i));
+    (void)h.store->set(*find_config_field("library", "roots"), many);
+    REQUIRE(h.roots().size() == kMaxLibraryRoots);
+    open(plugin::OpenedLink{"vid://a/folder/more", "More", true});
+    REQUIRE(h.said.back() == "notice At most 32 library folders.");
     open(plugin::fail(plugin::ErrorCode::NotFound, "gone", "This video doesn't exist any more."));
     REQUIRE(h.said.back() == "notice This video doesn't exist any more.");
     REQUIRE(others == 1);

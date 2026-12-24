@@ -92,10 +92,10 @@ void PluginSources::attach(slint::ComponentWeakHandle<MainWindow> ui, std::share
             if (const auto s = weak.lock()) s->banner_clicked();
         });
         g.on_banner_closed([weak = weak_from_this()] {
-            if (const auto s = weak.lock()) {
-                s->dismissed_ = s->banner_;
-                s->show_banner();
-            }
+            const auto s = weak.lock();
+            if (!s || !s->banner_) return;
+            s->dismissed_.push_back(folder_banner(*s->banner_));
+            s->show_banner();
         });
     }
     sources_changed();
@@ -173,7 +173,7 @@ void PluginSources::show_banner() {
         LibraryFolderView f = host_->library_folder(uri);
         if (f.plugin.empty()) continue;  // mpvx itself serves it
         FolderBanner b = folder_banner(f);
-        if (b.text.empty() || f == dismissed_) continue;
+        if (b.text.empty() || std::ranges::contains(dismissed_, b)) continue;
         shown = std::move(b);
         banner_ = std::move(f);
         banner_uri_ = uri;
@@ -269,6 +269,7 @@ void PluginSources::open_link(const std::string& url, std::function<void()> othe
             if (!r->is_folder) return s->hooks_.play(r->uri);
             if (library_root_container(s->store_->config().library.roots, r->uri)) return s->hooks_.notice("This folder is already in your library.");
             s->change_roots({r->uri}, {});
+            if (!std::ranges::contains(s->store_->config().library.roots, r->uri)) return s->hooks_.notice(std::format("At most {} library folders.", kMaxLibraryRoots));
             s->hooks_.notice(std::format("Added {} to your library.", r->name.empty() ? "the folder" : std::format("\"{}\"", r->name)));
         });
     });

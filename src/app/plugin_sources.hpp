@@ -21,6 +21,13 @@
 
 namespace mpvx::app {
 
+// What the banner says about a folder, and its button; "" = there is nothing to say.
+struct FolderBanner {
+    std::string text, button;
+    friend bool operator==(const FolderBanner&, const FolderBanner&) = default;
+};
+[[nodiscard]] FolderBanner folder_banner(const plugin::LibraryFolderView& folder);
+
 class PluginSources : public std::enable_shared_from_this<PluginSources> {
 public:
     struct Hooks {
@@ -69,14 +76,8 @@ private:
     slint::Timer rescan_;
     bool rescan_again_{false};
     std::string banner_uri_;
-    std::optional<plugin::LibraryFolderView> banner_, dismissed_;
+    std::optional<plugin::LibraryFolderView> banner_;
+    std::vector<FolderBanner> dismissed_;  // for this session, whichever folder says it
 };
-
-// What the banner says about a folder, and its button; "" = there is nothing to say.
-struct FolderBanner {
-    std::string text, button;
-    friend bool operator==(const FolderBanner&, const FolderBanner&) = default;
-};
-[[nodiscard]] FolderBanner folder_banner(const plugin::LibraryFolderView& folder);
 
 } // namespace mpvx::app
