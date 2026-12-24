@@ -272,6 +272,7 @@ private:
     [[nodiscard]] RemoteProvider::Reply ask_and_wait(const std::string& id, std::string method, Json params, Ms deadline, const std::atomic<bool>* cancel);
     void begin_question(const std::string& id, const std::shared_ptr<Question>& q);
     void ask_provider(const std::string& id, std::string method, Json params, Ms deadline, OnReply reply);  // starts it if necessary
+    [[nodiscard]] BrowserSignIn browser_for(const std::string& id) const;
     void needed(const std::string& id);
     [[nodiscard]] std::vector<std::string> folders_of(const Session& s);
     void tell_folders(Run& run);  // if the user has others now

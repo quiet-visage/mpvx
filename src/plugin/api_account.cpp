@@ -95,7 +95,7 @@ void cookies(ApiContext& c, Call call) {
     if (!p) return call.reply(std::unexpected(p.error()));
     const auto site = cookie_site(p->url);
     if (!site) return call.reply(fail(ErrorCode::InvalidParams, "\"url\" isn't a web address of a site."));
-    BrowserSignIn browser = c.browser();
+    BrowserSignIn browser = c.browser(call.id);
     if (browser.browser.empty()) return call.reply(fail(ErrorCode::NotFound, "no browser is chosen", "Choose a browser in Settings › Plugins."));
     if (browser.needs_profile && browser.profile.empty()) {
         return call.reply(fail(ErrorCode::Unavailable, "no profile is chosen", "Choose your browser's profile folder in Settings › Plugins."));

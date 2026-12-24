@@ -119,7 +119,7 @@ struct FakeApp {
                        .secrets = secrets,
                        .sign_in = sign_in,
                        .cookies = cookies,
-                       .browser = [] { return BrowserSignIn{}; },
+                       .browser = [](const std::string&) { return BrowserSignIn{}; },
                        .granted = [](const std::string&, const std::string&) { return false; },
                        .grant = [](const std::string&, const std::string&) {},
                        .set_page = [this](const std::string&, std::vector<PageSection> p) { page = std::move(p); },

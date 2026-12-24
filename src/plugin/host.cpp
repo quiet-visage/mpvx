@@ -375,7 +375,7 @@ void Host::load() {
         .secrets = *secrets_,
         .sign_in = *sign_in_,
         .cookies = cookies_,
-        .browser = [this] { return browser_; },
+        .browser = [this](const std::string& id) { return browser_for(id); },
         .granted = [this](const std::string& id, const std::string& grant) { return std::ranges::contains(record(id).cookies, grant); },
         .grant = [this](const std::string& id, std::string grant) {
             save([id, grant = std::move(grant)](PluginsFile& f) {

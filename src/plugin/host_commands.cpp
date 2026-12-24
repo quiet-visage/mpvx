@@ -84,6 +84,19 @@ void Host::set_browser(BrowserSignIn browser) {
     loop_.post([this, browser = std::move(browser)] { browser_ = browser; });
 }
 
+// Drive has a setting of its own for the program that reads the cookies (§10.9). It isn't one that a sandboxed plugin
+// could have written: evaluate_settings() refuses that.
+BrowserSignIn Host::browser_for(const std::string& id) const {
+    BrowserSignIn out = browser_;
+    const auto it = sessions_.find(id);
+    if (it == sessions_.end()) return out;
+    for (const SettingView& v : it->second->settings.settings) {
+        const auto* const path = std::get_if<std::string>(&v.value);
+        if (v.setting.key == "ytdlp_path" && v.setting.kind == PluginSettingKind::Executable && path && !path->empty()) out.ytdlp = *path;
+    }
+    return out;
+}
+
 // With every browser: the page doesn't tell them apart.
 void Host::forget_site(std::string_view id, std::string_view site) {
     post_to(id, [this, start = std::string(site) + ' '](Session& s) {

@@ -49,7 +49,7 @@ struct ApiContext {
     Secrets& secrets;
     SignIn& sign_in;
     CookieReader& cookies;
-    std::function<BrowserSignIn()> browser;                                            // what the user chose
+    std::function<BrowserSignIn(const std::string& plugin)> browser;                   // what the user chose
     std::function<bool(const std::string& plugin, const std::string& grant)> granted;  // cookie_grant()s
     std::function<void(const std::string& plugin, std::string grant)> grant;
     std::function<void(const std::string& plugin, std::vector<PageSection>)> set_page;
