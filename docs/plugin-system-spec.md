@@ -755,7 +755,7 @@ mpvx retries network failures and `5xx` itself. For other failures, and shortly 
 
 - At most 6 renewals in a row without receiving any bytes. **[H-26]** The 7th failure stops the stream. `attempt` counts from 1 and starts again once bytes arrive.
 - **[H-26] One renewal at a time per stream.** The two parallel downloads of a stream share the answer.
-- **[H-26]** The new `http` follows §8.2 like the first. `retry_after_ms` is limited to 0–30 000. The request includes `retry_after_s` when the server sent `Retry-After`, and mpvx never retries sooner than that.
+- **[H-26]** The new `http` follows §8.2 like the first. `retry_after_ms` is limited to 0–30 000. The request includes `retry_after_s` when the server sent `Retry-After`, and mpvx never retries sooner than that, up to the same 30 s (I-81).
 - **[H-26] What counts as a failure:** `416` is the end of the file. `200` for a range that doesn't start at 0, or a different total size than at opening, stops the stream ("The file changed"). `401`, `403`, `404`, `429` and other `4xx` go to the plugin.
 - **[H-26] Early renewal** starts 60 s before the headers expire, or at half their lifetime if that is less than 120 s. The time is a hint: `CLOCK_MONOTONIC` stops during suspend, so after waking up the first request may get a `401`, which goes to the plugin as usual.
 - **If the plugin is down,** the stream continues until its headers stop working. It then waits for the restarted plugin within the existing 30 s retry budget.
@@ -2435,5 +2435,7 @@ Where the code differs from the text above, this section is right.
 | I-75 | §10.4 | A command allows dialogs for 10 minutes after it was given or after the last answer. When the user closes two dialogs in a row, it is over, and the plugin gets `cancel`. `open_url` in a later answer is ignored. | A command that is never answered allowed them for ever, and a dialog covers the switch that turns the plugin off. |
 | I-76 | §11.4 | Names of repositories are compared without regard to capitals. | They are the same to GitHub. Typed differently, a listed plugin counted as unlisted, and the list couldn't withdraw it. |
 | I-77 | §10.1 | A keyring that is locked is unlocked to list a plugin's passwords, if it doesn't say otherwise whose they are. | GNOME's keyring hides that while it is locked. "Remove with its data" then left the passwords behind without a word. |
+| I-78 | §8.3 | A question about new headers belongs to the stream, not to the position it is at. A seek neither ends nor repeats it, and with headers that still work it doesn't wait for the answer. | E-51 asked for this, but each seek cancelled the question and the next window asked again. |
+| I-81 | §8.3 | `Retry-After` is followed up to 30 s, like `retry_after_ms`. After that mpvx tries again, although the server asked for more. | Somebody is watching. The limit of 6 renewals ends it if the server still refuses. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.

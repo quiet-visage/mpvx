@@ -448,6 +448,43 @@ TEST_CASE("RemoteFile: while the plugin is down", "[plugin][stream]") {
     REQUIRE(plugin.asked.back().attempt == 1);  // the others weren't answers
 }
 
+TEST_CASE("RemoteStream: a seek doesn't ask the plugin again, and doesn't wait for it without need", "[plugin][stream]") {
+    const std::string content = pattern(1'000'000);
+    const bool refused = GENERATE(false, true);  // or the headers only end soon
+    const RangeServer server(content, [&](const RangeServer::Request& q) -> std::optional<RangeServer::Reply> {
+        if (!refused || q.headers.at("x-key") == "2") return {};
+        return RangeServer::Reply{.status = 401};
+    });
+    std::atomic<int> asked{0};
+    std::atomic<bool> answered{false};
+    const AskRenewal slow = [&](const RenewRequest&, const std::atomic<bool>* cancel) -> Result<Renewal> {
+        ++asked;
+        for (int i = 0; i < 100 && !*cancel; ++i) std::this_thread::sleep_for(5ms);
+        if (*cancel) return fail(ErrorCode::Cancelled, "cancelled");
+        answered = true;
+        return Renewal{source(server, "2"), {}, false};
+    };
+    auto http = source(server);
+    if (!refused) http.expires_in_s = 2;  // half of it, at a hundredth: 10 ms
+    const auto f = std::make_shared<RemoteFile>("foo://1/file/a", content.size(), http, slow, options());
+    std::this_thread::sleep_for(20ms);
+    RemoteStream s(f, kSmall);
+    auto reader = std::async(std::launch::async, [&] {
+        char b = 0;
+        return s.read(&b, 1);
+    });
+    REQUIRE(mpvx::test::wait_until([&] { return asked == 1; }));
+    for (const std::int64_t to : {900'000, 100'000, 700'000}) REQUIRE(s.seek(to) == to);
+    REQUIRE(reader.get() == 1);  // from where the last seek went
+    REQUIRE(answered == refused);
+    std::string buf(1000, '\0');
+    REQUIRE(s.seek(500'000) == 500'000);
+    REQUIRE(s.read(buf.data(), buf.size()) > 0);
+    REQUIRE(buf.starts_with(content.substr(500'000, 100)));
+    REQUIRE(asked == 1);
+    REQUIRE_FALSE(s.error());
+}
+
 TEST_CASE("RemoteStream: cancel() wakes a reader, also one that waits for the plugin", "[plugin][stream]") {
     const std::string content = pattern(4'000'000);
     const bool asking = GENERATE(false, true);

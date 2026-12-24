@@ -66,8 +66,10 @@ public:
     // The bytes from `start` on, at most `len`. Fewer only at the end of the file. `sink` returns
     // false to stop, which gives Cancelled. Without `cancel`, it ends when mpvx quits. Any thread,
     // several at once.
+    // `cancel_question`: ends a question to the plugin as well. Without it, `cancel` does. A reader
+    // that only goes elsewhere in the file still needs the answer.
     [[nodiscard]] Result<void> fetch(std::uint64_t start, std::uint64_t len, const std::atomic<bool>* cancel,
-                                     const std::function<bool(std::string_view)>& sink);
+                                     const std::function<bool(std::string_view)>& sink, const std::atomic<bool>* cancel_question = nullptr);
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -89,7 +91,7 @@ private:
                                                        const std::atomic<bool>* cancel, const std::function<bool(std::string_view)>& sink);
     // Asks the plugin, or waits for the answer to another worker that is asking already. False: it
     // isn't running.
-    [[nodiscard]] Result<bool> renew(std::uint64_t generation, const Failure& f, const std::atomic<bool>* cancel);
+    [[nodiscard]] Result<bool> renew(std::uint64_t generation, const Failure& f, const std::atomic<bool>* cancel, const std::atomic<bool>* cancel_question);
     [[nodiscard]] bool wait(std::chrono::milliseconds d, const std::atomic<bool>* cancel) const;
 
     const std::string uri_;
@@ -156,7 +158,8 @@ private:
     std::uint64_t next_size_;
     std::uint64_t generation_{0};
     std::shared_ptr<std::atomic<bool>> abort_ = std::make_shared<std::atomic<bool>>(false);
-    int active_{0};
+    std::atomic<bool> over_{false};  // the same as cancelled_, for a question to the plugin
+    int active_{0};  // workers since the last restart. One from before can still be asking the plugin.
     int allowed_{1};
     int starved_{0};
     bool cancelled_{false};

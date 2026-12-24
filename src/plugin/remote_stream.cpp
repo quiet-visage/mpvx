@@ -124,7 +124,7 @@ std::expected<void, RemoteFile::Failure> RemoteFile::request(const HttpSource& h
     return out;
 }
 
-Result<bool> RemoteFile::renew(std::uint64_t generation, const Failure& f, const std::atomic<bool>* cancel) {
+Result<bool> RemoteFile::renew(std::uint64_t generation, const Failure& f, const std::atomic<bool>* cancel, const std::atomic<bool>* cancel_question) {
     Result<bool> out = true;
     std::unique_lock lock(mu_);
     const bool waited = asking_;
@@ -141,7 +141,7 @@ Result<bool> RemoteFile::renew(std::uint64_t generation, const Failure& f, const
     refused_.reset();
     RenewRequest ask{uri_, f.status, f.body, renewals_ + 1, f.retry_after_s};
     lock.unlock();
-    auto answer = ask_(ask, cancel);
+    auto answer = ask_(ask, cancel_question ? cancel_question : cancel);
     lock.lock();
     asking_ = false;
     if (!answer) {
@@ -164,7 +164,8 @@ Result<bool> RemoteFile::renew(std::uint64_t generation, const Failure& f, const
     return out;
 }
 
-Result<void> RemoteFile::fetch(std::uint64_t start, std::uint64_t len, const std::atomic<bool>* cancel, const std::function<bool(std::string_view)>& sink) {
+Result<void> RemoteFile::fetch(std::uint64_t start, std::uint64_t len, const std::atomic<bool>* cancel, const std::function<bool(std::string_view)>& sink,
+                               const std::atomic<bool>* cancel_question) {
     using Kind = Failure::Kind;
     if (!cancel) cancel = options_.closing.get();
     if (start >= size_) return {};
@@ -182,7 +183,7 @@ Result<void> RemoteFile::fetch(std::uint64_t start, std::uint64_t len, const std
         Current c = current();
         if (c.renew_early) {
             // If it fails, the old headers are used until they stop working.
-            if (const auto r = renew(c.generation, {}, cancel); !r && r.error().code == ErrorCode::Cancelled) return cancelled();
+            if (const auto r = renew(c.generation, {}, cancel, cancel_question); !r && r.error().code == ErrorCode::Cancelled) return cancelled();
             c = current();
         }
         Clock::time_point not_before;
@@ -210,7 +211,7 @@ Result<void> RemoteFile::fetch(std::uint64_t start, std::uint64_t len, const std
         if (f.kind == Kind::Cancelled) return cancelled();
         if (f.kind == Kind::Final) return std::unexpected(final_error(f.message));
         if (f.kind == Kind::AskPlugin) {
-            const auto renewed = renew(c.generation, f, cancel);
+            const auto renewed = renew(c.generation, f, cancel, cancel_question);
             if (!renewed) return std::unexpected(renewed.error());
             if (*renewed) {
                 deadline = Clock::now() + budget;
@@ -238,7 +239,7 @@ RemoteStream::RemoteStream(std::shared_ptr<RemoteFile> file, StreamParams params
 RemoteStream::~RemoteStream() {
     {
         std::lock_guard lock(mu_);
-        cancelled_ = true;
+        cancelled_ = over_ = true;
         abort_->store(true);
     }
     for (auto& w : workers_) w.request_stop();
@@ -249,7 +250,7 @@ RemoteStream::~RemoteStream() {
 void RemoteStream::cancel() {
     {
         std::lock_guard lock(mu_);
-        cancelled_ = true;
+        cancelled_ = over_ = true;
         abort_->store(true);
         if (!error_) error_ = cancelled().error();
     }
@@ -282,6 +283,7 @@ void RemoteStream::restart_locked(std::uint64_t at) {
     next_size_ = p_.first_window;
     starved_ = 0;
     allowed_ = 1;
+    active_ = 0;
 }
 
 void RemoteStream::drop_consumed_locked() {
@@ -311,7 +313,7 @@ void RemoteStream::worker(const std::stop_token& st) {
         fetch(start, len, generation, abort);
         {
             std::lock_guard lock(mu_);
-            --active_;
+            if (generation == generation_) --active_;
         }
         cv_.notify_all();
     }
@@ -333,7 +335,7 @@ void RemoteStream::fetch(std::uint64_t start, std::uint64_t len, std::uint64_t g
         }
         cv_.notify_all();
         return true;
-    });
+    }, &over_);
     std::lock_guard lock(mu_);
     Window* w = window();
     if (!w) return;
