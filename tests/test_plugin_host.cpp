@@ -20,6 +20,8 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <future>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -447,6 +449,16 @@ TEST_CASE("Host: a broken package, repaired while mpvx runs", "[plugin][host]") 
     make_fake(f.tmp.path / "dev", "fake", "");
     f.host->restart("fake");
     REQUIRE(f.wait_state(PluginState::Ready));
+}
+
+TEST_CASE("Host: where mpvx was started with SIGCHLD ignored", "[plugin][host]") {
+    struct Ignored {
+        void (*before)(int) = ::signal(SIGCHLD, SIG_IGN);
+        ~Ignored() { (void)::signal(SIGCHLD, before); }
+    } const ignored;
+    Fixture f;
+    f.start_fake(R"("mode":"crashes-once")");
+    REQUIRE(wait_until([&] { return f.starts() == 2 && f.view().state == PluginState::Ready; }));
 }
 
 TEST_CASE("Host: an address scheme belongs to one plugin (E-37)", "[plugin][host]") {

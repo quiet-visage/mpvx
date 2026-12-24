@@ -303,7 +303,10 @@ void Process::exited() {
         thread_.join();
         info.si_code = CLD_EXITED;
         info.si_status = thread_result_;
-    } else if (::waitid(P_PIDFD, static_cast<id_t>(pidfd_), &info, WEXITED | WNOHANG) != 0 || info.si_pid == 0) {
+    } else if (::waitid(P_PIDFD, static_cast<id_t>(pidfd_), &info, WEXITED | WNOHANG) != 0) {
+        if (errno != ECHILD) return;
+        info.si_code = CLD_EXITED;  // it has ended, but the kernel didn't keep how
+    } else if (info.si_pid == 0) {
         return;
     }
     loop_.unwatch(pidfd_);

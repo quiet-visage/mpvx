@@ -11,6 +11,7 @@
 #include "app/renderer_policy.hpp"
 #include "platform/linux/plugin_args.hpp"
 
+#include <csignal>
 #include <cstdio>
 #include <filesystem>
 #include <print>
@@ -19,6 +20,8 @@
 #include <system_error>
 
 int main(int argc, char* argv[]) {
+    // Some launchers ignore it, and programs inherit that: then nobody can ask how a child has ended.
+    std::signal(SIGCHLD, SIG_DFL);
     // Before the renderer policy, which starts mpvx again with the same arguments after a crash.
     const auto line = mpvx::platform::parse_command_line(std::span(argv, static_cast<std::size_t>(argc)).subspan(argc > 0 ? 1 : 0));
     if (!line) {
