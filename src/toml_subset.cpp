@@ -582,9 +582,18 @@ std::size_t first_invalid_utf8(std::string_view in) noexcept {
     return n;
 }
 
+// The reader refuses the whole file for one byte that isn't UTF-8, such as in the name of an old folder. Written like
+// this, only that value is wrong.
 void append_basic_string(std::string& out, std::string_view s) {
     out.push_back('"');
-    for (const char ch : s) {
+    std::size_t bad = first_invalid_utf8(s);
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char ch = s[i];
+        if (i == bad) {
+            out += "\xEF\xBF\xBD";
+            bad = i + 1 + first_invalid_utf8(s.substr(i + 1));
+            continue;
+        }
         const auto c = static_cast<unsigned char>(ch);
         switch (c) {
             case '"':

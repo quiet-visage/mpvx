@@ -825,6 +825,18 @@ TEST_CASE("Plugin tables: a switch that isn't true or false is reported and drop
     REQUIRE_FALSE(store.take_serialized().contains("enabled"));
 }
 
+TEST_CASE("ConfigStore: a path that isn't UTF-8 doesn't cost the rest of the file", "[config][plugin]") {
+    mpvx::ConfigStore store(mpvx::parse_config("[playback]\nseek_step_s = 10\n"), "/nonexistent/config.toml");
+    store.set_plugin_enabled("bar", false);
+    store.set_plugin_value("foo", "dir", std::string("/videos/caf\xE9/\xE2\x82/é"));  // from an old computer, and cut off
+    auto loaded = mpvx::parse_config(store.take_serialized());
+    REQUIRE(loaded.problems.empty());
+    REQUIRE(loaded.config == store.config());
+    const mpvx::ConfigStore reread(std::move(loaded), "/nonexistent/config.toml");
+    REQUIRE_FALSE(reread.plugin_switches().at("bar"));
+    REQUIRE(reread.plugin_values().at("foo").at("dir") == mpvx::ConfigStore::PluginValue(std::string("/videos/caf\uFFFD/\uFFFD\uFFFD/é")));
+}
+
 TEST_CASE("Plugin tables: values survive saving, and lists stay as they are", "[config][plugin]") {
     using Values = mpvx::ConfigStore::PluginValues;
     mpvx::ConfigStore store(mpvx::parse_config("[plugin-foo]\nenabled = true\nn = 3\nlist = [\"a\"]\n"), "/nonexistent/config.toml");
