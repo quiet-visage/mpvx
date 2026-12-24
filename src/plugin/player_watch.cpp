@@ -1,5 +1,6 @@
 #include "plugin/player_watch.hpp"
 
+#include "sdk/channel.hpp"
 #include "sdk/wire/codec.hpp"
 #include "sdk/wire/player.hpp"
 
@@ -26,6 +27,12 @@ constexpr std::array<std::pair<PlayerEvent, std::string_view>, std::size(kPlayer
 [[nodiscard]] bool same_track(const MediaTrack& a, const MediaTrack& b) {
     return a.id == b.id && a.type == b.type && a.title == b.title && a.lang == b.lang && a.codec == b.codec &&
            a.selected == b.selected && a.external == b.external;
+}
+
+// The same for a track from a web address. mpv doesn't say where a track is from.
+[[nodiscard]] std::string track_title(const MediaTrack& t) {
+    if (!t.external) return t.title;
+    return t.title.contains("://") ? std::string() : t.title.substr(0, t.title.find('?'));
 }
 
 // The chapter that is playing, or null.
@@ -61,6 +68,19 @@ constexpr std::array<std::pair<PlayerEvent, std::string_view>, std::size(kPlayer
 [[nodiscard]] double finite(double v, double otherwise = 0) noexcept { return std::isfinite(v) ? v : otherwise; }
 
 } // namespace
+
+std::string title_without_address(std::string_view path, const std::string& title) {
+    if (!path.contains("://")) return title;
+    std::string plain;
+    const auto digit = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        const int high = path[i] == '%' && i + 2 < path.size() ? digit(path[i + 1]) : -1;
+        const int low = high < 0 ? -1 : digit(path[i + 2]);
+        plain += low < 0 ? path[i] : static_cast<char>(high * 16 + low);
+        if (low >= 0) i += 2;
+    }
+    return path.ends_with(title) || plain.ends_with(title) || to_valid_utf8(plain).ends_with(title) ? std::string() : title;
+}
 
 std::string_view event_name(PlayerEvent e) noexcept { return kNames[static_cast<std::size_t>(e)].second; }
 
@@ -125,7 +145,7 @@ std::optional<PlayerWatch::Out> PlayerWatch::current(PlayerEvent e, Time now) co
             }
             const std::optional<double> duration = s.duration > 0 && std::isfinite(s.duration) ? std::optional(s.duration) : std::nullopt;
             const bool remote = s.path.contains("://");
-            out = Out{e, wire::encode_with_nulls(wire::PlayerFile{load_, s.title, duration, remote}),
+            out = Out{e, wire::encode_with_nulls(wire::PlayerFile{load_, title_without_address(s.path, s.title), duration, remote}),
                       wire::encode_with_nulls(wire::PlayerFileWithPath{load_, s.title, duration, remote, s.path})};
             break;
         }
@@ -144,7 +164,7 @@ std::optional<PlayerWatch::Out> PlayerWatch::current(PlayerEvent e, Time now) co
             if (open) {
                 wire::PlayerTracks t{load_, {}};
                 for (const MediaTrack& m : s.tracks) {
-                    t.tracks.push_back({m.id, m.type == "sub" ? "subtitle" : m.type, m.title, m.lang, m.codec, m.selected, m.external});
+                    t.tracks.push_back({m.id, m.type == "sub" ? "subtitle" : m.type, track_title(m), m.lang, m.codec, m.selected, m.external});
                 }
                 out = Out{e, wire::encode(t), {}};
             }

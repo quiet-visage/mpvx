@@ -153,7 +153,7 @@ void ytdl(ApiContext& c, Call call) {
     const WatchInfo info = c.app.watch_info(e.path);
     wire::Item item;
     item.item = c.items.id_for({e.path, e.title});
-    item.title = e.title;
+    item.title = title_without_address(e.path, e.title);
     item.kind = "video";
     if (info.duration > 0) item.duration = info.duration;
     if (info.position > 0) item.position = info.position;

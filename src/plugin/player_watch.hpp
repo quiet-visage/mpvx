@@ -23,6 +23,10 @@ inline constexpr PlayerEvent kPlayerEvents[]{PlayerEvent::File, PlayerEvent::Clo
 
 inline constexpr std::chrono::seconds kClockInterval{10};
 
+// For a web address that has no title, mpv shows the end of the address, without its escapes. That can contain a key, or
+// the whole address with a password. "" then, for plugins that may not see addresses (§5.6, I-28).
+[[nodiscard]] std::string title_without_address(std::string_view path, const std::string& title);
+
 class PlayerWatch {
 public:
     using Time = std::chrono::steady_clock::time_point;

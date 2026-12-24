@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <format>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -170,6 +171,28 @@ TEST_CASE("Player events: values that exist right now", "[plugin][player]") {
     REQUIRE(of(out, PlayerEvent::File).params == R"({"load":2,"title":"Episode 2","duration":null,"remote":true})");
     REQUIRE(of(out, PlayerEvent::Chapter).params.ends_with(R"("end":null})"));
     REQUIRE(of(out, PlayerEvent::Clock).params.contains(R"("position":0,)"));
+}
+
+TEST_CASE("Player events: a title that is only a part of the address", "[plugin][player]") {
+    // mpv makes one from the address of a video that has none. Only plugins that may see addresses get it.
+    PlayerWatch w;
+    std::uint64_t load = 0;
+    const auto hidden = [&](std::string path, std::string title) {
+        MediaState s = episode(++load);
+        s.path = std::move(path);
+        s.title = std::move(title);
+        const auto out = w.update(s, t0);
+        REQUIRE(of(out, PlayerEvent::File).params_with_path.contains(std::format(R"("title":"{}")", s.title)));
+        const std::string& params = of(out, PlayerEvent::File).params;
+        REQUIRE(params.contains(R"("title":"")") != params.contains(std::format(R"("title":"{}")", s.title)));
+        return params.contains(R"("title":"")");
+    };
+    REQUIRE(hidden("https://host/a%20film.mkv?token=SECRET", "a film.mkv?token=SECRET"));
+    REQUIRE(hidden("https://host/100%.mkv", "100%.mkv"));
+    REQUIRE(hidden("http://me:PASSWORD@host/", "http://me:PASSWORD@host/"));
+    REQUIRE_FALSE(hidden("https://host/watch?v=1", "A Film"));
+    REQUIRE_FALSE(hidden("https://host/film/watch", "film"));  // the page's own title
+    REQUIRE_FALSE(hidden("/videos/A Film.mkv", "A Film.mkv"));
 }
 
 TEST_CASE("Outbox: order, partial writes and replaced events", "[plugin][outbox]") {
