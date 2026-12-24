@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -50,7 +51,7 @@ public:
     bool update(const std::function<void(PluginsFile&)>& change) const;
 
 private:
-    [[nodiscard]] PluginsFile read_locked() const;
+    [[nodiscard]] std::optional<PluginsFile> read_locked() const;  // nullopt: it can't be opened now
     std::filesystem::path file_;
 };
 

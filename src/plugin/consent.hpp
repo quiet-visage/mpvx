@@ -18,4 +18,9 @@ namespace mpvx::plugin {
 // none is marked.
 [[nodiscard]] std::vector<PermissionLine> permission_lines(const Manifest& m, const std::vector<std::string>& approved);
 
+// Folders and programs that `m` would get, although nobody has chosen them for it: `values` has something for such a
+// setting that was chosen when it was of another kind, or for an earlier installation. `before`: the version that the
+// user has now, or nullptr.
+[[nodiscard]] std::vector<PermissionLine> grant_lines(const Manifest& m, const Manifest* before, const PluginSettings& values);
+
 } // namespace mpvx::plugin

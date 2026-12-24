@@ -176,3 +176,24 @@ TEST_CASE("Consent: sentences, and what an update adds", "[plugin][packages]") {
     m.permissions = {Permission::PlayerObserve};
     REQUIRE(covers(before, approval_of(m)));
 }
+
+TEST_CASE("Consent: a path that nobody has chosen for this setting", "[plugin][packages]") {
+    using enum PluginSettingKind;
+    const auto with = [](PluginSettingKind kind) {
+        PluginSetting s;
+        s.key = "theme";
+        s.kind = kind;
+        Manifest m;
+        m.settings = {s};
+        return m;
+    };
+    const Manifest choice = with(Choice), folder = with(Folder), program = with(Executable);
+    const PluginSettings values{{"theme", std::string("/mnt")}, {"other", std::string("/srv")}};
+    REQUIRE(grant_lines(choice, nullptr, values).empty());
+    REQUIRE(grant_lines(folder, &folder, values).empty());  // the user has chosen it there
+    REQUIRE(grant_lines(folder, &choice, values).at(0).text == "Read and change the folder /mnt");
+    REQUIRE(grant_lines(folder, &program, values).size() == 1);
+    REQUIRE(grant_lines(program, nullptr, values).at(0).text == "Read and run /mnt");  // from another computer's config.toml
+    REQUIRE(grant_lines(folder, &choice, {}).empty());
+    REQUIRE(grant_lines(program, nullptr, {{"theme", std::string("/usr/bin/yt-dlp")}}).empty());
+}

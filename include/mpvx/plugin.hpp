@@ -244,6 +244,7 @@ struct Consent {
     std::string source;    // "owner/repo"
     PluginOrigin origin{PluginOrigin::Index};
     bool old_list{false};  // the list of plugins has expired
+    bool other_owner{false};  // what is left of an earlier plugin with this ID isn't for this one
     std::vector<PermissionLine> permissions;
 };
 

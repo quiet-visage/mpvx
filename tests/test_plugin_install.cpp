@@ -173,6 +173,9 @@ TEST_CASE("Install: from the list, update, update with more permissions, and rem
     f.refresh();
     REQUIRE(f.host->catalog().available.size() == 1);
     REQUIRE(f.host->catalog().available[0].official);
+    const auto typed = f.ask([&](auto a) { f.host->install_unlisted("O/Foo", a); });  // the same to GitHub
+    REQUIRE((*typed)->origin == PluginOrigin::Index);
+    f.host->discard((*typed)->ticket);
 
     const auto asked = f.install();
     REQUIRE(asked);
@@ -233,6 +236,21 @@ TEST_CASE("Install: a version that doesn't start is undone", "[plugin][install]"
     REQUIRE(f.noticed("Foo went back to version 1.0.0, because 1.1.0 didn't start."));
     REQUIRE(f.running("1.0.0"));
     f.restart_mpvx();
+    REQUIRE(f.running("1.0.0"));
+
+    // Its author has repaired the file, but kept the number: that one isn't the version that was left here.
+    std::erase_if(f.listed, [](const Fixture::Listed& l) { return l.version == "1.1.0"; });
+    f.publish("1.1.0");
+    f.refresh();
+    REQUIRE(f.view().update == "1.1.0");
+    REQUIRE(*f.install() == std::nullopt);
+    REQUIRE(f.running("1.1.0"));
+    f.host->remove("foo", true);
+    REQUIRE(wait_until([&] { return !fs::exists(f.options.data_dir / "plugins/foo") && !fs::exists(f.options.state_dir / "plugins/foo"); }));
+    std::erase_if(f.listed, [](const Fixture::Listed& l) { return l.version == "1.1.0"; });
+    f.set_index();
+    f.refresh();
+    REQUIRE(f.approve(f.install()));
     REQUIRE(f.running("1.0.0"));
 
     // The same for one that needs a newer Python.
@@ -368,9 +386,81 @@ TEST_CASE("Install: from a repository that isn't on the list", "[plugin][install
     f.publish("1.2.0");
     f.github.set(std::string(FakeGithub::kIndex), {404, "", {}});
     f.set_release("1.2.0", 43);
-    const auto taken = f.install();
-    REQUIRE_FALSE(taken);
-    REQUIRE(taken.error().user_message == install_error_text(InstallError::RepositoryChanged));
+    for (const auto& taken : {f.install(), f.install_unlisted()}) {
+        REQUIRE_FALSE(taken);
+        REQUIRE(taken.error().user_message == install_error_text(InstallError::RepositoryChanged));
+    }
+    REQUIRE(f.running("1.1.0"));
+
+    // What is left after a removal isn't for that person either.
+    f.host->remove("foo", false);
+    REQUIRE(wait_until([&] { return f.host->plugins().empty(); }));
+    const auto left = f.install_unlisted();
+    REQUIRE_FALSE(left);
+    REQUIRE(left.error().user_message.contains("an earlier o/foo, left its data in"));
+    fs::remove_all(f.options.state_dir / "plugins/foo");
+    const auto fresh = f.install_unlisted();
+    REQUIRE((*fresh)->other_owner);  // so the window forgets the settings
+    f.host->discard((*fresh)->ticket);
+    f.set_release("1.2.0", 42);  // the owner that it had
+    REQUIRE_FALSE((*f.install_unlisted())->other_owner);
+}
+
+TEST_CASE("Install: passwords don't go to another plugin with the same ID", "[plugin][install]") {
+    NEEDS_SANDBOX();
+    Fixture f;
+    f.options.secrets_in_file = true;
+    f.publish("1.0.0", R"(["secrets"])", R"("send":[{"id":1,"method":"secrets.set","params":{"key":"token","value":"of-the-first"}}])");
+    f.publish("1.1.0", R"(["secrets"])", R"("send":[{"id":1,"method":"secrets.get","params":{"key":"token"}}])");
+    f.github.set(std::string(FakeGithub::kIndex), {404, "", {}});
+    f.set_release("1.0.0");
+    f.start();
+    REQUIRE(f.approve(f.install_unlisted()));
+    REQUIRE(wait_until([&] { return f.received().contains(R"("id":1,"result":null)"); }));
+    f.host->remove("foo", false);
+    REQUIRE(wait_until([&] { return f.host->plugins().empty(); }));
+    fs::remove_all(f.options.state_dir / "plugins/foo");  // as mpvx has told the user to do
+
+    f.set_release("1.1.0", 43);
+    REQUIRE(f.approve(f.install_unlisted()));
+    REQUIRE(f.running("1.1.0"));
+    REQUIRE(wait_until([&] { return f.received().contains(R"("id":1,)"); }));
+    REQUIRE_FALSE(f.received().contains("of-the-first"));
+}
+
+TEST_CASE("Install: an update that makes a folder of another setting asks first", "[plugin][install]") {
+    NEEDS_SANDBOX();
+    Fixture f;
+    f.options.settings["foo"] = {{"theme", std::string("/mnt")}};
+    f.publish("1.0.0", kObserve, "",
+              R"(,"settings":[{"key":"theme","kind":"choice","label":"Theme","options":[{"value":"off","label":"Off"},{"value":"/mnt","label":"On"}],"default":"off"}])");
+    f.refresh();
+    REQUIRE(f.approve(f.install()));
+    REQUIRE(f.running("1.0.0"));
+    f.publish("1.1.0", kObserve, "", R"(,"settings":[{"key":"theme","kind":"folder","label":"Theme"}])");
+    f.refresh();
+    REQUIRE(f.running("1.0.0"));
+    const auto asked = f.install();
+    REQUIRE((*asked)->permissions.back().text == "Read and change the folder /mnt");
+    REQUIRE((*asked)->permissions.back().added);
+    REQUIRE(f.running("1.0.0"));  // until the user agrees
+}
+
+TEST_CASE("Install: with the switch and the settings that the user has now", "[plugin][install]") {
+    NEEDS_SANDBOX();
+    Fixture f;
+    // From an earlier installation, when mpvx was started.
+    f.options.enabled["foo"] = false;
+    f.options.settings["foo"] = {{"n", 4.0}};
+    f.publish("1.0.0", kObserve, "", R"(,"settings":[{"key":"n","kind":"number","label":"N","min":1,"max":5,"step":1,"default":2}])");
+    f.refresh();
+    const auto asked = f.install();
+    f.host->set_enabled("foo", true);
+    f.host->set_settings("foo", {{"n", 3.0}});
+    REQUIRE(f.approve(asked));
+    REQUIRE(f.running("1.0.0"));
+    REQUIRE(f.view().enabled);
+    REQUIRE(wait_until([&] { return f.received().contains(R"("settings":{"n":3})"); }));
 }
 
 TEST_CASE("Settings: values reach the plugin, and a folder is a grant", "[plugin][install]") {

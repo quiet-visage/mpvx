@@ -91,4 +91,18 @@ std::vector<PermissionLine> permission_lines(const Manifest& m, const std::vecto
     return out;
 }
 
+std::vector<PermissionLine> grant_lines(const Manifest& m, const Manifest* before, const PluginSettings& values) {
+    std::vector<PermissionLine> out;
+    for (const PluginSetting& s : m.settings) {
+        const bool folder = s.kind == PluginSettingKind::Folder;
+        if (!folder && s.kind != PluginSettingKind::Executable) continue;
+        const auto value = values.find(s.key);
+        const auto* const path = value == values.end() ? nullptr : std::get_if<std::string>(&value->second);
+        if (!path || path->empty() || (!folder && path->starts_with("/usr/"))) continue;  // it sees programs there anyway
+        const bool chosen = before && std::ranges::any_of(before->settings, [&](const PluginSetting& old) { return old.key == s.key && old.kind == s.kind; });
+        if (!chosen) out.push_back({folder ? std::format("Read and change the folder {}", *path) : std::format("Read and run {}", *path), true, false});
+    }
+    return out;
+}
+
 } // namespace mpvx::plugin

@@ -103,6 +103,7 @@ void Host::check_index(bool asked) {
 
 void Host::index_checked(const Installed<Index>& r, const std::map<std::string, std::string>& releases) {
     checking_index_ = false;
+    if (!r && r.error().error == InstallError::Offline) index_checked_.reset();  // the next visit to the page tries again
     {
         std::lock_guard lock(views_mutex_);
         catalog_.loading = false;
@@ -115,7 +116,7 @@ void Host::index_checked(const Installed<Index>& r, const std::map<std::string, 
     for (const auto& [id, version] : releases) {
         const auto it = sessions_.find(id);
         if (it == sessions_.end() || it->second->origin != PluginOrigin::Unlisted || !it->second->manifest) continue;
-        if (it->second->offer.empty() && newer(version, it->second->manifest->version)) it->second->offer = version;
+        if (offer_for(*it->second).empty() && newer(version, it->second->manifest->version)) it->second->offer = version;
         publish(*it->second);
     }
     changed();
@@ -124,16 +125,23 @@ void Host::index_checked(const Installed<Index>& r, const std::map<std::string, 
 std::string Host::offer_for(const Session& s) const {
     const IndexEntry* const e = index_ ? index_->find(s.id) : nullptr;
     if (!e || !s.manifest || s.linked || s.origin == PluginOrigin::Development) return "";
-    if (s.origin == PluginOrigin::Unlisted && record(s.id).repo != e->repo) return "";
+    if (s.origin == PluginOrigin::Unlisted && !same_repository(record(s.id).repo, e->repo)) return "";
     const auto offer = best_offer(*e, MPVX_VERSION, this_platform());
     return offer && newer(offer->version, s.manifest->version) ? offer->version : "";
+}
+
+void Host::update_offer(Session& s) {
+    std::string offer = offer_for(s);
+    // The list doesn't know the update that was found at the repository of an unlisted one.
+    const bool found = s.origin == PluginOrigin::Unlisted && s.manifest && !s.offer.empty() && newer(s.offer, s.manifest->version);
+    if (!offer.empty() || !found) s.offer = std::move(offer);
 }
 
 // Also what the list has withdrawn (E-70).
 void Host::use_index(Index index) {
     index_ = std::move(index);
     for (const auto& [id, s] : sessions_) {
-        s->offer = offer_for(*s);
+        update_offer(*s);
         if (s->supervisor.enabled() && s->reason != BlockReason::Revoked && revoked(*s)) {
             block(*s, BlockReason::Revoked, revoked_text(*s));
             loop_.post([this, notice = PluginNotice{s->id, std::format("{} was stopped, because this version has been withdrawn.", s->manifest->name), false}] {
@@ -161,7 +169,7 @@ bool Host::revoked(const Session& s) const {
     if (!index_ || !s.manifest || s.origin == PluginOrigin::Development) return false;
     if (s.origin == PluginOrigin::Unlisted) {
         const IndexEntry* const e = index_->find(s.id);
-        if (!e || e->repo != record(s.id).repo) return false;  // another plugin with the same ID
+        if (!e || !same_repository(e->repo, record(s.id).repo)) return false;  // another plugin with the same ID
     }
     return index_->revoked(s.id, s.manifest->version);
 }
@@ -180,7 +188,7 @@ void Host::install(std::string_view id, ConsentAnswer answer) {
         const PluginRecord r = record(id);
         const IndexEntry* const entry = index_ ? index_->find(id) : nullptr;
         // An update of an unlisted plugin comes from its repository, unless the list has it now.
-        if (session != sessions_.end() && session->second->origin == PluginOrigin::Unlisted && (!entry || entry->repo != r.repo)) {
+        if (session != sessions_.end() && session->second->origin == PluginOrigin::Unlisted && (!entry || !same_repository(entry->repo, r.repo))) {
             if (r.repo.empty()) return answer(refuse("mpvx doesn't know where this plugin came from. Remove it, then install it again."));
             installs_.post([this, r, answer] {
                 loop_.post([this, answer, c = packages_.unlisted(r.repo, r.repository)] { ask_consent(c, answer); });
@@ -200,13 +208,20 @@ void Host::install_unlisted(std::string_view repo, ConsentAnswer answer) {
         if (!is_repository(repo)) return answer(refuse("Enter the owner and the name of the repository, such as owner/plugin."));
         // Reviewed and pinned if the list has it.
         if (index_) {
-            const auto listed = std::ranges::find(index_->plugins, repo, &IndexEntry::repo);
+            const auto listed = std::ranges::find_if(index_->plugins, [&](const IndexEntry& e) { return same_repository(e.repo, repo); });
             if (listed != index_->plugins.end()) return install(listed->id, answer);
         }
         installs_.post([this, repo, answer] {
             loop_.post([this, answer, c = packages_.unlisted(repo, 0)] { ask_consent(c, answer); });
         });
     });
+}
+
+// Whether what is left of a plugin with this ID, if anything, belongs to `c`. The repository's name isn't enough:
+// somebody else can get it after the account was deleted, but not its number, which the list doesn't have.
+bool Host::same_owner(const Candidate& c) const {
+    const PluginRecord r = record(c.manifest.id);
+    return same_repository(r.repo, c.repo) && (r.repository == 0 || c.repository == 0 || r.repository == c.repository);
 }
 
 // Why a plugin can't take this ID; "" = it can.
@@ -218,11 +233,16 @@ std::string Host::conflict(const Candidate& c) const {
     }
     if (c.origin == PluginOrigin::Unlisted && !bundled_folder(c.manifest.id).empty()) return std::format("The ID \"{}\" belongs to a plugin that comes with mpvx.", c.manifest.id);
     // Its data and approvals belong to the plugin that has the ID now.
-    if (!r.repo.empty() && r.repo != c.repo) {
+    if (!r.repo.empty() && !same_owner(c)) {
+        const bool new_owner = same_repository(r.repo, c.repo);
+        if (it != sessions_.end() && new_owner) return std::string(install_error_text(InstallError::RepositoryChanged));
         if (it != sessions_.end()) return std::format("Another plugin with the ID \"{}\" is installed, from {}. Remove it first.", c.manifest.id, r.repo);
         std::error_code ec;
         const fs::path data = options_.state_dir / "plugins" / c.manifest.id;
-        if (fs::exists(data, ec)) return std::format("Another plugin with the ID \"{}\", from {}, left its data in {}. Delete that folder first.", c.manifest.id, r.repo, data.string());
+        if (fs::exists(data, ec)) {
+            return std::format("Another plugin with the ID \"{}\", from {}{}, left its data in {}. Delete that folder first.", c.manifest.id, new_owner ? "an earlier " : "",
+                               r.repo, data.string());
+        }
     }
     return "";
 }
@@ -240,6 +260,7 @@ Consent Host::consent_for(std::uint64_t ticket, const Candidate& c, const std::v
     out.permissions = permission_lines(c.manifest, approved);
     const auto it = sessions_.find(c.manifest.id);
     if (it != sessions_.end() && it->second->manifest && it->second->folder != c.folder) out.replaces = it->second->manifest->version;
+    out.other_owner = !record(c.manifest.id).repo.empty() && !same_owner(c);
     return out;
 }
 
@@ -265,7 +286,12 @@ void Host::ask_consent(Installed<Candidate> c, const ConsentAnswer& answer) {
         discard_it();
         return answer(std::optional<Consent>{});
     }
-    if (installed && covers(approved, approval_of(c->manifest))) {
+    // Somebody has reviewed what comes from the list, which can be missing at the moment.
+    const bool unreviewed = c->origin == PluginOrigin::Unlisted && r.listed;
+    const auto chosen = values_.find(c->manifest.id);
+    const bool other = !r.repo.empty() && !same_owner(*c);  // then the window forgets what was chosen
+    std::vector<PermissionLine> grants = grant_lines(c->manifest, now ? &*now->manifest : nullptr, chosen == values_.end() || other ? PluginSettings{} : chosen->second);
+    if (installed && !unreviewed && grants.empty() && covers(approved, approval_of(c->manifest))) {
         return commit(std::move(*c), [answer](Result<void> done) {
             if (!done) return answer(std::unexpected(done.error()));
             answer(std::optional<Consent>{});
@@ -273,6 +299,8 @@ void Host::ask_consent(Installed<Candidate> c, const ConsentAnswer& answer) {
     }
     const std::uint64_t ticket = ++last_ticket_;
     Consent consent = consent_for(ticket, *c, installed ? approved : std::vector<std::string>{});
+    for (PermissionLine& line : grants) line.added = installed;
+    consent.permissions.append_range(std::move(grants));
     tickets_.emplace(ticket, Ticket{std::move(*c), false});
     answer(std::optional(std::move(consent)));
 }
@@ -318,7 +346,26 @@ void Host::discard(std::uint64_t ticket) {
 
 // The user has agreed to everything `c` asks for.
 void Host::commit(Candidate c, Answer answer) {
+    // The passwords are saved by ID only. Those of another plugin that had it must not be for this one, or for a later
+    // version of it.
+    if (!sessions_.contains(c.manifest.id) && !record(c.manifest.id).repo.empty() && !same_owner(c)) {
+        const std::string id = c.manifest.id;
+        return secrets_->forget(id, [this, c = std::move(c), answer = std::move(answer)](const Result<void>& r) mutable {
+            if (r) return put(std::move(c), std::move(answer));
+            installs_.post([this, c] { packages_.discard(c); });
+            answer(refuse(std::format("The passwords of an earlier plugin with the ID \"{}\" can't be deleted. {}", c.manifest.id, r.error().user_message)));
+        });
+    }
+    put(std::move(c), std::move(answer));
+}
+
+void Host::put(Candidate c, Answer answer) {
     installs_.post([this, c = std::move(c), answer = std::move(answer)] {
+        // A version that didn't start was left there. The one that was just checked takes its place.
+        const PluginsFile file = registry_.load();  // another window may use it
+        const auto r = file.plugins.find(c.manifest.id);
+        const bool used = r != file.plugins.end() && (r->second.active == c.manifest.version || r->second.previous == c.manifest.version);
+        if (!used) store_.remove_version(c.manifest.id, c.manifest.version);
         auto folder = store_.put(c.folder, c.manifest);
         loop_.post([this, c, answer, folder = std::move(folder)] {
             if (!folder) return answer(refuse(std::string(install_error_text(folder.error()))));
@@ -333,8 +380,9 @@ void Host::committed(const Candidate& c, const fs::path& folder) {
     const std::string& id = c.manifest.id;
     const auto it = sessions_.find(id);
     const bool updates = it != sessions_.end() && it->second->manifest;
-    save([c, updates](PluginsFile& f) {
+    save([c, updates, inherits = it != sessions_.end() || same_owner(c)](PluginsFile& f) {
         PluginRecord& r = f.plugins[c.manifest.id];
+        if (!inherits) r = {};
         // Until the new version has started, the old one may have to run again.
         std::vector<std::string> approved = approval_of(c.manifest);
         if (updates) approved.append_range(r.approved);
@@ -379,6 +427,9 @@ void Host::continue_changes() {
     std::vector<std::string> ready;
     for (const auto& [id, s] : sessions_) {
         const bool ends = std::ranges::any_of(ending_, [&](const auto& run) { return run->session == s.get(); });
+        const PluginState state = s->supervisor.state();
+        // Its start was on the way when the change came.
+        if (s->change && (state == PluginState::Starting || state == PluginState::Ready)) apply(*s, Event::Block);
         if (s->change && !s->run && !ends) ready.push_back(id);
     }
     for (const std::string& id : ready) {
@@ -407,18 +458,16 @@ void Host::replace_version(Session& s, const Change& c) {
     s.message.clear();
     s.commands.clear();
     use_manifest(s, load_package(s.folder));
-    s.offer = offer_for(s);
+    update_offer(s);
     if (other) say(s, std::format("version {} is installed", s.manifest ? s.manifest->version : "?"));
     publish(s);
-    if (c.start || wanted(s)) check(s, Event::Activate);
+    if (c.start || !s.waiting.empty() || wanted(s)) check(s, Event::Activate);
 }
 
 void Host::erase(const std::string& id, bool with_data) {
     const auto it = sessions_.find(id);
     loop_.cancel(std::exchange(it->second->backoff, 0));
     drop_waiting(*it->second, "It was removed.");
-    const PluginSettings values = std::move(it->second->values);
-    const bool enabled = it->second->supervisor.enabled();
     const bool has_secrets = !it->second->manifest || it->second->manifest->has(Permission::Secrets);
     sessions_.erase(it);
     {
@@ -432,14 +481,16 @@ void Host::erase(const std::string& id, bool with_data) {
         for (const std::string& space : provider->index().spaces()) provider->index().forget(space);
         with_app([this] { app_.sources_changed(); });
     }
-    save([id, with_data](PluginsFile& f) {
-        // What stays says whose data it is.
+    save([id, with_data, has_secrets](PluginsFile& f) {
         const PluginRecord old = std::exchange(f.plugins[id], {});
-        if (with_data) {
-            f.plugins.erase(id);
-        } else {
-            f.plugins[id].repo = old.repo;
-        }
+        if (with_data && !has_secrets) return (void)f.plugins.erase(id);
+        // What stays says whose data it is, and lets it go on when the plugin is back.
+        PluginRecord& kept = f.plugins[id];
+        kept.repo = old.repo;
+        kept.repository = old.repository;
+        if (with_data) return;
+        kept.autostart = old.autostart;
+        kept.suggested = old.suggested;
     });
     std::vector<fs::path> folders{options_.cache_dir / "plugins" / id};
     if (with_data) {
@@ -447,6 +498,8 @@ void Host::erase(const std::string& id, bool with_data) {
     }
     if (with_data && has_secrets) {
         secrets_->forget(id, [this, id](const Result<void>& r) {
+            // Now nothing is left of it. Until then, commit() has to know whose passwords they are.
+            if (r && !sessions_.contains(id)) return save([id](PluginsFile& f) { f.plugins.erase(id); });
             if (r) return;
             with_app([&] { app_.notice({"", std::format("The passwords of \"{}\" are still in your keyring: they couldn't be deleted.", id), false}); });
         });
@@ -454,16 +507,16 @@ void Host::erase(const std::string& id, bool with_data) {
     installs_.post([this, id, folders = std::move(folders)] {
         store_.remove(id);
         std::ranges::for_each(folders, remove_tree);
+        loop_.post([this, id] { restore_bundled(id); });
     });
-    // The one that comes with mpvx is back.
-    if (const fs::path folder = bundled_folder(id); !folder.empty()) {
-        if (Session* const s = add(folder, PluginOrigin::Bundled)) {
-            s->values = values;
-            s->supervisor = Supervisor(enabled, false);
-            evaluate(*s);
-            publish(*s);
-        }
-    }
+    if (index_ && bundled_folder(id).empty()) use_index(*index_);  // it is available again
+    changed();
+}
+
+// The version that comes with mpvx is back. Not before the folders are gone: it would use them.
+void Host::restore_bundled(const std::string& id) {
+    const fs::path folder = bundled_folder(id);
+    if (quitting_ || folder.empty() || !add(folder, PluginOrigin::Bundled)) return;
     if (index_) use_index(*index_);
     activate_wanted();
     changed();
@@ -486,8 +539,10 @@ void Host::roll_back(Session& s) {
     const PluginRecord r = record(s.id);
     std::error_code ec;
     fs::path folder = r.previous.empty() ? fs::path() : store_.folder(s.id, r.previous);
-    const bool own = !folder.empty() && fs::is_directory(folder, ec);
-    if (!own) folder = bundled_folder(s.id);
+    const fs::path bundled = bundled_folder(s.id);
+    const auto shipped = bundled.empty() ? std::unexpected(ManifestError{}) : load_package(bundled);
+    const bool own = !folder.empty() && fs::is_directory(folder, ec) && !(shipped && newer(shipped->version, r.previous));  // E-74
+    if (!own) folder = bundled;
     const auto old = folder.empty() ? std::unexpected(ManifestError{}) : load_package(folder);
     save([id = s.id, found = old.has_value(), active = own ? r.previous : "", approved = own && old ? approval_of(*old) : std::vector<std::string>{}](PluginsFile& f) {
         PluginRecord& changed = f.plugins[id];

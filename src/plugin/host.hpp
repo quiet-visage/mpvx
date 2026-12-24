@@ -252,11 +252,15 @@ private:
     [[nodiscard]] std::string conflict(const Candidate& c) const;
     [[nodiscard]] Consent consent_for(std::uint64_t ticket, const Candidate& c, const std::vector<std::string>& approved) const;
     void commit(Candidate c, Answer answer);
+    void put(Candidate c, Answer answer);
     void committed(const Candidate& c, const std::filesystem::path& folder);
     void change(Session& s, Change c);
+    [[nodiscard]] bool same_owner(const Candidate& c) const;
+    void update_offer(Session& s);
     void continue_changes();
     void replace_version(Session& s, const Change& c);
     void erase(const std::string& id, bool with_data);
+    void restore_bundled(const std::string& id);
     void proved(Session& s);     // the new version has started
     void roll_back(Session& s);  // it didn't
     // Settings and commands

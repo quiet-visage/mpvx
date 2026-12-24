@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <filesystem>
@@ -96,6 +97,22 @@ TEST_CASE("plugins.json: a damaged file is put aside", "[plugin][registry]") {  
         REQUIRE(r.update([](PluginsFile&) {}));  // works again
         REQUIRE(r.load().salt.size() == 32);
     }
+}
+
+TEST_CASE("plugins.json: a file that can't be opened isn't replaced", "[plugin][registry]") {
+    if (::geteuid() == 0) SKIP("root can open every file");
+    const TempDir tmp("registry");
+    const Registry r(tmp.path);
+    REQUIRE(r.update([](PluginsFile& f) { f.plugins["foo"].autostart = true; }));
+    const fs::path file = tmp.path / "plugins.json";
+    const std::string before = mpvx::test::read_text(file);
+    fs::permissions(file, fs::perms::none);
+    REQUIRE(r.load().plugins.empty());
+    REQUIRE_FALSE(r.update([](PluginsFile& f) { f.plugins["bar"].autostart = true; }));
+    REQUIRE_FALSE(fs::exists(tmp.path / "plugins.json.bad"));
+    fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write);
+    REQUIRE(mpvx::test::read_text(file) == before);
+    REQUIRE(r.load().plugins.contains("foo"));
 }
 
 TEST_CASE("plugins.json: a wrong or taken scheme is left out", "[plugin][registry]") {

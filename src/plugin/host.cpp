@@ -499,10 +499,10 @@ void Host::use_manifest(Session& s, const std::expected<Manifest, ManifestError>
     });
 }
 
+// Also if nothing changes in `file_`: another mpvx window may have changed the file since it was read.
 void Host::save(std::function<void(PluginsFile&)> change) {
-    const PluginsFile before = file_;
     change(file_);
-    if (file_ != before) worker_.post([this, change = std::move(change)] { (void)registry_.update(change); });
+    worker_.post([this, change = std::move(change)] { (void)registry_.update(change); });
 }
 
 // --- Starting ---------------------------------------------------------------------------------
@@ -617,6 +617,7 @@ void Host::find_notes() {
 void Host::checked(Session& s, Event then, const CheckResult& r) {
     s.checking = false;
     if (quitting_ || !s.supervisor.enabled() || !s.manifest) return;
+    if (revoked(s)) return block(s, BlockReason::Revoked, revoked_text(s));  // since the check began
     if (!r.runtime_problem.empty()) return block(s, BlockReason::MissingRuntime, r.runtime_problem);
     const Isolation how = s.linked ? Isolation::Open : isolation_for(s.origin, s.id, s.allowed_without, !r.isolation);
     if (how == Isolation::Blocked) return block(s, BlockReason::NoSandbox, blocked_text(*s.manifest, *r.isolation), r.isolation->commands);
@@ -671,7 +672,7 @@ void Host::apply(Session& s, Event e) {
     using enum PluginState;
     if (e == Event::InitReply && step.state == Ready) proved(s);
     if (s.trial && (step.state == Backoff || step.state == Failed)) roll_back(s);
-    if (step.state == Blocked) drop_waiting(s, s.message);
+    if (step.state == Blocked && !s.change) drop_waiting(s, s.message);
     if (step.state == Failed) drop_waiting(s, "It stopped after repeated errors.");
     if (!s.supervisor.enabled()) drop_waiting(s, "It is turned off.");
     if (step.begin_stop && s.run) begin_stop(s.run);
