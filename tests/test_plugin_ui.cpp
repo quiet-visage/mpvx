@@ -390,6 +390,29 @@ TEST_CASE("Keybinds page: a plugin's commands can be bound, replaced and reset",
     REQUIRE(keys[0].chords == Bindings{chord("ctrl+alt+j")});
     REQUIRE_FALSE(h.store->plugin_keybind("plugin-a_one"));  // the default isn't written
 
+    // Space is the default of a built-in action. A plugin that wants it too doesn't get it by a reset (§10.4).
+    v.actions[1].shortcut = "space";
+    h.host->views = {v};
+    h.ctrl->refresh();
+    h.ui->invoke_keybind_reset(static_cast<int>(std::to_underlying(Action::PlayPause)));
+    h.ui->invoke_keybind_reset(one + 1);
+    REQUIRE(keys[1].chords.empty());
+    REQUIRE(h.store->config().keybinds == Keymap::defaults());
+    REQUIRE_FALSE(h.store->plugin_keybind("plugin-a_two"));
+    REQUIRE_FALSE(h.ui->get_keybind_rows()->row_data(n - 1)->modified);  // there is nothing to reset
+
+    // A plugin that is gone can't take part in a conflict any more.
+    h.ui->invoke_keybind_capture_started(static_cast<int>(std::to_underlying(Action::PlayPause)), 1);
+    h.ui->invoke_keybind_capture_input(j);
+    REQUIRE(h.ui->get_keybind_capture().state == CaptureState::Conflict);
+    h.settings->keybinds().set_commands({});
+    REQUIRE(h.ui->get_keybind_capture().state == CaptureState::Idle);
+    h.ctrl->refresh();
+    h.ui->invoke_keybind_capture_started(one + 1, 0);
+    h.ui->invoke_keybind_capture_input(key(" "));
+    h.ui->invoke_keybind_conflict_resolved(true);
+    REQUIRE(keys[1].chords == Bindings{chord("space")});
+
     // "Reset all" and its Undo include plugins.
     h.ui->invoke_keybinds_reset_all();
     REQUIRE(keys[1].chords.empty());

@@ -109,6 +109,11 @@ const Bindings& KeybindsController::bindings(int row) const {
     return c ? c->chords : store_->config().keybinds[static_cast<Action>(row)];
 }
 
+Bindings KeybindsController::defaults(int row) const {
+    const CommandKey* const c = command(row);
+    return c ? c->defaults : Keymap::defaults()[static_cast<Action>(row)];
+}
+
 Ctx KeybindsController::context(int row) const {
     const CommandKey* const c = command(row);
     return c ? c->ctx : action_meta(static_cast<Action>(row)).ctx;
@@ -122,7 +127,7 @@ KeybindRow KeybindsController::make_row(int row) const {
     if (c) {
         r.group = slint::SharedString(c->plugin);
         r.label = slint::SharedString(c->label);
-        r.modified = c->chords != c->defaults;
+        r.modified = store_->plugin_keybind(c->key()).has_value();  // not if something else has its default
         r.default_text = slint::SharedString(join_chords(c->defaults));
         r.ctx_label = slint::SharedString(context_name(c->ctx));
     } else {
@@ -202,7 +207,9 @@ void KeybindsController::set_commands(std::vector<CommandKey> commands) {
     const std::vector<CommandKey> old = std::exchange(commands_, std::move(commands));
     resolve_commands();
     if (commands_ == old) return;
-    if (capture_ && capture_->row >= static_cast<int>(kActionCount)) cancel_capture();  // its row may be another one now
+    // Its rows may be other ones now.
+    const auto of_plugin = [](int row) { return row >= static_cast<int>(kActionCount); };
+    if (capture_ && (of_plugin(capture_->row) || of_plugin(capture_->conflict_with.value_or(0)))) cancel_capture();
     rebuild_rows();
     if (on_commands_changed) on_commands_changed(commands_);
 }
@@ -284,7 +291,9 @@ void KeybindsController::on_keymap_changed() {
         const int row = row_actions_[i];
         if (row < 0) continue;
         const std::size_t n = static_cast<std::size_t>(row);
-        const bool changed = command(row) ? commands_[n - kActionCount] != old[n - kActionCount] : bindings(row) != shown_[static_cast<Action>(row)];
+        const CommandKey* const c = command(row);
+        const bool changed = c ? *c != old[n - kActionCount] || rows_->row_data(i)->modified != store_->plugin_keybind(c->key()).has_value()
+                               : bindings(row) != shown_[static_cast<Action>(row)];
         if (changed) rows_->set_row_data(i, make_row(row));
     }
     shown_ = km;
@@ -481,16 +490,19 @@ void KeybindsController::remove(int row, int slot) {
 
 void KeybindsController::reset(int row) {
     cancel_capture();
-    const CommandKey* const c = command(row);
-    const Bindings defaults = c ? c->defaults : Keymap::defaults()[static_cast<Action>(row)];
-    std::map<int, Bindings> changes{{row, defaults}};
+    const Bindings wanted = defaults(row);
+    std::map<int, Bindings> changes{{row, wanted}};
     // A default chord may have been given to another action since; take it back, as Replace
-    // does, so the keymap stays conflict-free.
+    // does, so the keymap stays conflict-free. Not one that is a default of the other as well, which
+    // only happens with plugins: resolve_commands() decides who gets it.
     const Ctx ctx = context(row);
     for (int other = 0; other < row_count(); ++other) {
         if (other == row || !contexts_overlap(context(other), ctx)) continue;
+        const Bindings own = defaults(other);
         Bindings b = bindings(other);
-        for (KeyChord chord : defaults) erase(b, chord); // std:: or compat::erase via ADL
+        for (KeyChord chord : wanted) {
+            if (std::ranges::find(own, chord) == own.end()) erase(b, chord); // std:: or compat::erase via ADL
+        }
         if (b != bindings(other)) changes[other] = b;
     }
     store(changes);

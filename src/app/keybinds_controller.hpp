@@ -91,6 +91,7 @@ private:
     [[nodiscard]] KeybindRow make_row(int row) const;
     [[nodiscard]] const CommandKey* command(int row) const;  // nullptr: an Action
     [[nodiscard]] const Bindings& bindings(int row) const;
+    [[nodiscard]] Bindings defaults(int row) const;
     [[nodiscard]] Ctx context(int row) const;
     [[nodiscard]] bool matches(int row) const;
     // Another row that has `chord` where `row` works too.

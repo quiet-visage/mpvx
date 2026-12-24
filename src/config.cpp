@@ -645,7 +645,7 @@ void ConfigStore::reload(LoadResult loaded) {
             if (get_field(prev, f.id) != get_field(config_, f.id)) on_changed(f.id);
         }
     }
-    if (prev.keybinds != config_.keybinds && on_keymap_changed) on_keymap_changed();
+    if (on_keymap_changed) on_keymap_changed();  // the shortcuts of plugins aren't in `keybinds`
     if (on_replaced) on_replaced();
 }
 
