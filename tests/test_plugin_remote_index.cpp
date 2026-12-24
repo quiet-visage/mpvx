@@ -191,6 +191,76 @@ TEST_CASE("Mirror: pages without a sync", "[plugin][mirror]") {
     REQUIRE_FALSE(f.index.begin_sync(".."));
 }
 
+TEST_CASE("Mirror: a page that stands alone doesn't end a sync", "[plugin][mirror]") {
+    Fixture f;
+    // A file that was uploaded just before the plugin got to the first sync.
+    const auto alone = f.index.apply(page({video("new")}, {}, true));
+    REQUIRE(alone);
+    REQUIRE(alone->changed);
+    REQUIRE_FALSE(alone->ended);
+    REQUIRE(f.index.syncing("s"));
+    REQUIRE_FALSE(f.index.complete("s"));
+    REQUIRE(f.index.apply(last({video("v")}, "c1"))->ended);
+    REQUIRE(names(f.index) == Names{"new.mkv", "v.mkv"});
+
+    // While a new list is being made, it is for both.
+    REQUIRE(f.index.begin_sync("s"));
+    REQUIRE(f.index.apply(first({video("v")})));
+    REQUIRE(f.index.apply(page({video("w")}, {"new"}, true)));
+    REQUIRE(names(f.index) == Names{"v.mkv", "w.mkv"});
+    REQUIRE(f.index.cursor("s") == "c1");
+    REQUIRE(f.index.apply(last({}, "c2"))->ended);
+    REQUIRE(names(f.index) == Names{"v.mkv", "w.mkv"});
+    REQUIRE(f.index.cursor("s") == "c2");
+}
+
+TEST_CASE("Mirror: a list that lacks a page isn't complete", "[plugin][mirror]") {
+    Fixture f;
+    REQUIRE(f.index.apply(last({video("a")}, "c1")));
+    REQUIRE(f.index.begin_sync("s"));
+    const Node bad = video("../b");
+    REQUIRE_FALSE(f.index.apply(page({bad})));
+    REQUIRE(f.index.apply(page({video("c")})));
+    REQUIRE(f.index.apply(last({}, "c2")).error().message == kPageMissing);
+    REQUIRE(f.index.cursor("s") == "c1");  // from where the next sync lists it again
+    // The plugin can start over.
+    REQUIRE(f.index.apply(first({video("d")})));
+    REQUIRE(f.index.apply(last({}, "c3")));
+    REQUIRE(names(f.index) == Names{"d.mkv"});
+    // A page that stands alone isn't a part of the list.
+    REQUIRE(f.index.begin_sync("s"));
+    REQUIRE_FALSE(f.index.apply(page({bad}, {}, true)));
+    REQUIRE(f.index.apply(last({}, "c4")));
+}
+
+TEST_CASE("Mirror: what a page has changed, and what is saved", "[plugin][mirror]") {
+    Fixture f;
+    const auto changed = [&](Page p) {
+        const auto r = f.index.apply(std::move(p));
+        REQUIRE(r);
+        return r->changed;
+    };
+    const auto saved = [&] {
+        RemoteIndex again(f.tmp.path / "mirror");
+        REQUIRE(again.load());
+        return std::pair(again.cursor("s").value_or(""), names(again));
+    };
+    REQUIRE(changed(page({video("a", {"x", "top"})})));
+    REQUIRE_FALSE(changed(page({video("a", {"top", "x", "x"})}, {"unknown"})));
+    REQUIRE(changed(last({}, "c1")));  // it is complete now
+    REQUIRE(f.index.begin_sync("s"));
+    REQUIRE_FALSE(changed(last({video("a", {"top", "x"})}, "c2")));
+    REQUIRE(saved() == std::pair(std::string("c2"), Names{"a.mkv"}));
+    REQUIRE(f.index.begin_sync("s"));
+    REQUIRE(changed(page({video("b")})));
+    REQUIRE_FALSE(changed(last({}, "c2")));
+    REQUIRE(saved() == std::pair(std::string("c2"), Names{"a.mkv", "b.mkv"}));
+    REQUIRE(f.index.begin_sync("s"));
+    REQUIRE_FALSE(changed(first({video("c")})));  // nobody sees it yet
+    REQUIRE(changed(last({}, "c3")));
+    REQUIRE(saved() == std::pair(std::string("c3"), Names{"c.mkv"}));
+}
+
 TEST_CASE("Mirror: limits", "[plugin][mirror]") {
     TempDir tmp("remote-index");
     RemoteIndex index(tmp.path, 3);
@@ -207,6 +277,11 @@ TEST_CASE("Mirror: limits", "[plugin][mirror]") {
     REQUIRE(index.size() == 3);
     index.forget("t");
     REQUIRE(index.apply(page({video("d")}, {}, true)));
+    // A full library can be listed anew.
+    REQUIRE(index.begin_sync("s"));
+    REQUIRE(index.apply(first({video("b"), video("c")})));
+    REQUIRE(index.apply(last({video("d")}, "1")));
+    REQUIRE(index.size() == 3);
 
     // A name is cut at the start of a character.
     REQUIRE(index.begin_sync("s"));

@@ -279,12 +279,50 @@ TEST_CASE("Sync: pages that are refused", "[plugin][remote][sync]") {
     (void)message("[]");
     (void)message(R"({"space":"1"})");
 
-    // The sync goes on after a page that was refused.
+    // The sync goes on after a page that was refused, if the plugin starts over.
     REQUIRE(w.page(std::format(R"({{"space":"1","reset":true,"upsert":[{}],"cursor":"c","done":true}})", video("a"))));
     REQUIRE(w.hub.provider("foo")->index().node("1", "a"));
     // Without a sync: a file that was just uploaded.
     REQUIRE(w.page(std::format(R"({{"space":"1","upsert":[{}],"done":true}})", video("b"))));
     REQUIRE(w.hub.provider("foo")->index().cursor("1") == "c");
+}
+
+TEST_CASE("Sync: its end is told apart from other pages", "[plugin][remote][sync]") {
+    World w;
+    w.user = {"foo://1/top"};
+    (void)w.tell(roots(root("1")));
+    REQUIRE(w.page(std::format(R"({{"space":"1","reset":true,"upsert":[{}],"cursor":"c","done":true}})", video("a"))));
+
+    // An upload was finished before the plugin got to the sync, which goes on.
+    w.sync.sync_all("foo", true);
+    REQUIRE(w.page(std::format(R"({{"space":"1","upsert":[{}],"done":true}})", video("b"))));
+    REQUIRE(w.hub.provider("foo")->index().node("1", "b"));
+    REQUIRE(w.timers.size() == 1);
+    w.pass(121s);
+    REQUIRE(w.described("foo://1/top").message == "Foo stopped answering.");
+
+    // A page is missing, whether it could be read or not.
+    for (const char* bad : {R"({"space":"1","upsert":[{"id":"odd","name":"x","kind":"film"}],"done":false})", R"({"space":"1","upsert":7,"done":false})"}) {
+        INFO(bad);
+        w.sync.sync_all("foo", true);
+        REQUIRE_FALSE(w.page(bad));
+        REQUIRE_FALSE(w.page(R"({"space":"1","cursor":"d","done":true})"));
+        REQUIRE(w.described("foo://1/top").message == "The list of videos can't be updated.");
+        REQUIRE(w.hub.provider("foo")->index().cursor("1") == "c");
+        REQUIRE(w.timers.empty());
+    }
+
+    // The app hears of it when that is over, and only if there is something new.
+    w.sync.sync_all("foo", true);
+    int before = w.changes;
+    REQUIRE(w.page(R"({"space":"1","cursor":"d","done":true})"));
+    REQUIRE(w.changes == before + 1);
+    REQUIRE(w.described("foo://1/top").message.empty());
+    w.sync.sync_all("foo", true);
+    before = w.changes;
+    REQUIRE(w.page(R"({"space":"1","cursor":"e","done":true})"));
+    REQUIRE(w.changes == before);
+    REQUIRE(w.hub.provider("foo")->index().cursor("1") == "e");
 }
 
 TEST_CASE("Sync: again for a folder that the user adds", "[plugin][remote][sync]") {

@@ -248,15 +248,26 @@ void RemoteSync::give_up(const Key& key, std::string message) {
     spaces_[key].again = false;
     const auto provider = d_.hub.provider(key.first);
     provider->index().abandon_sync(key.second);
-    provider->set_problem(key.second, std::move(message));
+    (void)provider->set_problem(key.second, std::move(message));
     d_.app.sources_changed();
 }
 
 void RemoteSync::page(const std::string& plugin, const Json& params, Reply reply) {
     auto wire_page = wire::decode<wire::PageParams>(params);
-    if (!wire_page) return reply(std::unexpected(wire_page.error()));
+    if (!wire_page) {
+        // It can't be told which list this was for. T11 keeps it in the order of the pages.
+        d_.read([provider = d_.hub.provider(plugin)] {
+            for (const std::string& space : provider->index().spaces()) provider->index().refuse(space);
+        });
+        return reply(std::unexpected(wire_page.error()));
+    }
+    const std::string space = wire_page->space;
+    const bool alone = wire_page->done && !wire_page->reset.value_or(false) && !wire_page->cursor;
     auto page = page_from(std::move(*wire_page));
-    if (!page) return reply(std::unexpected(page.error()));
+    if (!page) {
+        if (!alone) d_.read([provider = d_.hub.provider(plugin), space] { provider->index().refuse(space); });
+        return reply(std::unexpected(page.error()));
+    }
     if (!spaces_in_use(plugin, d_.app.library_roots()).contains(page->space)) {
         return reply(fail(ErrorCode::InvalidParams, std::format("No library folder uses the space \"{}\".", truncate_chars(page->space, 100))));
     }
@@ -264,24 +275,25 @@ void RemoteSync::page(const std::string& plugin, const Json& params, Reply reply
     if (const auto it = spaces_.find(key); it != spaces_.end() && it->second.silence != 0) wait_for_page(key);
     // Saving a large library takes a while. T11 keeps the pages in order.
     d_.read([this, key, provider = d_.hub.provider(plugin), page = std::move(*page), post = d_.post, reply = std::move(reply)]() mutable {
-        const bool done = page.done;
         auto r = provider->index().apply(std::move(page));
-        post([this, key, done, r = std::move(r), reply = std::move(reply)] { applied(key, done, r, reply); });
+        post([this, key, r = std::move(r), reply = std::move(reply)] { applied(key, r, reply); });
     });
 }
 
-void RemoteSync::applied(const Key& key, bool done, const Result<void>& r, const Reply& reply) {
+void RemoteSync::applied(const Key& key, const Result<RemoteIndex::Applied>& r, const Reply& reply) {
     if (!r) {
         if (r.error().message == kLibraryTooLarge) give_up(key, std::string(kLibraryTooLarge) + ".");
+        if (r.error().message == kPageMissing) give_up(key, "The list of videos can't be updated.");
         return reply(std::unexpected(r.error()));
     }
-    if (done) {
+    bool news = r->changed;
+    if (r->ended) {
         if (const auto it = spaces_.find(key); it != spaces_.end()) d_.cancel(std::exchange(it->second.silence, 0));
-        d_.hub.provider(key.first)->set_problem(key.second, "");
+        news = d_.hub.provider(key.first)->set_problem(key.second, "") || news;
     }
-    d_.app.sources_changed();
+    if (news) d_.app.sources_changed();  // the library is scanned again
     reply(Json("null"));
-    if (const auto it = spaces_.find(key); done && it != spaces_.end() && std::exchange(it->second.again, false)) sync(key.first, key.second);
+    if (const auto it = spaces_.find(key); r->ended && it != spaces_.end() && std::exchange(it->second.again, false)) sync(key.first, key.second);
 }
 
 void RemoteSync::stopped(const std::string& plugin) {

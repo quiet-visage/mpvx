@@ -68,19 +68,21 @@ void cut(std::string& s, std::size_t max) {
 
 RemoteIndex::RemoteIndex(fs::path mirror_dir, std::size_t max_nodes) : dir_(std::move(mirror_dir)), max_nodes_(max_nodes) {}
 
-void RemoteIndex::Tree::upsert(Node n) {
-    remove(n.id);
+bool RemoteIndex::Tree::upsert(Node n) {
     std::ranges::sort(n.parents);
     const auto twice = std::ranges::unique(n.parents);
     n.parents.erase(twice.begin(), twice.end());
+    if (const auto it = nodes.find(n.id); it != nodes.end() && it->second == n) return false;
+    remove(n.id);
     for (const std::string& p : n.parents) children[p].push_back(n.id);
     std::string id = n.id;
     nodes.insert_or_assign(std::move(id), std::move(n));
+    return true;
 }
 
-void RemoteIndex::Tree::remove(const std::string& id) {
+bool RemoteIndex::Tree::remove(const std::string& id) {
     const auto it = nodes.find(id);
-    if (it == nodes.end()) return;
+    if (it == nodes.end()) return false;
     for (const std::string& p : it->second.parents) {
         const auto siblings = children.find(p);
         if (siblings == children.end()) continue;
@@ -88,6 +90,14 @@ void RemoteIndex::Tree::remove(const std::string& id) {
         if (siblings->second.empty()) children.erase(siblings);
     }
     nodes.erase(it);
+    return true;
+}
+
+bool RemoteIndex::Tree::apply(const std::vector<std::string>& removed, std::vector<Node> upserted) {
+    bool changed = false;
+    for (const std::string& id : removed) changed = remove(id) || changed;
+    for (Node& n : upserted) changed = upsert(std::move(n)) || changed;
+    return changed;
 }
 
 const RemoteIndex::Space* RemoteIndex::find(std::string_view space) const {
@@ -141,62 +151,96 @@ void RemoteIndex::abandon_sync(std::string_view space) {
     std::unique_lock lock(mu_);
     const auto it = spaces_.find(space);
     if (it == spaces_.end()) return;
-    it->second.syncing = false;
+    it->second.end_sync();
     it->second.rebuild.reset();
 }
 
-Result<void> RemoteIndex::apply(Page page) {
-    Result<void> out;
-    if (page.upsert.size() + page.remove.size() > kMaxPageChanges) out = fail(ErrorCode::InvalidParams, "more than 1000 changes in one page");
-    for (std::size_t i = 0; out && i < page.upsert.size(); ++i) out = check(page.upsert[i]);
-    if (!out) return out;
+void RemoteIndex::refuse(std::string_view space) {
+    std::unique_lock lock(mu_);
+    if (const auto it = spaces_.find(space); it != spaces_.end()) it->second.gap = it->second.syncing;
+}
+
+Result<RemoteIndex::Applied> RemoteIndex::apply(Page page) {
+    Result<Applied> out;
+    Result<void> good;
+    if (page.upsert.size() + page.remove.size() > kMaxPageChanges) good = fail(ErrorCode::InvalidParams, "more than 1000 changes in one page");
+    for (std::size_t i = 0; good && i < page.upsert.size(); ++i) good = check(page.upsert[i]);
+    if (!good) {
+        if (!page.alone()) refuse(page.space);
+        out = std::unexpected(std::move(good).error());
+        return out;
+    }
+    bool write = false;
     {
         std::unique_lock lock(mu_);
         const auto it = spaces_.find(page.space);
-        if (it == spaces_.end() || (!it->second.syncing && !(it->second.complete && page.done && !page.reset && !page.cursor))) {
+        if (it == spaces_.end() || (!it->second.syncing && !(it->second.complete && page.alone()))) {
             out = fail(ErrorCode::NotNow, "mpvx didn't ask for a sync of this space");
             return out;
         }
         Space& s = it->second;
+        const bool of_sync = s.syncing && !page.alone();
+        const bool ends_sync = of_sync && page.done;
+        if (ends_sync && s.gap && !page.reset) {
+            out = fail(ErrorCode::InvalidParams, std::string(kPageMissing));
+            return out;
+        }
         // The first list appears page by page; a new one only when it is complete.
         const bool fresh = page.reset && s.complete;
+        const auto size_after = [&page](const Tree& t) {
+            std::unordered_set<std::string_view> added, removed;
+            for (const std::string& id : page.remove) {
+                if (t.nodes.contains(id)) removed.insert(id);
+            }
+            for (const Node& n : page.upsert) {
+                if (!t.nodes.contains(n.id) || removed.contains(n.id)) added.insert(n.id);
+            }
+            return t.nodes.size() + added.size() - removed.size();
+        };
+        // The tree that a rebuild replaces doesn't count: a full library can be listed anew as well.
         const Tree none;
         const Tree& before = page.reset ? none : s.rebuild ? *s.rebuild : s.tree;
-        std::unordered_set<std::string_view> added, removed;
-        for (const std::string& id : page.remove) {
-            if (before.nodes.contains(id)) removed.insert(id);
+        std::size_t total = size_after(before);
+        if (s.rebuild && !of_sync) total = std::max(total, size_after(s.tree));
+        for (const auto& [name, other] : spaces_) {
+            if (&other != &s) total += std::max(other.tree.nodes.size(), other.rebuild ? other.rebuild->nodes.size() : 0);
         }
-        for (const Node& n : page.upsert) {
-            if (!before.nodes.contains(n.id) || removed.contains(n.id)) added.insert(n.id);
-        }
-        std::size_t kept = size_locked();
-        if (page.reset) kept -= s.rebuild ? s.rebuild->nodes.size() : 0;
-        if (page.reset && !fresh) kept -= s.tree.nodes.size();
-        if (kept + added.size() - removed.size() > max_nodes_) {
+        if (total > max_nodes_) {
+            s.gap = s.gap || of_sync;
             out = fail(ErrorCode::InvalidParams, std::string(kLibraryTooLarge));
             return out;
         }
 
         if (page.reset) {
+            s.gap = false;
             s.rebuild.reset();
-            if (fresh) s.rebuild.emplace();
-            else s.tree = {};
+            if (fresh) {
+                s.rebuild.emplace();
+            } else {
+                out->changed = !s.tree.nodes.empty();
+                s.tree = {};
+            }
         }
-        Tree& tree = s.rebuild ? *s.rebuild : s.tree;
-        for (const std::string& id : page.remove) tree.remove(id);
-        for (Node& n : page.upsert) {
-            cut(n.name, kMaxNodeName);
-            tree.upsert(std::move(n));
+        for (Node& n : page.upsert) cut(n.name, kMaxNodeName);
+        if (s.rebuild) {
+            if (!of_sync) out->changed = s.tree.apply(page.remove, page.upsert);  // shown now, and in the new list too
+            (void)s.rebuild->apply(page.remove, std::move(page.upsert));
+        } else {
+            out->changed = s.tree.apply(page.remove, std::move(page.upsert)) || out->changed;
         }
-        if (!page.done) return out;
-        if (s.syncing) {
+        if (ends_sync) {
+            out->changed = out->changed || s.rebuild || !s.complete;
             if (s.rebuild) s.tree = std::move(*std::exchange(s.rebuild, std::nullopt));
+            s.unsaved = s.unsaved || s.cursor != page.cursor;
             s.cursor = std::move(page.cursor);
             s.complete = true;
-            s.syncing = false;
+            s.end_sync();
+            out->ended = true;
         }
+        s.unsaved = s.unsaved || out->changed;
+        write = page.done && std::exchange(s.unsaved, false);
     }
-    save(page.space);
+    if (write) save(page.space);
     return out;
 }
 
@@ -324,7 +368,7 @@ bool RemoteIndex::load_file(const fs::path& file) {
         Node n{std::move(r.i), std::move(r.n), std::move(r.p), static_cast<NodeKind>(r.k), r.t.value_or(""), r.g.value_or(""), r.s, r.m, r.d, r.w, r.h, r.b.value_or(false)};
         if (r.k < 0 || r.k > std::to_underlying(NodeKind::Image) || !check(n)) return false;
         cut(n.name, kMaxNodeName);
-        s.tree.upsert(std::move(n));
+        (void)s.tree.upsert(std::move(n));
     }
     std::unique_lock lock(mu_);
     spaces_.insert_or_assign(std::move(f->space), std::move(s));

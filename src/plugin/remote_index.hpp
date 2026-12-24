@@ -29,6 +29,7 @@ inline constexpr std::size_t kMaxNodeParents = 32;
 inline constexpr std::size_t kMaxPageChanges = 1000;
 inline constexpr int kMaxShortcuts = 8;  // from one to the next
 inline constexpr std::string_view kLibraryTooLarge = "This library is too large";
+inline constexpr std::string_view kPageMissing = "an earlier page of this list was refused";
 
 enum class NodeKind : std::uint8_t { Folder, Video, Subtitle, Image };
 
@@ -53,6 +54,9 @@ struct Page {
     std::vector<std::string> remove;  // comes first
     std::optional<std::string> cursor;
     bool done{false};
+    // About something else than the list that is being made, such as an upload that has just
+    // finished. The plugin may send it at any time, also before it gets to a sync.
+    [[nodiscard]] bool alone() const { return done && !reset && !cursor; }
 };
 
 class RemoteIndex {
@@ -73,9 +77,17 @@ public:
     // Whether a complete list was ever received.
     [[nodiscard]] bool complete(std::string_view space) const;
 
-    // Also accepted without a sync if the space is complete and the page is `done`, without
-    // `reset` and `cursor`. Saves the tree when a page is `done`.
-    [[nodiscard]] Result<void> apply(Page page);
+    struct Applied {
+        bool ended{false};    // the sync, with this page
+        bool changed{false};  // what the functions below answer
+    };
+    // A page that stands alone is also accepted without a sync if the space is complete, and never
+    // ends one. Saves the tree when a page is `done`.
+    // After a page of a sync that was refused, the list has a gap: its end is refused as well
+    // (kPageMissing), until the plugin starts over with `reset`.
+    [[nodiscard]] Result<Applied> apply(Page page);
+    // The same for a page that can't even be read.
+    void refuse(std::string_view space);
     // Unless it is being synced again already.
     void forget(std::string_view space);
 
@@ -92,15 +104,20 @@ private:
     struct Tree {
         std::unordered_map<std::string, Node> nodes;
         std::unordered_map<std::string, std::vector<std::string>> children;  // by parent
-        void upsert(Node n);
-        void remove(const std::string& id);
+        // False if that changes nothing.
+        bool upsert(Node n);
+        bool remove(const std::string& id);
+        bool apply(const std::vector<std::string>& removed, std::vector<Node> upserted);
     };
     struct Space {
         Tree tree;
         std::optional<Tree> rebuild;  // replaces `tree` when it is complete
         std::optional<std::string> cursor;
         bool complete{false};
+        bool unsaved{false};
         bool syncing{false};
+        bool gap{false};  // a page of this sync was refused
+        void end_sync() { syncing = gap = false; }
     };
     [[nodiscard]] const Space* find(std::string_view space) const;  // under mu_
     [[nodiscard]] std::size_t size_locked() const;

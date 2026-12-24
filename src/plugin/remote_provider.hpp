@@ -80,7 +80,8 @@ public:
     [[nodiscard]] std::vector<RemoteRoot> roots() const;
     void stopped();  // the plugin isn't running any more: its folders are Connecting again
     // What is wrong with the folders of a space although the plugin says they are fine. "" = nothing.
-    void set_problem(std::string_view space, std::string message);
+    // False if that isn't new.
+    bool set_problem(std::string_view space, std::string message);
     void set_frame_grabs(bool allowed) { frame_grabs_ = allowed; }
     [[nodiscard]] bool frame_grabs() const { return frame_grabs_; }
 

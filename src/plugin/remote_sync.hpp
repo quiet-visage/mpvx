@@ -68,7 +68,7 @@ private:
     void drop_unready(const std::string& plugin);
     void wait_for_page(const Key& key);
     void give_up(const Key& key, std::string message);
-    void applied(const Key& key, bool done, const Result<void>& r, const Reply& reply);
+    void applied(const Key& key, const Result<RemoteIndex::Applied>& r, const Reply& reply);
 
     Deps d_;
     std::map<Key, Space> spaces_;

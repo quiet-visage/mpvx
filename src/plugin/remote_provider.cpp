@@ -159,13 +159,13 @@ void RemoteProvider::stopped() {
     }
 }
 
-void RemoteProvider::set_problem(std::string_view space, std::string message) {
+bool RemoteProvider::set_problem(std::string_view space, std::string message) {
     std::lock_guard lock(mu_);
-    if (message.empty()) {
-        if (const auto it = problems_.find(space); it != problems_.end()) problems_.erase(it);
-    } else {
-        problems_.insert_or_assign(std::string(space), std::move(message));
-    }
+    const auto it = problems_.find(space);
+    if (message == (it == problems_.end() ? std::string() : it->second)) return false;
+    if (message.empty()) problems_.erase(it);
+    else problems_.insert_or_assign(std::string(space), std::move(message));
+    return true;
 }
 
 Result<RemoteFileInfo> RemoteProvider::open(std::string_view uri, const std::atomic<bool>* cancel) {
