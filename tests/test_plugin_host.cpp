@@ -142,6 +142,7 @@ TEST_CASE("Host: handshake, then a clean stop", "[plugin][host]") {
     REQUIRE(first.contains(R"({"jsonrpc":"2.0","method":"player.file","params":{"load":null}})"));
     REQUIRE_FALSE(first.contains("player.clock"));  // nothing is open
     REQUIRE_FALSE(first.contains("player.ended"));
+    REQUIRE(read_text(f.options.state_dir / "plugins/fake/flags") == "11");  // python3 -E -s (§4.2)
     REQUIRE(f.wait_log(R"(skipped the unknown event "player.dance")"));
     const auto t0 = Clock::now();
     f.host->shutdown();

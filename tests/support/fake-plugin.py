@@ -34,6 +34,7 @@ def begin(msg):
     received = open(state / "received", "a", buffering=1)
     with open(state / "starts", "a") as f:
         f.write("x")
+    (state / "flags").write_text(f"{sys.flags.ignore_environment}{sys.flags.no_user_site}")
     if mode == "asks-early":
         send(id=1, method="player.status")
         send(method="player.stop")

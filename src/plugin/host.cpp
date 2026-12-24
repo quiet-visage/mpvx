@@ -699,7 +699,7 @@ ProcessSpec Host::process_spec(const Session& s, SandboxSpec sandbox, std::vecto
     const bool python = s.manifest->runtime == Manifest::Runtime::Python3;
     const fs::path root = s.isolated ? fs::path("/plugin") : s.folder;
     std::vector<std::string> command;
-    if (python) command.push_back(python_);
+    if (python) command.append_range(std::vector<std::string>{python_, "-E", "-s"});  // without the user's own modules (§4.2)
     command.push_back((root / s.manifest->entry).string());
     command.append_range(std::move(args));
 
