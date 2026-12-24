@@ -137,6 +137,7 @@ void PluginController::wire(const MainWindow& ui) {
     using Self = PluginController;
     using Text = slint::SharedString;
     g.on_open_page(with([](Self& s, const Text& id) { s.open_page(std::string(id)); }));
+    g.on_load_store(with([](Self& s) { s.host_->refresh_catalog(); }));
     g.on_install(with([](Self& s, const Text& id) {
         s.begin(std::string(id));
         s.host_->install(id, s.answer_for(std::string(id)));
@@ -158,6 +159,7 @@ void PluginController::wire(const MainWindow& ui) {
     g.on_answer_consent(with([](Self& s, bool yes) { s.answer_consent(yes); }));
     g.on_remove(with([](Self& s, const Text& id, bool with_data) {
         s.host_->remove(id, with_data);
+        if (with_data) s.forget_settings(std::string(id));
         s.page_id_.clear();
         s.refresh();
     }));
@@ -209,7 +211,7 @@ void PluginController::install_plugin(const std::string& id) {
 
 void PluginController::page_opened() {
     error_.clear();
-    host_->refresh_catalog();
+    if (store_->config().plugins.check_updates) host_->refresh_catalog();
     refresh();
 }
 
@@ -223,23 +225,31 @@ void PluginController::begin(std::string busy) {
 
 plugin::PluginHost::ConsentAnswer PluginController::answer_for(std::string busy) {
     return [weak = weak_from_this(), busy = std::move(busy)](plugin::Result<std::optional<plugin::Consent>> r) {
-        slint::invoke_from_event_loop([weak, busy, r = std::move(r)] {
+        slint::invoke_from_event_loop([weak, busy, r = std::move(r)]() mutable {
             const auto s = weak.lock();
             if (!s) return;
             s->busy_.erase(busy);
             if (!r) return s->fail_with(r.error().user_message);
-            if (*r) return s->ask(**r);
+            if (*r) return s->ask(std::move(**r));
             s->refresh();
         });
     };
 }
 
-void PluginController::ask(const plugin::Consent& consent) {
-    if (consent_) host_->discard(consent_->ticket);  // only one dialog
-    consent_ = consent;
-    permissions_->set_vector(permission_rows(consent.permissions));
-    if (const auto ui = ui_.lock()) {
-        PluginConsent c{};
+// One after the other: a click that was meant for one plugin mustn't be the answer about another.
+void PluginController::ask(plugin::Consent consent) {
+    consents_.push_back(std::move(consent));
+    if (consents_.size() == 1) show_consent();
+    refresh();
+}
+
+void PluginController::show_consent() {
+    const auto ui = ui_.lock();
+    if (!ui) return;
+    PluginConsent c{};
+    if (!consents_.empty()) {
+        const plugin::Consent& consent = consents_.front();
+        permissions_->set_vector(permission_rows(consent.permissions));
         c.open = true;
         c.name = shared(consent.name);
         c.detail = shared(about(consent.version, consent.author, consent.source));
@@ -250,19 +260,34 @@ void PluginController::ask(const plugin::Consent& consent) {
         c.unlisted = consent.origin == PluginOrigin::Unlisted;
         c.old_list = consent.old_list;
         c.permissions = permissions_;
-        (*ui)->global<PluginUi>().set_consent(c);
     }
-    refresh();
+    (*ui)->global<PluginUi>().set_consent(c);
 }
 
 void PluginController::answer_consent(bool yes) {
-    if (!consent_) return;
-    const plugin::Consent c = *std::exchange(consent_, std::nullopt);
-    if (const auto ui = ui_.lock()) (*ui)->global<PluginUi>().set_consent({});
+    if (consents_.empty()) return;
+    const plugin::Consent c = std::move(consents_.front());
+    consents_.pop_front();
+    if (const auto ui = ui_.lock()) (*ui)->global<PluginUi>().set_consent({});  // also makes the next one a new dialog
+    if (!consents_.empty()) {
+        slint::invoke_from_event_loop([weak = weak_from_this()] {
+            if (const auto s = weak.lock()) s->show_consent();
+        });
+    }
     if (!yes) return host_->discard(c.ticket);
-    // Someone who installs it wants it on, whatever an earlier installation left in the config.
-    const auto switches = store_->plugin_switches();
-    if (const auto it = switches.find(c.id); it != switches.end() && !it->second && c.replaces.empty()) store_->set_plugin_enabled(c.id, true);
+    if (c.other_owner) forget_settings(c.id);
+    if (c.replaces.empty()) {
+        // Someone who installs it wants it on, whatever an earlier installation left in the config.
+        const auto switches = store_->plugin_switches();
+        const auto it = switches.find(c.id);
+        const bool was_off = it != switches.end() && !it->second;
+        if (was_off) store_->set_plugin_enabled(c.id, true);
+        // The host may know the settings from when mpvx started only.
+        const auto views = host_->plugins();
+        const bool installed = std::ranges::contains(views, c.id, &PluginView::id);
+        if (was_off || !installed) host_->set_enabled(c.id, true);
+        if (!installed) host_->set_settings(c.id, store_->plugin_values()[c.id]);
+    }
     host_->approve(c.ticket, [weak = weak_from_this()](const plugin::Result<void>& r) {
         slint::invoke_from_event_loop([weak, r] {
             const auto s = weak.lock();
@@ -274,6 +299,19 @@ void PluginController::answer_consent(bool yes) {
 void PluginController::fail_with(std::string text) {
     error_ = std::move(text);
     refresh();
+    // Only the page shows it, and the user may have gone on to something else.
+    const auto ui = ui_.lock();
+    const bool shown = ui && (*ui)->get_settings_open() && (*ui)->get_settings_category() == ::SettingsCategory::Plugins;
+    if (!shown && hooks_.notice) hooks_.notice(error_);
+}
+
+// What was chosen for a plugin with this ID that is gone.
+void PluginController::forget_settings(const std::string& id) {
+    const auto all = store_->plugin_values();
+    const auto it = all.find(id);
+    if (it == all.end()) return;
+    for (const auto& [key, value] : it->second) store_->set_plugin_value(id, key, std::nullopt);
+    host_->set_settings(id, {});
 }
 
 // --- A plugin's page --------------------------------------------------------------------------
@@ -484,6 +522,7 @@ void PluginController::refresh_store(const MainWindow& ui) {
     }
     update_rows(*available_, std::move(rows));
     ui.global<PluginUi>().set_store_status(catalog.loading && catalog.available.empty() ? "Loading the list…" : shared(catalog.problem));
+    ui.global<PluginUi>().set_store_asks(!store_->config().plugins.check_updates && !catalog.loading && catalog.available.empty());
 }
 
 std::string PluginController::summary() const {

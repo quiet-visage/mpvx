@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -63,8 +64,10 @@ private:
     [[nodiscard]] plugin::PluginHost::ConsentAnswer answer_for(std::string busy);
     void open_page(std::string id);  // "" = the list
     void begin(std::string busy);
-    void ask(const plugin::Consent& consent);
+    void ask(plugin::Consent consent);
+    void show_consent();  // the first one that isn't answered yet
     void answer_consent(bool yes);
+    void forget_settings(const std::string& id);
     void fail_with(std::string text);
     void change_setting(int row, std::optional<ConfigStore::PluginValue> value);
     void setting_action(int row);
@@ -89,7 +92,7 @@ private:
     std::optional<plugin::PluginView> page_;
     std::string error_;
     std::set<std::string> busy_;
-    std::optional<plugin::Consent> consent_;
+    std::deque<plugin::Consent> consents_;  // the dialog shows the first
     std::atomic<bool> refresh_posted_{false};
 };
 

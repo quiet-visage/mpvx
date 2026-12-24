@@ -146,6 +146,7 @@ export global PluginUi {
     in property <PluginDetails> details;
     in property <[AvailablePlugin]> store;
     in property <string> store-status;     // "Loading…", or why there is no list
+    in property <bool> store-asks;         // the list is only loaded when the user wants it
     in property <PluginConsent> consent;
     in property <string> error;            // the last thing that didn't work
     in property <bool> repo-busy;
@@ -154,6 +155,7 @@ export global PluginUi {
     callback restart(id: string);
     callback show-log(id: string);         // "" closes it
     callback open-page(id: string);        // "" goes back to the list
+    callback load-store();
     callback install(id: string);          // from the list; also an update
     callback install-from(repo: string);
     callback review(id: string);

@@ -2424,6 +2424,8 @@ Where the code differs from the text above, this section is right.
 | I-64 | §11.4 | A package with a folder that its owner can't read or enter is refused. | What is in such a folder escaped the limits. |
 | I-65 | §18 | mpvx holds a lock on the folder of an installed version while it runs. An update in another window leaves that version until the next one. **Remove** deletes all versions. | §18 says so, but nothing did it. A version that **Remove** left would be back at the next start. |
 | I-66 | §6.1, §7.4 | **Restart** and **Try again** repeat a check that has failed. One that has succeeded is still done once per launch. | The user has just installed or allowed what was missing. |
+| I-67 | §12.2 | Questions about several plugins are asked one after the other. | The second dialog took the place of the first, under the pointer. |
+| I-68 | §11.4 | With **Check for updates** turned off, opening the page doesn't load the list either. A button does. | "A setting turns this off." |
 | I-69 | §5.6 | Without `player.paths`, `title` is empty if it is the end of the web address. The title of a track from another file has no `?` and what follows. | mpv makes one from the address if there is none, with its keys and passwords. The same reason as for I-28. |
 | I-70 | §4.2 | `name` and `author` need characters that can be seen, and can't have ones that change how others look. `name` can't start with "mpvx", and `author` can't contain " · ". | Dialogs name the plugin, so that they can't be taken for mpvx's own (§17). |
 | I-71 | §10.4 | A command that ends with `cancelled` and no `user_message` shows nothing. | The user has closed the dialog, and knows it. |

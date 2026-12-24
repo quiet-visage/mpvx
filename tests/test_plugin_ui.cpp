@@ -115,19 +115,48 @@ TEST_CASE("Plugins page: a plugin from GitHub that nobody reviewed", "[ui][plugi
     REQUIRE_FALSE(h.ui->global<PluginUi>().get_repo_busy());
     REQUIRE(h.shows("mpvx's developers haven't reviewed this plugin. Only continue if you trust its author."));
 
-    // Another question replaces the first one, which must not stay unanswered.
+    // Another question waits: a click that is meant for the first plugin mustn't install the second.
     h.ui->global<PluginUi>().invoke_install_from("owner/other");
     h.host->questions.at(1)(consent(2, "b"));
     h.pump();
-    REQUIRE(h.host->calls.back() == "discard 1");
+    REQUIRE(h.shows("Install Plugin a?"));
+    REQUIRE_FALSE(h.shows("Install Plugin b?"));
+    h.press_last("Install");
+    REQUIRE(h.host->calls.back() == "approve 1");
+    h.pump();
     REQUIRE(h.shows("Install Plugin b?"));
+    REQUIRE_FALSE(h.shows("mpvx's developers haven't reviewed this plugin. Only continue if you trust its author."));
     h.press("Cancel");
+    REQUIRE(h.host->calls.back() == "discard 2");
+    h.pump();
 
     h.ui->global<PluginUi>().invoke_install_from("owner/none");
     h.host->questions.at(2)(std::unexpected(failure(plugin::ErrorCode::NotFound, "There is no such repository.")));
     h.pump();
     REQUIRE(h.shows("There is no such repository."));
     REQUIRE_FALSE(h.ui->global<PluginUi>().get_consent().open);
+    REQUIRE(h.notices.empty());
+
+    // The user has gone on to something else meanwhile.
+    h.ui->global<PluginUi>().invoke_install_from("owner/none");
+    h.ui->set_settings_open(false);
+    h.host->questions.at(3)(std::unexpected(failure(plugin::ErrorCode::NotFound, "There is no such repository.")));
+    h.pump();
+    REQUIRE(h.notices == Calls{"There is no such repository."});
+}
+
+TEST_CASE("Plugins page: the list is only loaded when the user wants it", "[ui][plugin]") {
+    PluginsHarness h({});
+    h.ctrl->page_opened();
+    REQUIRE(h.host->calls == Calls{"refresh"});
+    REQUIRE_FALSE(h.shows("Load the list"));
+    Config quiet = h.store->config();
+    quiet.plugins.check_updates = false;
+    h.store->replace(quiet);
+    h.ctrl->page_opened();
+    REQUIRE(h.host->calls.size() == 1);
+    h.press("Load the list");
+    REQUIRE(h.host->calls == Calls{"refresh", "refresh"});
 }
 
 TEST_CASE("Plugins page: updates, and approval that is needed again", "[ui][plugin]") {
@@ -167,11 +196,25 @@ TEST_CASE("Plugins page: updates, and approval that is needed again", "[ui][plug
 TEST_CASE("Plugins page: installing turns on what an earlier installation left turned off", "[ui][plugin]") {
     PluginsHarness h({});
     h.store->set_plugin_enabled("a", false);
+    h.store->set_plugin_value("a", "n", 3.0);
     h.ui->global<PluginUi>().invoke_install("a");
     h.host->questions.at(0)(consent(5, "a"));
     h.pump();
     h.press_last("Install");
     REQUIRE(h.store->plugin_switches().at("a"));
+    // The host hears what the config says now, before it installs.
+    REQUIRE(h.host->calls == Calls{"install a", "on a", "approve 5"});
+    REQUIRE(h.host->settings.at("a") == ConfigStore::PluginValues{{"n", 3.0}});
+
+    // What was chosen for another plugin with this ID isn't for this one.
+    h.ui->global<PluginUi>().invoke_install("a");
+    plugin::Consent other = consent(6, "a");
+    other.other_owner = true;
+    h.host->questions.at(1)(other);
+    h.pump();
+    h.press_last("Install");
+    REQUIRE_FALSE(h.store->plugin_values().contains("a"));
+    REQUIRE(h.host->settings.at("a").empty());
 }
 
 TEST_CASE("A plugin's page: its settings are the same controls as mpvx's own", "[ui][plugin]") {
@@ -295,14 +338,17 @@ TEST_CASE("A plugin's page: homepage, permissions, isolation and removing", "[ui
 
     h.press("Remove…");
     REQUIRE(h.host->calls.back() == "allow a");
+    h.store->set_plugin_value("a", "place", std::string("/videos/here"));
     h.press("Remove, keep its data");
     REQUIRE(h.host->calls.back() == "remove a");
+    REQUIRE(h.store->plugin_values().contains("a"));
     REQUIRE(h.shows("Plugin b"));  // back on the list
 
     h.ui->global<PluginUi>().invoke_open_page("a");
     h.press("Remove with its data…");
     h.press("Remove and delete its data");
     REQUIRE(h.host->calls.back() == "remove a with data");
+    REQUIRE_FALSE(h.store->plugin_values().contains("a"));  // another plugin can get this ID, and with it the folder
 
     // A page whose plugin disappears closes.
     h.ui->global<PluginUi>().invoke_open_page("b");
