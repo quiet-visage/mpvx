@@ -535,6 +535,8 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
              [plugins](const mpvx::app::CommandKey& command) {
                  if (plugins && plugins->controller()) plugins->controller()->run_shortcut(command);
              },
+#else
+         .run_command = {},
 #endif
         });
     settings->keybinds().on_commands_changed = [keys](const std::vector<mpvx::app::CommandKey>& commands) { keys->set_commands(commands); };
