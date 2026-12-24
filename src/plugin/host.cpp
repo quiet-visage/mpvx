@@ -192,6 +192,13 @@ void Host::set_enabled(std::string_view id, bool on) {
 }
 
 void Host::restart(std::string_view id) {
+    // The user may have installed or allowed what was missing. What works is only looked at once.
+    worker_.post([this] {
+        python_version_.reset();
+        if (!isolation_ || !*isolation_) return;
+        isolation_.reset();
+        notes_found_ = false;
+    });
     post_to(id, [this](Session& s) {
         if (s.origin == PluginOrigin::Development) reload(s);
         const PluginState state = s.supervisor.state();

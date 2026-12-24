@@ -363,7 +363,8 @@ private:
     bool app_ready_{false};
     bool file_opened_{false};
 
-    // The checks before a plugin starts, on T10. Their results are kept for this launch.
+    // The checks before a plugin starts, on T10. Their results are kept for this launch, or until the
+    // user restarts a plugin if something was missing.
     std::optional<std::string> python_version_;
     std::optional<std::optional<IsolationProblem>> isolation_;
     bool notes_found_{false};

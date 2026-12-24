@@ -495,6 +495,24 @@ TEST_CASE("Host: what changes while a plugin starts or ends", "[plugin][host]") 
     }
 }
 
+TEST_CASE("Host: Restart looks again for what was missing", "[plugin][host][real]") {
+    Fixture f;
+    f.options.bwrap = f.tmp.path / "bwrap";
+    f.options.dev = DevPlugin{make_fake(f.tmp.path / "dev", "fake", ""), true};
+    f.start();
+    f.host->restart("fake");
+    REQUIRE(f.wait_state(PluginState::Blocked));
+    REQUIRE(f.view().reason == BlockReason::NoSandbox);
+    fs::create_symlink("/usr/bin/bwrap", f.options.bwrap);  // the user has installed it
+    const std::string before = f.view().message;
+    f.host->restart("fake");
+    REQUIRE(wait_until([&] {
+        const PluginView now = f.view();
+        return now.state == PluginState::Ready || (now.state == PluginState::Blocked && now.message != before);
+    }));
+    if (f.view().state == PluginState::Blocked) SKIP("bwrap can't isolate plugins on this system: " << f.view().message);
+}
+
 TEST_CASE("Host: where mpvx was started with SIGCHLD ignored", "[plugin][host]") {
     struct Ignored {
         void (*before)(int) = ::signal(SIGCHLD, SIG_IGN);
