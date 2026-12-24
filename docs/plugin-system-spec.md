@@ -1378,7 +1378,7 @@ option(MPVX_BUNDLE_GDRIVE "Build and install the Google Drive plugin" ON)
 | ~~Discord starts late or restarts~~ | ~~The plugin's connection closes; its next attempt reaches the new socket (§10.8).~~ **[H-47]** Removed |
 | Kernel older than 6.12 | Plugins run, with the gap described in §7.5. |
 | mpvx quits during an upload | The plugin has saved its progress as it went. It resumes at the next start (`set_autostart`). |
-| Two mpvx windows | Each has its own plugin processes, and they share `/state`. Plugins must lock what they write; Drive keeps its existing lock on `transfers.json`. |
+| Two mpvx windows | Each has its own plugin processes, and they share `/state`. Plugins must lock what they write; Drive keeps its existing lock on `transfers.json`, and merges `cloud-accounts.json` (I-79). |
 | Plugin updated while another window uses it | Versions have separate folders, so the other window keeps running the old one. The version in use is locked and not deleted. |
 | Laptop suspended | T9's timers use `CLOCK_MONOTONIC`, which stops during suspend, so nothing times out on wake-up. |
 | Network changes | §7.1 (`resolv.conf`). mpvx asks for a sync when the window gets focus. |
@@ -2436,6 +2436,7 @@ Where the code differs from the text above, this section is right.
 | I-76 | §11.4 | Names of repositories are compared without regard to capitals. | They are the same to GitHub. Typed differently, a listed plugin counted as unlisted, and the list couldn't withdraw it. |
 | I-77 | §10.1 | A keyring that is locked is unlocked to list a plugin's passwords, if it doesn't say otherwise whose they are. | GNOME's keyring hides that while it is locked. "Remove with its data" then left the passwords behind without a word. |
 | I-78 | §8.3 | A question about new headers belongs to the stream, not to the position it is at. A seek neither ends nor repeats it, and with headers that still work it doesn't wait for the answer. | E-51 asked for this, but each seek cancelled the question and the next window asked again. |
+| I-79 | §18 | Before Drive saves `cloud-accounts.json`, it takes over what another window has changed, under a lock on the folder. It also looks once a minute (the built-in Drive: when its window gets focus). | Each window wrote its own copy. An account added in one window was lost when the other one saved. |
 | I-81 | §8.3 | `Retry-After` is followed up to 30 s, like `retry_after_ms`. After that mpvx tries again, although the server asked for more. | Somebody is watching. The limit of 6 renewals ends it if the server still refuses. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.

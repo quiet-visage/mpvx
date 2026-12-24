@@ -1,10 +1,10 @@
 #include "plugin/secret_store.hpp"
 
 #include "fs_util.hpp"
+#include "sdk/files.hpp"
 #include "sdk/json.hpp"
 
 #include <fcntl.h>
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -52,23 +52,6 @@ constexpr std::size_t kMaxFile = 64u << 20;
     return keys;
 }
 
-// Keeps other mpvx windows from changing the file meanwhile. Locks its folder, so that nothing is
-// left behind; gives up after 2 seconds, because a network drive may never give the lock.
-class FolderLock {
-public:
-    explicit FolderLock(const std::filesystem::path& folder) : fd_(::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)) {
-        for (int i = 0; fd_ >= 0 && i < 100 && ::flock(fd_, LOCK_EX | LOCK_NB) != 0; ++i) ::usleep(20'000);
-    }
-    ~FolderLock() {
-        if (fd_ >= 0) ::close(fd_);
-    }
-    FolderLock(const FolderLock&) = delete;
-    FolderLock& operator=(const FolderLock&) = delete;
-
-private:
-    int fd_;
-};
-
 } // namespace
 
 // --- FileSecretStore -------------------------------------------------------------------------
@@ -100,7 +83,7 @@ Got<void> FileSecretStore::change(const std::function<bool(std::vector<Item>&)>&
     std::lock_guard lock(mu_);
     std::error_code ec;
     std::filesystem::create_directories(path_.parent_path(), ec);
-    const FolderLock others(path_.parent_path());
+    const sdk::FolderLock others(path_.parent_path());
     auto items = load();
     if (!items) return std::unexpected(items.error());
     if (!edit(*items)) return {};

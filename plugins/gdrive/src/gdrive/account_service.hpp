@@ -40,6 +40,9 @@ public:
     [[nodiscard]] std::optional<cloud::SaveTarget> target() const;
     [[nodiscard]] std::shared_ptr<cloud::DriveApi> api(std::string_view account) const;  // null: not signed in
 
+    // Takes over what the plugin of another mpvx window has changed. Accounts that are new here are
+    // Refreshing until they are checked.
+    void look() { change({}); }
     // Asks Google whether the account still works, and how full it is.
     void check(const std::string& account);
     // What mpvx or the user wants can be what started the plugin, before the accounts were checked:
@@ -76,13 +79,13 @@ private:
     [[nodiscard]] std::unique_lock<std::mutex> only_check(const std::string& account);
     void check_now(const std::string& account);
     void set_state(const std::string& account, cloud::AccountState s, std::string message = {});
-    void save() const;
+    void change(const std::function<void(cloud::Registry&)>& edit);  // of what is saved
 
     const Deps d_;
     mutable std::mutex mu_;
     cloud::Registry registry_;
     std::map<std::string, std::shared_ptr<cloud::DriveApi>, std::less<>> apis_;
-    mutable std::mutex saving_;
+    cloud::RegistryFile file_;
     std::mutex folder_;      // held while the mpvx folder is made
     std::mutex connecting_;  // held while a password is read
     std::map<std::string, std::mutex> checks_;  // of an account: held during its check. The map is under mu_.

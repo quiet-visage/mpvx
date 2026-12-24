@@ -154,12 +154,10 @@ class ServiceImpl final : public CloudService, public std::enable_shared_from_th
 public:
     explicit ServiceImpl(CloudOptions opt) : opt_(std::move(opt)) {
         if (!opt_.open_browser) opt_.open_browser = open_uri_default;
-        reg_ = load_registry(registry_file());
+        reg_ = load_registry(opt_.state_dir / "cloud-accounts.json");
         for (auto& a : reg_.accounts) {
             a.state = AccountState::Refreshing;  // checked on io_ below
-            a.avatar_path = avatar_file(a.id);
-            std::error_code ec;
-            if (!std::filesystem::exists(a.avatar_path, ec)) a.avatar_path.clear();
+            find_avatar(a);
         }
         TransferQueue::Deps d;
         d.state_dir = opt_.state_dir;
@@ -288,28 +286,25 @@ public:
         });
     }
     void rename_client(std::string id, std::string label) override {
-        {
-            std::lock_guard lock(mu_);
-            if (auto* c = reg_.client(id)) c->label = label.substr(0, 120);
-        }
-        persist_registry();
+        change_registry([&](Registry& r) {
+            if (auto* c = r.client(id)) c->label = label.substr(0, 120);
+        });
         notify_changed();
     }
     void remove_client(std::string id, Callback<void> done) override {
         io_.post([self = shared_from_this(), id = std::move(id), done = std::move(done)] {
             std::string client_id;
-            {
-                std::lock_guard lock(self->mu_);
-                if (self->reg_.accounts_using(id) > 0) {
-                    return finish(done, Result<void>(fail(ErrorCode::Invalid, "Remove the accounts that use this client first.")));
-                }
-                auto* c = self->reg_.client(id);
-                if (!c) return finish(done, Result<void>());
+            bool used = false;
+            self->change_registry([&](Registry& r) {
+                used = r.accounts_using(id) > 0;
+                const auto* const c = r.client(id);
+                if (used || !c) return;
                 client_id = c->client_id;
-                std::erase_if(self->reg_.clients, [&](const OAuthClient& x) { return x.id == id; });
-            }
+                std::erase_if(r.clients, [&](const OAuthClient& x) { return x.id == id; });
+            });
+            if (used) return finish(done, Result<void>(fail(ErrorCode::Invalid, "Remove the accounts that use this client first.")));
+            if (client_id.empty()) return finish(done, Result<void>());
             if (auto s = self->secrets()) (void)s->erase(kSecretClient, client_id);
-            self->persist_registry();
             self->notify_changed();
             finish(done, Result<void>());
         });
@@ -346,11 +341,7 @@ public:
     }
 
     void set_default_target(SaveTarget t) override {
-        {
-            std::lock_guard lock(mu_);
-            reg_.default_target = std::move(t);
-        }
-        persist_registry();
+        change_registry([&](Registry& r) { r.default_target = std::move(t); });
         notify_changed();
     }
 
@@ -363,11 +354,9 @@ public:
     }
 
     void mark_library_setup(std::string acct) override {
-        {
-            std::lock_guard lock(mu_);
-            if (auto* a = reg_.account(acct)) a->library_setup_done = true;
-        }
-        persist_registry();
+        change_registry([&](Registry& r) {
+            if (auto* a = r.account(acct)) a->library_setup_done = true;
+        });
     }
 
     void refresh(bool force) override {
@@ -377,6 +366,7 @@ public:
             if (!force && now - last_refresh_ < std::chrono::minutes(1)) return;  // focus: at most once a minute
             last_refresh_ = now;
         }
+        io_.post([self = shared_from_this()] { self->change_registry({}); });  // the user may come from another window of mpvx
         for (const auto& a : accounts()) {
             // Only the user can fix a sign-in; checking it on a timer could show keyring prompts.
             if (!force && a.state == AccountState::NeedsSignIn) continue;
@@ -454,9 +444,13 @@ private:
         if (cb) cb(std::move(r));
     }
 
-    std::filesystem::path registry_file() const { return opt_.state_dir / "cloud-accounts.json"; }
     std::filesystem::path avatar_file(std::string_view acct) const {
         return opt_.cache_dir / "drive" / std::format("{}.avatar", acct);
+    }
+    void find_avatar(Account& a) const {
+        std::error_code ec;
+        const auto file = avatar_file(a.id);
+        a.avatar_path = std::filesystem::exists(file, ec) ? file : std::filesystem::path();
     }
     std::filesystem::path index_file(std::string_view acct) const {
         return opt_.cache_dir / "drive" / std::format("{}.index.json", acct);
@@ -512,15 +506,25 @@ private:
         }
         if (cb) cb();
     }
-    void persist_registry() {
-        std::string data;
+    // For everything that is saved. Without `edit`: only takes over what other mpvx windows have changed.
+    void change_registry(const std::function<void(Registry&)>& edit) {
+        const RegistryNews news = registry_file_.change(mu_, reg_, edit);
+        if (!news.any) return;
         {
             std::lock_guard lock(mu_);
-            data = serialize_registry(reg_);
+            for (const std::string& id : news.added) {
+                if (auto* a = reg_.account(id)) find_avatar(*a);
+            }
         }
-        std::error_code ec;
-        std::filesystem::create_directories(opt_.state_dir, ec);
-        (void)write_file_atomic(registry_file(), data);
+        {
+            std::lock_guard lock(ctx_mu_);  // their folders in the library keep the context, also when an account comes back
+            for (const auto* const ids : {&news.added, &news.removed, &news.renewed}) outdated_.insert(ids->begin(), ids->end());
+        }
+        notify_changed();
+        notify_library();
+        for (const auto* const ids : {&news.added, &news.renewed}) {
+            for (const std::string& id : *ids) post_check_and_sync(id);
+        }
     }
 
     void set_state(const std::string& acct, AccountState s, std::string message = {}) {
@@ -565,23 +569,16 @@ private:
     }
 
     Result<std::string> store_client(const ImportedClient& c) {
-        auto s = secrets();
+        if (auto p = secrets()->put(kSecretClient, c.client_id, c.client_secret, "mpvx: Google OAuth client"); !p) return std::unexpected(p.error());
         std::string slug;
-        {
-            std::lock_guard lock(mu_);
-            if (auto* existing = reg_.client_by_client_id(c.client_id)) {
-                slug = existing->id;  // same client_id again: update the stored secret
+        change_registry([&](Registry& r) {
+            if (const auto* const existing = r.client_by_client_id(c.client_id)) {
+                slug = existing->id;  // same client_id again: only its secret is new
             } else {
-                slug = reg_.next_client_slug();
-                reg_.clients.push_back({slug, c.client_id, c.project_id.empty() ? std::string("Google Cloud project") : c.project_id});
+                slug = r.next_client_slug();
+                r.clients.push_back({slug, c.client_id, c.project_id.empty() ? std::string("Google Cloud project") : c.project_id});
             }
-        }
-        if (auto p = s->put(kSecretClient, c.client_id, c.client_secret, "mpvx: Google OAuth client"); !p) {
-            std::lock_guard lock(mu_);
-            if (reg_.accounts_using(slug) == 0) std::erase_if(reg_.clients, [&](const OAuthClient& x) { return x.id == slug; });
-            return std::unexpected(p.error());
-        }
-        persist_registry();
+        });
         notify_changed();
         return slug;
     }
@@ -704,9 +701,18 @@ private:
             if (auto* c = reg_.client(a->client)) client_id = c->client_id;
         }
         auto c = ctx_for(acct, true);
-        if (!c->api()) {
+        bool outdated = false;
+        {
+            std::lock_guard lock(ctx_mu_);
+            outdated = outdated_.erase(acct) > 0;
+        }
+        if (outdated || !c->api()) {
             auto rt = secrets()->get(kSecretRefresh, acct);
             if (!rt) {
+                {
+                    std::lock_guard lock(ctx_mu_);
+                    outdated_.insert(acct);
+                }
                 set_state(acct, AccountState::NeedsSignIn,
                           rt.error().code == ErrorCode::NotFound ? "Sign in to connect this account." : rt.error().message);
                 return;
@@ -787,7 +793,8 @@ private:
 
     CloudOptions opt_;
     mutable std::mutex mu_;  // reg_, prefs_, wanted_, drive_names_, ytdlp_version_
-    Registry reg_;
+    Registry reg_;  // what is saved of it changes in change_registry() only
+    RegistryFile registry_file_{opt_.state_dir / "cloud-accounts.json"};
     CloudPrefs prefs_;
     std::map<std::string, std::set<Corpus>> wanted_;
     std::map<std::string, std::string> drive_names_;
@@ -799,7 +806,8 @@ private:
     std::shared_ptr<SecretStore> secrets_;
     std::atomic<bool> fallback_{false};
 
-    std::mutex ctx_mu_;
+    std::mutex ctx_mu_;  // ctx_, outdated_
+    std::set<std::string> outdated_;  // accounts that another window has changed: check_account() connects them anew
     std::map<std::string, std::shared_ptr<AccountContext>> ctx_;
     std::mutex sync_mu_;
 
@@ -900,17 +908,17 @@ Result<Account> ServiceImpl::run_sign_in(const std::string& client_slug, const s
     if (auto p = secrets()->put(kSecretRefresh, acct, tokens->refresh_token, std::format("mpvx: Google Drive ({})", email)); !p) {
         return std::unexpected(p.error());
     }
-    Account result;
-    {
-        std::lock_guard lock(mu_);
-        Account* a = reg_.account(acct);
+    std::optional<Account> result;
+    change_registry([&](Registry& r) {
+        const auto* const c = r.client_by_client_id(client_id);
+        if (!c) return;
+        Account* a = r.account(acct);
         if (!a) {  // new account; an existing permissionId is a reconnect that keeps its roots
-            reg_.accounts.push_back(Account{});
-            a = &reg_.accounts.back();
+            a = &r.accounts.emplace_back();
             a->id = acct;
             a->added_at = now_s();
         }
-        a->client = client_slug;
+        a->client = c->id;
         a->email = email;
         a->display_name = about->user.displayName.value_or("");
         a->photo_url = about->user.photoLink.value_or("");
@@ -924,8 +932,13 @@ Result<Account> ServiceImpl::run_sign_in(const std::string& client_slug, const s
             a->quota_limit = about->storageQuota->limit ? parse_u64(*about->storageQuota->limit).value_or(0) : 0;
             a->quota_usage = about->storageQuota->usage ? parse_u64(*about->storageQuota->usage).value_or(0) : 0;
         }
-        if (!reg_.default_target && a->can_write) reg_.default_target = SaveTarget{acct, "", "mpvx"};
+        if (!r.default_target && a->can_write) r.default_target = SaveTarget{acct, "", "mpvx"};
         result = *a;
+    });
+    if (!result) {
+        (void)oauth::revoke(opt_.endpoints, tokens->refresh_token);
+        (void)secrets()->erase(kSecretRefresh, acct);
+        return fail(ErrorCode::Invalid, "This OAuth client was removed meanwhile, in another mpvx window.");
     }
     {
         auto c = ctx_for(acct, true);
@@ -934,13 +947,12 @@ Result<Account> ServiceImpl::run_sign_in(const std::string& client_slug, const s
         std::lock_guard lock(ctx_mu_);
         c->set_api(std::make_shared<DriveApi>(opt_.endpoints, tp, opt_.backoff_scale, &cancel_));
     }
-    persist_registry();
     notify_changed();
     notify_library();
     transfers_->poke();
-    if (!result.photo_url.empty()) fetch_avatar(acct, result.photo_url);
+    if (!result->photo_url.empty()) fetch_avatar(acct, result->photo_url);
     schedule_sync(acct);
-    return result;
+    return *result;
 }
 
 void ServiceImpl::fetch_avatar(const std::string& acct, const std::string& url) {
@@ -978,36 +990,33 @@ void ServiceImpl::do_remove_account(const std::string& acct) {
     std::error_code ec;
     std::filesystem::remove(index_file(acct), ec);
     std::filesystem::remove(avatar_file(acct), ec);
-    {
-        std::lock_guard lock(mu_);
-        std::erase_if(reg_.accounts, [&](const Account& a) { return a.id == acct; });
-        if (reg_.default_target && reg_.default_target->account == acct) reg_.default_target.reset();
-        wanted_.erase(acct);
-    }
-    persist_registry();
+    change_registry([&](Registry& r) {
+        std::erase_if(r.accounts, [&](const Account& a) { return a.id == acct; });
+        if (r.default_target && r.default_target->account == acct) r.default_target.reset();
+        wanted_.erase(acct);  // mu_ is held
+    });
     notify_changed();
     notify_library();
 }
 
 Result<std::string> ServiceImpl::ensure_mpvx_folder(const std::string& acct) {
-    {
-        std::lock_guard lock(mu_);
-        if (auto* a = reg_.account(acct); a && !a->mpvx_folder_id.empty()) return a->mpvx_folder_id;
-    }
+    const auto known = [&] { return account(acct).value_or(Account{}).mpvx_folder_id; };
+    if (known().empty()) change_registry({});  // another window may have made it
+    if (auto folder = known(); !folder.empty()) return folder;
     auto c = ctx_for(acct, false);
     if (!c || !c->api()) return fail(ErrorCode::NeedsSignIn, "This account needs to sign in again.");
     // An app-created folder named "mpvx" in My Drive: drive.file can always write to it (§7.8).
     auto f = c->api()->create_folder("mpvx", "root");
     if (!f) return std::unexpected(f.error());
-    {
-        std::lock_guard lock(mu_);
-        if (auto* a = reg_.account(acct)) {
-            a->mpvx_folder_id = f->id;
-            a->app_folders.push_back(f->id);
-        }
-    }
-    persist_registry();
-    return f->id;
+    std::string out = f->id;
+    change_registry([&](Registry& r) {
+        auto* const a = r.account(acct);
+        if (!a) return;
+        a->app_folders.push_back(f->id);
+        if (a->mpvx_folder_id.empty()) a->mpvx_folder_id = f->id;
+        out = a->mpvx_folder_id;
+    });
+    return out;
 }
 
 // --- Streaming -------------------------------------------------------------------------------
@@ -1333,11 +1342,9 @@ void ServiceImpl::create_folder(std::string acct, std::string parent, std::strin
         const std::string p = parent.starts_with("drive:") ? parent.substr(6) : parent;
         auto f = c->api()->create_folder(clean.substr(0, 200), p);
         if (!f) return finish(done, Result<FolderEntry>(std::unexpected(f.error())));
-        {
-            std::lock_guard lock(self->mu_);
-            if (auto* a = self->reg_.account(acct)) a->app_folders.push_back(f->id);
-        }
-        self->persist_registry();
+        self->change_registry([&](Registry& r) {
+            if (auto* a = r.account(acct)) a->app_folders.push_back(f->id);
+        });
         finish(done, Result<FolderEntry>(FolderEntry{f->id, f->name.value_or(clean), true, true}));
     });
 }

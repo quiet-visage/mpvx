@@ -2,10 +2,12 @@
 
 #include "cloud/json.hpp"
 #include "cloud/wire/oauth.hpp"
+#include "sdk/files.hpp"
+#include "sdk/http.hpp"
 
 #include <algorithm>
-#include <fstream>
-#include <sstream>
+#include <format>
+#include <utility>
 
 namespace mpvx::cloud {
 
@@ -128,10 +130,12 @@ int Registry::accounts_using(std::string_view client) const {
     return static_cast<int>(std::ranges::count_if(accounts, [&](const Account& a) { return a.client == client; }));
 }
 
-Registry parse_registry(std::string_view json) {
-    Registry r;
+namespace {
+
+[[nodiscard]] std::optional<Registry> parsed(std::string_view json) {
     auto f = json::read<wire::AccountsFile>(json);
-    if (!f) return r;
+    if (!f) return std::nullopt;
+    Registry r;
     for (auto& c : f->clients) {
         if (c.id.empty() || !valid_client_id(c.client_id)) continue;
         r.clients.push_back({std::move(c.id), std::move(c.client_id), std::move(c.label)});
@@ -166,6 +170,10 @@ Registry parse_registry(std::string_view json) {
     return r;
 }
 
+} // namespace
+
+Registry parse_registry(std::string_view json) { return parsed(json).value_or(Registry{}); }
+
 std::string serialize_registry(const Registry& r) {
     wire::AccountsFile f;
     for (const auto& c : r.clients) f.clients.push_back({c.id, c.client_id, c.label});
@@ -193,12 +201,68 @@ std::string serialize_registry(const Registry& r) {
     return json::write(f);
 }
 
-Registry load_registry(const std::filesystem::path& file) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return {};
-    std::stringstream ss;
-    ss << in.rdbuf();
-    return parse_registry(ss.str());
+std::optional<Registry> read_registry(const std::filesystem::path& file) {
+    const auto text = sdk::read_file(file);
+    return text ? parsed(*text) : std::nullopt;
+}
+
+Registry load_registry(const std::filesystem::path& file) { return read_registry(file).value_or(Registry{}); }
+
+RegistryNews take_over(Registry& mine, Registry theirs) {
+    RegistryNews news;
+    const std::string before = serialize_registry(mine);
+    const auto google_client = [](Registry& r, const Account& a) {
+        const auto* const c = r.client(a.client);
+        return c ? c->client_id : std::string();
+    };
+    for (Account& a : theirs.accounts) {
+        const Account* const here = mine.account(a.id);
+        if (!here) {
+            a.state = AccountState::Refreshing;
+            news.added.push_back(a.id);
+            continue;
+        }
+        const bool same_access = a.scopes == here->scopes && a.can_read == here->can_read && a.can_write == here->can_write &&
+                                 google_client(theirs, a) == google_client(mine, *here);
+        // It has been used there since it stopped working here.
+        const bool works_there = here->state == AccountState::NeedsSignIn && a.last_used_at > here->last_used_at;
+        const bool renewed = here->state != AccountState::Removing && (!same_access || works_there);
+        if (renewed) news.renewed.push_back(a.id);
+        a.state = renewed ? AccountState::Refreshing : here->state;
+        a.status_message = renewed ? std::string() : here->status_message;
+        a.avatar_path = here->avatar_path;
+        a.quota_limit = here->quota_limit;
+        a.quota_usage = here->quota_usage;
+        if (!here->email.empty()) a.email = here->email;
+        if (!here->display_name.empty()) a.display_name = here->display_name;
+        a.last_used_at = std::max(a.last_used_at, here->last_used_at);
+    }
+    for (const Account& a : mine.accounts) {
+        if (!theirs.account(a.id)) news.removed.push_back(a.id);
+    }
+    mine = std::move(theirs);
+    news.any = !news.renewed.empty() || serialize_registry(mine) != before;
+    return news;
+}
+
+RegistryNews RegistryFile::change(std::mutex& mutex, Registry& registry, const std::function<void(Registry&)>& edit) {
+    RegistryNews news;
+    std::lock_guard one(one_);
+    std::error_code ec;
+    std::filesystem::create_directories(file_.parent_path(), ec);
+    const sdk::FolderLock others(file_.parent_path());
+    auto theirs = unsaved_ ? std::nullopt : read_registry(file_);
+    std::string data;
+    {
+        std::lock_guard lock(mutex);
+        if (theirs) news = take_over(registry, std::move(*theirs));
+        if (!edit) return news;
+        edit(registry);
+        data = serialize_registry(registry);
+    }
+    unsaved_ = !sdk::write_private_file(file_, data);
+    if (unsaved_) sdk::debug_log("cloud-accounts.json can't be written");
+    return news;
 }
 
 std::string_view state_label(AccountState s) noexcept {

@@ -1,9 +1,13 @@
 // Google Drive plugin: OAuth clients, sign-ins and accounts (docs/plugin-system-spec.md §13.2,
 // docs/google-drive-spec.md §4).
+#include "cloud/accounts.hpp"
 #include "fake_mpvx.hpp"
 #include "gdrive/page.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <functional>
+#include <mutex>
 
 using namespace mpvx;
 using namespace mpvx::test;
@@ -194,6 +198,48 @@ TEST_CASE("Drive plugin: two accounts, access to everything, and removing one", 
     REQUIRE(m.state_of("you2") == "");
     REQUIRE(wait_until([&] { return m.row("Default folder for saved videos")->detail == "Not set"; }));
     REQUIRE_FALSE(m.row("You"));
+    REQUIRE(m.wrong == "");
+}
+
+TEST_CASE("Drive plugin: another window changes the accounts", "[gdrive][accounts]") {
+    FakeMpvx m;
+    m.start();
+    m.connect();
+    REQUIRE(wait_until([&] { return m.folders().size() == 1; }));
+    const auto file = m.tmp.path / "state/cloud-accounts.json";
+    // What the plugin of the other window does: it reads the file, changes it and writes it.
+    const auto elsewhere = [&](const std::function<void(cloud::Registry&)>& edit) {
+        std::mutex mu;
+        cloud::Registry r = cloud::load_registry(file);
+        (void)cloud::RegistryFile(file).change(mu, r, edit);
+    };
+    m.google.set_user("you2", "you@example.com", "You");
+    REQUIRE(m.password("refresh.me1") == "rt-1");
+    {
+        std::lock_guard lock(m.mu);
+        m.secrets["refresh.you2"] = "rt-1";
+    }
+    elsewhere([](cloud::Registry& r) {
+        cloud::Account a = r.accounts.at(0);
+        a.id = "you2";
+        a.email = "you@example.com";
+        a.display_name = "You";
+        a.mpvx_folder_id.clear();
+        a.library_setup_done = false;
+        r.accounts.push_back(a);
+    });
+    REQUIRE(wait_until([&] { return m.row("You") && m.row("You")->state == "Connected"; }));
+    REQUIRE(m.folders().size() == 1);  // the other window offers its folder
+
+    // Both stay, whichever window saves something.
+    REQUIRE(m.refused("use-account", R"({"account":"you2"})") == "");
+    REQUIRE(cloud::load_registry(file).accounts.size() == 2);
+    REQUIRE(cloud::load_registry(file).default_target->account == "you2");
+
+    elsewhere([](cloud::Registry& r) { std::erase_if(r.accounts, [](const cloud::Account& a) { return a.id == "you2"; }); });
+    REQUIRE(wait_until([&] { return !m.row("You"); }));
+    REQUIRE(m.refused("use-account", R"({"account":"me1"})") == "");
+    REQUIRE(cloud::load_registry(file).accounts.size() == 1);
     REQUIRE(m.wrong == "");
 }
 

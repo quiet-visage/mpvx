@@ -1,6 +1,7 @@
 #include "sdk/files.hpp"
 
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -69,6 +70,14 @@ std::optional<std::string> read_file(const fs::path& file, std::size_t max) {
     data.resize(static_cast<std::size_t>(in.gcount()));
     out = std::move(data);
     return out;
+}
+
+FolderLock::FolderLock(const fs::path& folder) : fd_(::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)) {
+    for (int i = 0; fd_ >= 0 && i < 100 && ::flock(fd_, LOCK_EX | LOCK_NB) != 0; ++i) ::usleep(20'000);
+}
+
+FolderLock::~FolderLock() {
+    if (fd_ >= 0) ::close(fd_);
 }
 
 } // namespace mpvx::sdk

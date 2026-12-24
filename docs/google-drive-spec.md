@@ -265,7 +265,7 @@ struct Account {
 ```
 
 **Persistence:**
-- **`$XDG_STATE_HOME/mpvx/cloud-accounts.json`** holds clients, accounts (without secrets), and the default save target `{account, folder_id, folder_name}`. It is written atomically by T6.
+- **`$XDG_STATE_HOME/mpvx/cloud-accounts.json`** holds clients, accounts (without secrets), and the default save target `{account, folder_id, folder_name}`. It is written atomically by T6. All mpvx windows share it, so each takes over the changes of the others before it saves its own, under a lock on the folder.
 - **Secret Service** holds each client's `client_secret` and each account's `refresh_token` (§4.6).
 - **Memory only:** access tokens.
 

@@ -234,10 +234,14 @@ private:
         parts_->library.offer_mpvx_folder(account);
     }
 
-    // Accounts that couldn't be reached come back by themselves. Only the user can sign in.
+    // Accounts that couldn't be reached come back by themselves. Only the user can sign in, perhaps in
+    // another mpvx window, which then also adds the account's folder to the library.
     void check_again() {
         lists_.post([this] {
-            for (const Account& a : parts_->accounts.accounts()) {
+            parts_->accounts.look();
+            const auto accounts = parts_->accounts.accounts();
+            (void)parts_->accounts.checked_accounts();  // with the new ones
+            for (const Account& a : accounts) {
                 if (a.state == AccountState::Offline) check(a.id);
             }
             check_again();
