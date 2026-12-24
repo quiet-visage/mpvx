@@ -505,7 +505,10 @@ void Host::use_manifest(Session& s, const std::expected<Manifest, ManifestError>
     }
     s.defect = BlockReason::None;
     if (m->schemes.empty()) return;
+    const bool more = table.rules().size() > scheme_table().rules().size();
     install_scheme_table(std::move(table));
+    // Not from here: a plugin's call into the app may still be running.
+    if (more && app_.schemes_added) loop_.post([this] { with_app([this] { app_.schemes_added(); }); });
     hub_->provider(s.id)->use_manifest(m->name, m->stream_hosts);
     if (const auto r = hub_->schemes_changed(); !r) problem(s, r.error().message);
     if (s.origin == PluginOrigin::Development) return;  // lasts for this run

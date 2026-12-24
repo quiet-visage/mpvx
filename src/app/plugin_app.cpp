@@ -1,7 +1,9 @@
 #include "app/plugin_app.hpp"
 
 #include "mpvx/platform/desktop.hpp"
+#include "mpvx/remote_uri.hpp"
 
+#include <algorithm>
 #include <format>
 #include <print>
 #include <utility>
@@ -59,6 +61,15 @@ void PluginApp::start() {
     bridge_library(bridge, parts_.library);
     sources_->bridge(bridge);
     bridge.metered = [] { return platform::network_metered(); };
+    // A folder whose plugin wasn't known until now, because config.toml came from another computer for example.
+    bridge.schemes_added = [library = parts_.library, config = parts_.config] {
+        on_gui([library, config] {
+            const std::vector<std::string>& roots = config->config().library.roots;
+            const std::vector<std::string> shown = library->root_uris();
+            const auto missing = [&](const std::string& uri) { return !scheme_table().owner(uri).empty() && !std::ranges::contains(shown, uri); };
+            if (std::ranges::any_of(roots, missing)) library->set_roots(roots);
+        });
+    };
     bridge.open_url = [library = parts_.library](const std::string& url) { library->open_path(url); };
     bridge.notice = [w, weak](plugin::PluginNotice notice) {
         on_gui([w, weak, notice = std::move(notice)] {

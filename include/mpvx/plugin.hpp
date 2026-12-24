@@ -320,6 +320,7 @@ struct AppBridge {
     std::function<std::vector<std::string>()> library_roots;
     std::function<void(std::vector<std::string> add, std::vector<std::string> remove)> change_library_roots;
     std::function<void()> sources_changed;  // the names, states or videos in folders of plugins; any thread, often
+    std::function<void()> schemes_added;    // make_source() knows more addresses than before; any thread
     std::function<bool()> metered;          // the connection costs money; any thread, may block
     std::function<void(std::string url)> open_url;  // in the browser
     std::function<void(PluginNotice)> notice;

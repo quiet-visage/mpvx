@@ -2,6 +2,7 @@
 #include "mpvx/platform/url_opener.hpp"
 
 #include "fs_util.hpp"
+#include "mpvx/cloud_uri.hpp"
 #include "mpvx/remote_uri.hpp"
 #include "mpvx/format_bytes.hpp"
 #include "mpvx/fuzzy.hpp"
@@ -2283,12 +2284,21 @@ void LibraryService::set_source_factory(SourceFactory factory) {
 void LibraryService::set_mpv_handle_hook(std::function<void(mpv_handle*)> hook) { mpv_hook_ = std::move(hook); }
 
 std::shared_ptr<LibrarySource> LibraryService::remote_source_for(std::string_view playback_uri) const {
-    if (!is_remote_uri(playback_uri)) return nullptr;
-    std::lock_guard lock(cmd_mutex_);
-    for (const auto& s : sources_) {
-        if (s->serves(playback_uri)) return s;
+    std::shared_ptr<LibrarySource> out;
+    if (!is_remote_uri(playback_uri)) return out;
+    SourceList sources;
+    {
+        std::lock_guard lock(cmd_mutex_);
+        sources = sources_;
     }
-    return nullptr;
+    // Several folders can be of one account. One that is gone doesn't speak for the others.
+    for (const auto& s : sources) {
+        if (!s->serves(playback_uri)) continue;
+        const bool ready = s->remote_ready();
+        if (ready || !out) out = s;
+        if (ready) break;
+    }
+    return out;
 }
 
 std::vector<std::pair<std::string, std::string>> LibraryService::roots_needing_sign_in() const {
@@ -3435,6 +3445,7 @@ void LibraryService::run_scan(uint64_t epoch) {
     auto playlist_entry_item = [&](const PlaylistEntry& pe, StringArena& arena) -> std::optional<ScannedVideoItem> {
         std::optional<ScannedVideoItem> item;
         const bool remote = is_remote_uri(pe.path);
+        const bool drive = is_gdrive_uri(pe.path);
         if (searching) {
             const std::filesystem::path pp(pe.path);
             const std::string fname = remote ? std::string() : pp.filename().string();
@@ -3459,10 +3470,10 @@ void LibraryService::run_scan(uint64_t epoch) {
                 item = build_video_item(unfiltered, *src, e, arena);
                 return true;
             });
-            if (!found) reason = remote ? "Not found on Google Drive" : "File not found";
+            if (!found) reason = drive ? "Not found on Google Drive" : remote ? "Not found in its library folder" : "File not found";
             else if (!item) reason = "Not a video";
         } else if (remote) {
-            reason = "Its Google Drive account isn't in the library";
+            reason = drive ? "Its Google Drive account isn't in the library" : "Its folder isn't in the library";
         } else if (!local) {
             // A URL: nothing to check; mpv opens it (yt-dlp).
             ScannedVideoItem url;
