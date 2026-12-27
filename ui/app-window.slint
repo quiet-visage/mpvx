@@ -48,6 +48,7 @@ import { PluginUi, PluginRow, PluginDialogKind } from "plugins.slint";
 import { DriveBrowser } from "components/drive-browser.slint";
 import { SaveDialog } from "components/save-dialog.slint";
 import { PluginConsentDialog } from "components/plugin-consent.slint";
+import { PluginStoreDialog } from "components/plugin-store.slint";
 import { PluginDialogView } from "components/plugin-dialogs.slint";
 import { RemoteBrowser } from "components/remote-browser.slint";
 import { JobsPopover } from "components/jobs-popover.slint";
@@ -529,6 +530,9 @@ export component MainWindow inherits Window {
     property <bool> settings-mounted: false;
     changed settings-open => {
         if (!root.settings-open) {
+            if (PluginUi.store-open) {
+                PluginUi.close-store();
+            }
             if (!root.modal-owns-focus) {
                 key-scope.focus();
             }
@@ -620,6 +624,7 @@ export component MainWindow inherits Window {
     property <bool> modal-owns-focus: root.settings-open
         || CloudUi.save-open
         || CloudUi.browser-open
+        || PluginUi.store-open
         || PluginUi.consent.open
         || PluginUi.dialog.kind != PluginDialogKind.None
         || root.active-popover == ActivePopover.OpenUrlModal
@@ -632,11 +637,13 @@ export component MainWindow inherits Window {
         }
     }
 
-    property <bool> cloud-modal-open: CloudUi.save-open || CloudUi.browser-open || PluginUi.consent.open
+    property <bool> cloud-modal-open: CloudUi.save-open || CloudUi.browser-open || PluginUi.store-open || PluginUi.consent.open
         || PluginUi.dialog.kind != PluginDialogKind.None;
     changed cloud-modal-open => {
         if (!root.modal-owns-focus) {
             key-scope.focus();
+        } else if (!root.cloud-modal-open && root.settings-open) {
+            root.settings-focus-serial += 1;
         }
     }
 
@@ -1527,6 +1534,12 @@ export component MainWindow inherits Window {
             y: Theme.rail-bottom + 6px;
         }
         if CloudUi.browser-open : DriveBrowser {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+        }
+        if PluginUi.store-open : PluginStoreDialog {
             x: 0px;
             y: 0px;
             width: parent.width;

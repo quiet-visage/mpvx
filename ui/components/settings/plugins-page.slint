@@ -1,6 +1,5 @@
 import { Theme } from "../../theme.slint";
-import { PluginUi, PluginRow, AvailablePlugin } from "../../plugins.slint";
-import { CloudTextField } from "../cloud-widgets.slint";
+import { PluginUi, PluginRow } from "../../plugins.slint";
 import { PermissionList } from "../plugin-consent.slint";
 import { RowList } from "row-list.slint";
 import { GlassSurface, GlassLevel } from "../glass-surface.slint";
@@ -10,8 +9,8 @@ import { Banner } from "banner.slint";
 import { PluginRows } from "plugin-rows.slint";
 
 // Settings › Plugins (docs/plugin-system-spec.md §12.1): each installed plugin with its switch,
-// its state and what to do when it can't run; a page for each; and the plugins that can be
-// installed.
+// its state and what to do when it can't run, and a page for each. The plugins that can be installed
+// are in a dialog of their own (plugin-store.slint).
 
 component ReadOnlyText inherits Rectangle {
     in property <string> text;
@@ -177,57 +176,6 @@ component SectionTitle inherits Text {
     color: Theme.text-secondary;
 }
 
-component StoreCard inherits Rectangle {
-    in property <AvailablePlugin> plugin;
-    height: inner.preferred-height + 2 * Theme.card-pad + 8px;
-    accessible-role: groupbox;
-    accessible-label: root.plugin.name;
-    GlassSurface {
-        width: 100%;
-        height: 100%;
-        level: GlassLevel.Card;
-        radius: Theme.card-radius-outer;
-    }
-    inner := HorizontalLayout {
-        x: Theme.card-pad + 6px;
-        y: Theme.card-pad + 4px;
-        width: parent.width - 2 * Theme.card-pad - 12px;
-        height: self.preferred-height;
-        spacing: 12px;
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 2px;
-            Text {
-                text: root.plugin.name + (root.plugin.official ? "  ·  Official" : "");
-                font-size: 13px;
-                font-weight: 500;
-                color: Theme.text-primary;
-                overflow: elide;
-            }
-            Text {
-                text: root.plugin.description;
-                font-size: 12px;
-                color: Theme.text-secondary;
-                wrap: word-wrap;
-            }
-            Text {
-                text: root.plugin.detail;
-                font-size: 11px;
-                color: Theme.text-muted;
-                overflow: elide;
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            SecondaryButton {
-                text: root.plugin.busy ? "Installing…" : "Install";
-                enabled: !root.plugin.busy;
-                clicked => { PluginUi.install(root.plugin.id); }
-            }
-        }
-    }
-}
-
 // One plugin: its settings, then what it may do and what can be done with it.
 component PluginPage inherits VerticalLayout {
     spacing: 14px;
@@ -341,6 +289,13 @@ component PluginPage inherits VerticalLayout {
 
 component PluginList inherits VerticalLayout {
     spacing: 12px;
+    HorizontalLayout {
+        alignment: start;
+        SecondaryButton {
+            text: "Get plugins…";
+            clicked => { PluginUi.open-store(); }
+        }
+    }
     if PluginUi.plugins.length == 0 : Text {
         text: "No plugins are installed.";
         font-size: 12px;
@@ -348,42 +303,6 @@ component PluginList inherits VerticalLayout {
     }
     for plugin in PluginUi.plugins : PluginCard {
         plugin: plugin;
-    }
-    if PluginUi.store.length > 0 || PluginUi.store-status != "" || PluginUi.store-asks : SectionTitle { text: "Available"; }
-    if PluginUi.store-status != "" : Text {
-        text: PluginUi.store-status;
-        font-size: 12px;
-        color: Theme.text-muted;
-        wrap: word-wrap;
-    }
-    if PluginUi.store-asks : HorizontalLayout {
-        alignment: start;
-        SecondaryButton {
-            text: "Load the list";
-            clicked => { PluginUi.load-store(); }
-        }
-    }
-    for plugin in PluginUi.store : StoreCard {
-        plugin: plugin;
-    }
-    SectionTitle { text: "Install from GitHub"; }
-    HorizontalLayout {
-        spacing: 8px;
-        repo := CloudTextField {
-            horizontal-stretch: 1;
-            placeholder: "owner/repository";
-            label: "Repository on GitHub";
-            accepted(text) => {
-                if (text != "" && !PluginUi.repo-busy) {
-                    PluginUi.install-from(text);
-                }
-            }
-        }
-        SecondaryButton {
-            text: PluginUi.repo-busy ? "Installing…" : "Install…";
-            enabled: repo.text != "" && !PluginUi.repo-busy;
-            clicked => { PluginUi.install-from(repo.text); }
-        }
     }
 }
 

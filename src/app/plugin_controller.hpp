@@ -10,6 +10,8 @@
 #include "mpvx/file_dialog.hpp"
 #include "mpvx/plugin.hpp"
 
+#include <slint.h>
+
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -58,7 +60,12 @@ private:
     void wire(const MainWindow& ui);
     void show_log(std::string id);
     void refresh_details(const MainWindow& ui, const std::vector<plugin::PluginView>& views);
-    void refresh_store(const MainWindow& ui);
+    void refresh_store(const MainWindow& ui, const std::vector<plugin::PluginView>& views);
+    void open_store();
+    void close_store();
+    void select_plugin(int index);  // in the store
+    void load_repository();
+    void show_repository(RepositoryCard card);
     void refresh_commands(const std::vector<plugin::PluginView>& views);
     // `busy`: what is shown as busy until the answer comes. An ID, or "" for the repository field.
     [[nodiscard]] plugin::PluginHost::ConsentAnswer answer_for(std::string busy);
@@ -90,6 +97,10 @@ private:
     std::string log_id_;
     std::string page_id_;  // whose page is open; "" = the list
     std::optional<plugin::PluginView> page_;
+    std::string store_id_;  // selected in the store; "" = none
+    std::string store_repo_;
+    slint::Timer repository_timer_;
+    std::uint64_t repository_asked_{0};  // so that an answer about another plugin isn't shown
     std::string error_;
     std::set<std::string> busy_;
     std::deque<plugin::Consent> consents_;  // the dialog shows the first

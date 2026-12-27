@@ -1056,7 +1056,7 @@ The repository `quiet-visage/mpvx-plugins` holds one file per plugin, changed th
 5. Move the folder to `$XDG_DATA_HOME/mpvx/plugins/<id>/<version>/` and record it in `plugins.json`.
 6. Restart the plugin. If the new version fails before reaching `Ready`, go back to the previous one, which is kept until the next successful update.
 
-- **Checking for updates:** when the Plugins page is opened, and at most once a day if at least one non-bundled plugin is installed. A setting turns this off.
+- **Checking for updates:** when the Plugins page or the dialog **Get plugins** is opened, and at most once a day if at least one non-bundled plugin is installed. A setting turns this off.
 - **Updates are never installed without a click** in v1.
 - **Unlisted plugins** use the repository's latest release and the asset digest from GitHub's API ~~(P0-V3)~~.
   - **[H-37] The digest** is `sha256:` and 64 hex digits, seen in live answers. It can be `null`: GitHub added digests in June 2025, and a file from 2023 has none. Such a release is refused ("This release has no checksum").
@@ -1064,6 +1064,11 @@ The repository `quiet-visage/mpvx-plugins` holds one file per plugin, changed th
   - **[H-37] "Latest"** is GitHub's choice, which goes by the date of the commit, not by version. mpvx offers it as an update only if its version is higher than the installed one.
   - **[H-37] Limits:** without signing in, GitHub allows 60 API requests per hour and IP address. On `403` or `429` mpvx stops until `x-ratelimit-reset` or `Retry-After`, and says when to try again. It never retries by itself.
   - mpvx remembers the numeric repository ID and refuses updates if it changes, which protects against a renamed or deleted account being taken over.
+- **What GitHub says about a repository** (I-82) comes from `api.github.com/repos/<owner>/<name>`, only for repositories in the index.
+  - **When:** 300 ms after its plugin was selected, so arrow keys don't ask about every row they pass. If checking for updates is turned off, only after a click on **Load from GitHub**. GitHub can see which plugins somebody looks at.
+  - **Kept for 24 hours** (§11.5). If GitHub can't be asked, an older copy is shown.
+  - **The last 10 requests** that GitHub allows in an hour are left for installing.
+  - **The picture** comes from `avatars.githubusercontent.com` and nowhere else, as PNG or JPEG of at most 1 MiB.
 
 ### 11.5 Files
 
@@ -1075,6 +1080,7 @@ The repository `quiet-visage/mpvx-plugins` holds one file per plugin, changed th
 | `$XDG_CACHE_HOME/mpvx/plugins/<id>/data/` | The plugin's `/cache` |
 | `$XDG_CACHE_HOME/mpvx/plugins/<id>/mirror/` | The library mirror; not visible to the plugin |
 | `$XDG_CACHE_HOME/mpvx/plugins/<id>/subtitles/` | Subtitles of the open video (§10.7); not visible to the plugin |
+| `$XDG_CACHE_HOME/mpvx/repositories/` | What GitHub says about the plugins somebody looked at: `<owner>+<name>.json` and the picture |
 | `$XDG_RUNTIME_DIR/mpvx/<id>/` | Sockets. One subfolder per mpvx window. |
 
 `plugins.json` is written atomically and locked, because several mpvx windows can be open. Removing a plugin deletes its versions and cache, and asks whether to delete its state and secrets as well.
@@ -1088,8 +1094,13 @@ The repository `quiet-visage/mpvx-plugins` holds one file per plugin, changed th
 Replaces the **Cloud** page.
 
 - **Installed:** icon, name, version, one-line status, and a switch. Clicking a row opens the plugin's page.
-- **Available:** official plugins first, then other index entries, each with **Install**.
-- **Install from GitHub…** takes `owner/repo`.
+- ~~**Available:** official plugins first, then other index entries, each with **Install**.~~
+- ~~**Install from GitHub…** takes `owner/repo`.~~
+- **Get plugins…** opens a dialog (I-82):
+  - On top, a field for `owner/repo` with **Install…**.
+  - On the left, the plugins of the index in two groups, *Official plugins* and *Community plugins*, by name. Installed ones stay in the list, with a check mark.
+  - On the right, the selected plugin: name, ID, version, description, repository and **Install**. Below it, what GitHub says about the repository (§11.4): the owner's picture, name, description, stars, forks, open issues, language and the last push.
+  - Nothing is selected at first. Up and Down select; Esc and **Done** close it. The permissions dialog (§12.2) opens on top.
 
 | State | Status text |
 | :--- | :--- |
@@ -2439,5 +2450,6 @@ Where the code differs from the text above, this section is right.
 | I-79 | §18 | Before Drive saves `cloud-accounts.json`, it takes over what another window has changed, under a lock on the folder. It also looks once a minute (the built-in Drive: when its window gets focus). | Each window wrote its own copy. An account added in one window was lost when the other one saved. |
 | I-80 | §10.4, §17 | Dialogs, the consent dialog and the lists in Settings also show the plugin's ID, which is never shortened in a dialog. | Any plugin can choose the name of another one. |
 | I-81 | §8.3 | `Retry-After` is followed up to 30 s, like `retry_after_ms`. After that mpvx tries again, although the server asked for more. | Somebody is watching. The limit of 6 renewals ends it if the server still refuses. |
+| I-82 | §11.4, §12.1 | Plugins are found and installed in a dialog of its own, which also shows what GitHub says about a plugin's repository. | Wanted by the owner, after IINA's. The page is for what is installed; the stars and the last push help to choose. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.

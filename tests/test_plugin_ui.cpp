@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <string>
 #include <utility>
 #include <vector>
@@ -76,8 +77,13 @@ TEST_CASE("Plugins page: the list, and asking before something is installed", "[
     PluginsHarness h({});
     h.host->store.available = {{"a", "Plugin a", "Does things.", "owner/repo", "1.2.0", true}};
     h.ctrl->refresh();
-    REQUIRE(h.shows("Available"));
-    REQUIRE(h.shows("a · 1.2.0 · github.com/owner/repo"));
+    REQUIRE_FALSE(h.shows("Install"));
+    h.press("Get plugins…");
+    REQUIRE(h.shows("Select a plugin"));
+    h.press("Plugin a", Role::ListItem);
+    REQUIRE(h.shows("a · 1.2.0"));
+    REQUIRE(h.shows("Does things."));
+    h.host->calls.clear();
     h.press("Install");
     REQUIRE(h.host->calls == Calls{"install a"});
     REQUIRE(h.shows("Installing…"));
@@ -87,7 +93,7 @@ TEST_CASE("Plugins page: the list, and asking before something is installed", "[
     REQUIRE_FALSE(h.ui->global<PluginUi>().get_consent().open);  // the answer comes on another thread
     h.pump();
     REQUIRE(h.shows("Install Plugin a?"));
-    REQUIRE(h.find("a · 1.2.0 · github.com/owner/repo").size() == 2);  // also in the question
+    REQUIRE(h.shows("a · 1.2.0 · github.com/owner/repo"));
     REQUIRE(h.shows("See what is playing"));
     REQUIRE(h.shows("Use the internet"));
     REQUIRE_FALSE(h.shows("mpvx's developers haven't reviewed this plugin. Only continue if you trust its author."));
@@ -101,6 +107,184 @@ TEST_CASE("Plugins page: the list, and asking before something is installed", "[
     h.press_last("Install");
     REQUIRE(h.host->calls.back() == "approve 8");
     REQUIRE_FALSE(h.shows("Install Plugin a?"));
+
+    // It stays in the list, with the version that is installed.
+    h.host->views = {view("a", PluginState::Ready)};
+    h.host->store.installed = {{"a", "Plugin a", "Does things.", "owner/repo", "", true}};
+    h.host->store.available.clear();
+    h.ctrl->refresh();
+    REQUIRE(h.shows("a · 1.0.0"));
+    REQUIRE(h.shows("Installed"));
+    REQUIRE(h.ui->global<PluginUi>().get_store_index() == 0);
+    h.press("Done");
+    REQUIRE_FALSE(h.shows("Installed"));
+}
+
+TEST_CASE("Get plugins: groups, and what GitHub says about the selected one", "[ui][plugin]") {
+    PluginsHarness h({view("m", PluginState::Ready)});
+    h.host->store.available = {{"b", "beta", "", "o/b", "1.0.0", false}, {"a", "Alpha", "", "o/a", "1.0.0", false}, {"z", "Zeta", "", "o/z", "1.0.0", true}};
+    h.host->store.installed = {{"m", "Mid", "", "o/m", "", true}};
+    const auto& g = h.ui->global<PluginUi>();
+    h.ctrl->refresh();
+    h.press("Get plugins…");
+    std::vector<std::string> names, headings;
+    for (std::size_t i = 0; i < g.get_store()->row_count(); ++i) {
+        const AvailablePlugin row = *g.get_store()->row_data(i);
+        names.emplace_back(row.name);
+        headings.emplace_back(row.heading);
+        REQUIRE(row.installed == (i == 0));
+    }
+    REQUIRE(names == Calls{"Mid", "Zeta", "Alpha", "beta"});
+    REQUIRE(headings == Calls{"Official plugins", "", "Community plugins", ""});
+
+    // A short list is at the top too.
+    REQUIRE(h.find("Official plugins").at(0).absolute_position().y - h.find("Or choose one of the available plugins").at(0).absolute_position().y < 50);
+
+    // Opening it tells GitHub nothing, and neither do rows that the arrow keys only pass.
+    const auto key_press = [&](const slint::SharedString& k) {
+        h.ui->window().dispatch_key_press_event(k);
+        h.ui->window().dispatch_key_release_event(k);
+    };
+    const auto wait = [](int ms) { slint::cbindgen_private::slint_mock_elapsed_time(static_cast<std::uint64_t>(ms)); };
+    const slint::SharedString down(slint::platform::key_codes::DownArrow);
+    const slint::SharedString up(slint::platform::key_codes::UpArrow);
+    wait(1000);
+    REQUIRE(h.host->calls == Calls{"refresh"});
+    for (int i = 0; i < 6; ++i) key_press(down);
+    REQUIRE(g.get_store_index() == 3);
+    key_press(up);
+    REQUIRE(g.get_store_index() == 2);
+    REQUIRE(h.shows("Loading…"));
+    REQUIRE(h.host->calls == Calls{"refresh"});
+    wait(400);
+    REQUIRE(h.host->calls == Calls{"refresh", "repository o/a"});
+    h.press("github.com/o/a");
+    REQUIRE(h.opened == Calls{"https://github.com/o/a"});
+
+    // An answer about another plugin isn't shown.
+    h.press("beta", Role::ListItem);
+    wait(400);
+    REQUIRE(h.host->calls.back() == "repository o/b");
+    plugin::RepositoryInfo info;
+    info.name = "a-repo";
+    info.owner = "o";
+    h.host->repository_questions.at(0)(info);
+    h.pump();
+    REQUIRE_FALSE(h.shows("a-repo"));
+    info.name = "b-repo";
+    info.description = "From GitHub";
+    info.language = "C++";
+    info.stars = 12'345;
+    info.forks = 2;
+    info.issues = 0;
+    info.updated = std::chrono::sys_days(std::chrono::year(2026) / 7 / 4);
+    h.host->repository_questions.at(1)(info);
+    REQUIRE_FALSE(h.shows("b-repo"));  // the answer comes on another thread
+    h.pump();
+    for (const char* text : {"b-repo", "From GitHub", "C++", "12.3k stars", "2 forks", "0 open issues and pull requests", "Updated on Jul 4, 2026"}) {
+        INFO(text);
+        REQUIRE(h.shows(text));
+    }
+    h.ctrl->refresh();
+    REQUIRE(h.shows("b-repo"));
+
+    h.press("Zeta", Role::ListItem);
+    REQUIRE_FALSE(h.shows("b-repo"));
+    wait(400);
+    h.host->repository_questions.at(2)(std::unexpected(failure(plugin::ErrorCode::NotNow, "The server can't be reached.")));
+    h.pump();
+    REQUIRE(h.shows("The server can't be reached."));
+
+    // The list changes while one of its plugins is selected.
+    h.host->store.available.erase(h.host->store.available.begin());
+    h.ctrl->refresh();
+    REQUIRE(g.get_store_index() == 1);
+    REQUIRE(h.shows("The server can't be reached."));
+    h.host->store.available.clear();
+    h.ctrl->refresh();
+    REQUIRE(g.get_store_index() == -1);
+    REQUIRE(h.shows("Select a plugin"));
+
+    key_press(slint::SharedString(slint::platform::key_codes::Escape));
+    REQUIRE_FALSE(g.get_store_open());
+    REQUIRE(h.ui->get_settings_open());
+}
+
+TEST_CASE("Get plugins: nothing is asked by itself with the updates check turned off", "[ui][plugin]") {
+    PluginsHarness h({});
+    Config quiet = h.store->config();
+    quiet.plugins.check_updates = false;
+    h.store->replace(quiet);
+    h.host->store.available = {{"a", "Plugin a", "", "o/a", "1.0.0", false}};
+    h.ctrl->refresh();
+    h.press("Get plugins…");
+    h.press("Plugin a", Role::ListItem);
+    slint::cbindgen_private::slint_mock_elapsed_time(1000);
+    REQUIRE(h.host->calls.empty());
+    h.press("Load from GitHub");
+    REQUIRE(h.host->calls == Calls{"repository o/a"});
+    REQUIRE_FALSE(h.shows("Load from GitHub"));
+}
+
+TEST_CASE("Get plugins: the keyboard, errors, and what closes it", "[ui][plugin]") {
+    PluginsHarness h({});
+    const auto& g = h.ui->global<PluginUi>();
+    const auto key_press = [&](const slint::SharedString& k) {
+        h.ui->window().dispatch_key_press_event(k);
+        h.ui->window().dispatch_key_release_event(k);
+        h.pump();
+    };
+    const auto settle = [&] {
+        slint::cbindgen_private::slint_mock_elapsed_time(500);
+        h.pump();
+    };
+    const slint::SharedString escape(slint::platform::key_codes::Escape);
+    h.press("Get plugins…");
+    settle();
+    REQUIRE(h.shows("There are no plugins to choose from yet."));
+    h.host->store.problem = "The list of plugins isn't signed by mpvx's developers.";
+    h.ctrl->refresh();
+    REQUIRE(h.shows("The list of plugins isn't signed by mpvx's developers."));
+
+    // It begins in the field for a repository.
+    for (const char* c : {"o", "/", "r"}) key_press(c);
+    key_press(slint::SharedString(slint::platform::key_codes::Return));
+    REQUIRE(h.host->calls.back() == "install from o/r");
+    h.host->questions.at(0)(consent(1, "a"));
+    h.pump();
+    settle();
+    REQUIRE(h.shows("Install Plugin a?"));
+    key_press(escape);  // only the question on top
+    settle();
+    REQUIRE(h.host->calls.back() == "discard 1");
+    REQUIRE(g.get_store_open());
+    REQUIRE_FALSE(h.shows("Install Plugin a?"));
+
+    g.invoke_install_from("o/none");
+    h.host->questions.at(1)(std::unexpected(failure(plugin::ErrorCode::NotFound, "There is no such repository.")));
+    h.pump();
+    REQUIRE(h.find("There is no such repository.").size() == 2);  // here, and on the page below
+    REQUIRE(h.notices.empty());
+
+    // The keyboard goes back to the dialog, and then to Settings.
+    key_press(escape);
+    settle();
+    REQUIRE_FALSE(g.get_store_open());
+    REQUIRE(h.ui->get_settings_open());
+    key_press(escape);
+    settle();
+    REQUIRE_FALSE(h.ui->get_settings_open());
+
+    h.settings->open(SettingsPage::Plugins);
+    settle();
+    h.press("Get plugins…");
+    h.ui->invoke_settings_closed();
+    settle();
+    REQUIRE_FALSE(g.get_store_open());
+    h.settings->open(SettingsPage::Plugins);
+    h.press("Get plugins…");
+    h.ctrl->install_plugin("a");  // from the banner over the library
+    REQUIRE_FALSE(g.get_store_open());
 }
 
 TEST_CASE("Plugins page: a plugin from GitHub that nobody reviewed", "[ui][plugin]") {
@@ -150,11 +334,16 @@ TEST_CASE("Plugins page: the list is only loaded when the user wants it", "[ui][
     PluginsHarness h({});
     h.ctrl->page_opened();
     REQUIRE(h.host->calls == Calls{"refresh"});
+    h.press("Get plugins…");
+    REQUIRE(h.host->calls == Calls{"refresh", "refresh"});  // the host doesn't download it twice
     REQUIRE_FALSE(h.shows("Load the list"));
+    h.press("Done");
+    h.host->calls = {"refresh"};
     Config quiet = h.store->config();
     quiet.plugins.check_updates = false;
     h.store->replace(quiet);
     h.ctrl->page_opened();
+    h.press("Get plugins…");
     REQUIRE(h.host->calls.size() == 1);
     h.press("Load the list");
     REQUIRE(h.host->calls == Calls{"refresh", "refresh"});

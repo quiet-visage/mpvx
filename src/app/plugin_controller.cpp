@@ -4,6 +4,7 @@
 #include "snap.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <format>
 #include <ranges>
 #include <utility>
@@ -41,6 +42,35 @@ std::string about(std::string_view id, std::string_view version, std::string_vie
     if (!author.empty()) out += std::format(" · by {}", author);
     if (!repo.empty()) out += std::format(" · github.com/{}", repo);
     return out;
+}
+
+// 1234 → "1234", 12345 → "12.3k"
+std::string compact(std::uint64_t n) {
+    if (n < 10'000) return std::to_string(n);
+    const bool millions = n >= 1'000'000;
+    const std::uint64_t tenths = n / (millions ? 100'000 : 100);
+    return std::format("{}.{}{}", tenths / 10, tenths % 10, millions ? "M" : "k");
+}
+
+RepositoryCard card_of(const plugin::RepositoryInfo& r) {
+    RepositoryCard c{};
+    c.name = shared(r.name);
+    c.owner = shared(r.owner);
+    c.initial = shared(r.owner.substr(0, 1));
+    c.description = shared(r.description);
+    c.language = shared(r.language);
+    c.stars = shared(compact(r.stars));
+    c.forks = shared(compact(r.forks));
+    c.issues = shared(compact(r.issues));
+    if (r.updated) {
+        const std::chrono::year_month_day day{std::chrono::floor<std::chrono::days>(*r.updated)};
+        c.updated = shared(std::format("Updated on {:%b} {}, {}", day.month(), static_cast<unsigned>(day.day()), static_cast<int>(day.year())));
+    }
+    if (!r.avatar.empty()) {
+        c.avatar = slint::Image::load_from_path(shared(r.avatar.string()));
+        c.has_avatar = c.avatar.size().width > 0;
+    }
+    return c;
 }
 
 std::vector<PluginPermission> permission_rows(const std::vector<plugin::PermissionLine>& lines) {
@@ -138,7 +168,14 @@ void PluginController::wire(const MainWindow& ui) {
     using Self = PluginController;
     using Text = slint::SharedString;
     g.on_open_page(with([](Self& s, const Text& id) { s.open_page(std::string(id)); }));
+    g.on_open_store(with([](Self& s) { s.open_store(); }));
+    g.on_close_store(with([](Self& s) { s.close_store(); }));
     g.on_load_store(with([](Self& s) { s.host_->refresh_catalog(); }));
+    g.on_select_plugin(with([](Self& s, int index) { s.select_plugin(index); }));
+    g.on_load_repository(with([](Self& s) { s.load_repository(); }));
+    g.on_open_repository(with([](Self& s) {
+        if (!s.store_repo_.empty() && s.hooks_.open_url) s.hooks_.open_url("https://github.com/" + s.store_repo_);
+    }));
     g.on_install(with([](Self& s, const Text& id) {
         s.begin(std::string(id));
         s.host_->install(id, s.answer_for(std::string(id)));
@@ -200,6 +237,7 @@ void PluginController::open_page(std::string id) {
 }
 
 void PluginController::show(const std::string& id) {
+    close_store();
     if (hooks_.open_settings) hooks_.open_settings();
     open_page(id);
 }
@@ -214,6 +252,67 @@ void PluginController::page_opened() {
     error_.clear();
     if (store_->config().plugins.check_updates) host_->refresh_catalog();
     refresh();
+}
+
+// --- The store --------------------------------------------------------------------------------
+
+void PluginController::open_store() {
+    const auto ui = ui_.lock();
+    if (!ui) return;
+    error_.clear();
+    (*ui)->global<PluginUi>().set_store_open(true);
+    if (store_->config().plugins.check_updates) host_->refresh_catalog();  // it may have failed when the page was opened
+    refresh();
+}
+
+void PluginController::close_store() {
+    store_id_.clear();
+    show_repository({});
+    if (const auto ui = ui_.lock()) (*ui)->global<PluginUi>().set_store_open(false);
+    refresh();
+}
+
+// GitHub sees which plugins are looked at. So nothing is asked for one that arrow keys only pass, nor at all if the
+// user doesn't want mpvx to ask by itself.
+void PluginController::select_plugin(int index) {
+    if (index < 0 || static_cast<std::size_t>(index) >= available_->row_count()) return;
+    const std::string id(available_->row_data(static_cast<std::size_t>(index))->id);
+    if (id == store_id_) return;
+    store_id_ = id;
+    refresh();
+    RepositoryCard card{};
+    if (store_->config().plugins.check_updates) {
+        card.status = "Loading…";
+        show_repository(card);
+        repository_timer_.start(slint::TimerMode::SingleShot, std::chrono::milliseconds(300), [this] { load_repository(); });
+    } else {
+        card.asks = true;
+        show_repository(card);
+    }
+}
+
+void PluginController::load_repository() {
+    if (store_repo_.empty()) return;
+    RepositoryCard waiting{};
+    waiting.status = "Loading…";
+    show_repository(waiting);
+    host_->repository_info(store_repo_, [weak = weak_from_this(), number = repository_asked_](plugin::Result<plugin::RepositoryInfo> r) {
+        slint::invoke_from_event_loop([weak, number, r = std::move(r)] {
+            const auto s = weak.lock();
+            if (!s || number != s->repository_asked_) return;
+            RepositoryCard card{};
+            if (r) card = card_of(*r);
+            else card.status = shared(r.error().user_message);
+            s->show_repository(card);
+        });
+    });
+}
+
+// Also forgets what is still being asked.
+void PluginController::show_repository(RepositoryCard card) {
+    ++repository_asked_;
+    repository_timer_.stop();
+    if (const auto ui = ui_.lock()) (*ui)->global<PluginUi>().set_repository(card);
 }
 
 // --- Installing -------------------------------------------------------------------------------
@@ -415,7 +514,7 @@ void PluginController::refresh() {
     g.set_error(shared(error_));
     g.set_repo_busy(busy_.contains(""));
     refresh_details(**ui, views);
-    refresh_store(**ui);
+    refresh_store(**ui, views);
     refresh_commands(views);
     pages_.show_rail(g, views, page_id_);
     pages_.show_page(g, page_ ? &*page_ : nullptr);
@@ -515,15 +614,51 @@ void PluginController::refresh_details(const MainWindow& ui, const std::vector<P
     g.set_details(d);
 }
 
-void PluginController::refresh_store(const MainWindow& ui) {
+void PluginController::refresh_store(const MainWindow& ui, const std::vector<PluginView>& views) {
     const plugin::Catalog catalog = host_->catalog();
+    std::vector<plugin::CatalogEntry> entries = catalog.available;
+    entries.append_range(catalog.installed);
+    const auto lower = [](std::string text) {
+        std::ranges::transform(text, text.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; });
+        return text;
+    };
+    std::ranges::stable_sort(entries, {}, [&](const plugin::CatalogEntry& e) { return std::pair(!e.official, lower(e.name)); });
     std::vector<AvailablePlugin> rows;
-    for (const plugin::CatalogEntry& e : catalog.available) {
-        rows.push_back({shared(e.id), shared(e.name), shared(e.description), shared(about(e.id, e.version, "", e.repo)), e.official, busy_.contains(e.id)});
+    int headings = 0;
+    int selected = -1;
+    for (const plugin::CatalogEntry& e : entries) {
+        AvailablePlugin r{};
+        r.id = shared(e.id);
+        r.name = shared(e.name);
+        r.description = shared(e.description);
+        r.repo = shared(e.repo);
+        r.busy = busy_.contains(e.id);
+        r.installed = std::ranges::contains(catalog.installed, e.id, &plugin::CatalogEntry::id);
+        const auto view = std::ranges::find(views, e.id, &PluginView::id);
+        r.version = shared(r.installed ? view == views.end() ? std::string() : view->version : e.version);
+        if (rows.empty() || e.official != entries[rows.size() - 1].official) {
+            r.heading = e.official ? "Official plugins" : "Community plugins";
+            ++headings;
+        }
+        r.headings = headings;
+        if (e.id == store_id_) {
+            selected = static_cast<int>(rows.size());
+            store_repo_ = e.repo;
+        }
+        rows.push_back(std::move(r));
     }
+    const bool gone = selected < 0 && !store_id_.empty();
+    if (selected < 0) {
+        store_id_.clear();
+        store_repo_.clear();
+    }
+    const PluginUi& g = ui.global<PluginUi>();
+    if (rows.size() < available_->row_count()) g.set_store_index(-1);  // before the row that it means is gone
     update_rows(*available_, std::move(rows));
-    ui.global<PluginUi>().set_store_status(catalog.loading && catalog.available.empty() ? "Loading the list…" : shared(catalog.problem));
-    ui.global<PluginUi>().set_store_asks(!store_->config().plugins.check_updates && !catalog.loading && catalog.available.empty());
+    g.set_store_index(selected);
+    if (gone) show_repository({});
+    g.set_store_status(catalog.loading && entries.empty() ? "Loading the list…" : shared(catalog.problem));
+    g.set_store_asks(!store_->config().plugins.check_updates && !catalog.loading && entries.empty());
 }
 
 std::string PluginController::summary() const {

@@ -39,13 +39,34 @@ export struct PluginDetails {
     sites: [string],         // whose sign-in in the browser it may use
 }
 
+// A plugin on the list of plugins.
 export struct AvailablePlugin {
     id: string,
     name: string,
     description: string,
-    detail: string,          // "1.0.0 · github.com/owner/repo"
-    official: bool,
+    version: string,         // the installed one, or the one that would be installed
+    repo: string,            // "owner/repo"
+    heading: string,         // the heading above this row; "" = none
+    headings: int,           // how many there are down to this row
+    installed: bool,
     busy: bool,
+}
+
+// What GitHub says about the repository of the selected plugin (§11.4).
+export struct RepositoryCard {
+    name: string,            // "" = nothing to show
+    owner: string,
+    description: string,
+    stars: string,
+    forks: string,
+    issues: string,
+    language: string,
+    updated: string,         // "Updated on Jul 4, 2026"
+    avatar: image,
+    has-avatar: bool,
+    initial: string,         // in place of the picture
+    status: string,          // "Loading…", or why there is nothing
+    asks: bool,              // it is only loaded when the user wants it
 }
 
 export struct PluginConsent {
@@ -145,7 +166,11 @@ export global PluginUi {
     in property <string> log-name;
     in property <string> log;
     in property <PluginDetails> details;
+    // The dialog with the list of plugins
+    in-out property <bool> store-open: false;
     in property <[AvailablePlugin]> store;
+    in property <int> store-index: -1;     // the selected one; -1 = none
+    in property <RepositoryCard> repository;
     in property <string> store-status;     // "Loading…", or why there is no list
     in property <bool> store-asks;         // the list is only loaded when the user wants it
     in property <PluginConsent> consent;
@@ -156,7 +181,12 @@ export global PluginUi {
     callback restart(id: string);
     callback show-log(id: string);         // "" closes it
     callback open-page(id: string);        // "" goes back to the list
+    callback open-store();
+    callback close-store();
     callback load-store();
+    callback select-plugin(index: int);    // in the store
+    callback load-repository();
+    callback open-repository();            // in the browser
     callback install(id: string);          // from the list; also an update
     callback install-from(repo: string);
     callback review(id: string);

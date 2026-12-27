@@ -88,6 +88,7 @@ if(MPVX_ENABLE_PLUGINS)
         test_plugin_media_access.cpp
         test_plugin_mcp.cpp
         test_plugin_packages.cpp
+        test_plugin_pictures.cpp
         test_plugin_player.cpp
         test_plugin_process.cpp
         test_plugin_registry.cpp
