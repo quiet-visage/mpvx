@@ -138,6 +138,11 @@ struct Fixture {
             return std::ranges::any_of(notices, [&](const std::string& n) { return n.contains(text); });
         });
     }
+    Result<RepositoryInfo> repository(std::string_view repo = "o/foo") {
+        std::promise<Result<RepositoryInfo>> p;
+        host->repository_info(repo, [&p](Result<RepositoryInfo> r) { p.set_value(std::move(r)); });
+        return p.get_future().get();
+    }
     using Asked = Result<std::optional<Consent>>;
     Asked ask(const std::function<void(PluginHost::ConsentAnswer)>& how) {
         std::promise<Asked> p;
@@ -173,6 +178,7 @@ TEST_CASE("Install: from the list, update, update with more permissions, and rem
     f.refresh();
     REQUIRE(f.host->catalog().available.size() == 1);
     REQUIRE(f.host->catalog().available[0].official);
+    REQUIRE(f.host->catalog().installed.empty());
     const auto typed = f.ask([&](auto a) { f.host->install_unlisted("O/Foo", a); });  // the same to GitHub
     REQUIRE((*typed)->origin == PluginOrigin::Index);
     f.host->discard((*typed)->ticket);
@@ -190,6 +196,8 @@ TEST_CASE("Install: from the list, update, update with more permissions, and rem
     REQUIRE(f.view().origin == PluginOrigin::Index);
     REQUIRE(f.view().isolated);
     REQUIRE(f.host->catalog().available.empty());
+    REQUIRE(f.host->catalog().installed.size() == 1);
+    REQUIRE(f.host->catalog().installed[0].official);
     REQUIRE_FALSE(f.approve(asked));  // once
     REQUIRE(*f.install() == std::nullopt);  // E-73: nothing to do
 
@@ -220,6 +228,68 @@ TEST_CASE("Install: from the list, update, update with more permissions, and rem
     REQUIRE(wait_until([&] { return f.host->plugins().empty() && !fs::exists(f.options.data_dir / "plugins/foo"); }));
     REQUIRE(wait_until([&] { return !fs::exists(f.options.state_dir / "plugins/foo"); }));
     REQUIRE(f.host->catalog().available.size() == 1);
+    REQUIRE(f.host->catalog().installed.empty());
+}
+
+TEST_CASE("Install: what GitHub says about a plugin's repository", "[plugin][install]") {
+    Fixture f;
+    f.publish("1.0.0");
+    const std::string api = "https://api.github.com/repos/o/foo";
+    const std::string avatar = "https://avatars.githubusercontent.com/u/1?v=4";
+    const std::string png = "\x89PNG\r\n\x1a\n...";
+    const auto reply = [&](int stars, std::string_view picture) {
+        return std::format(R"({{"name":"foo","owner":{{"login":"o","avatar_url":"{}"}},"stargazers_count":{}}})", picture, stars);
+    };
+    const fs::path copy = f.options.cache_dir / "repositories/o+foo.json";
+    const auto age = [&] { fs::last_write_time(copy, fs::last_write_time(copy) - 25h); };
+    f.github.set(api, {200, reply(1, avatar), {}});
+    f.github.set(avatar + "&s=96", {200, png, {}});
+
+    // Nothing without the list, and nothing that isn't on it.
+    f.start();
+    REQUIRE_FALSE(f.repository());
+    f.refresh();
+    REQUIRE_FALSE(f.repository("o/other"));
+    REQUIRE(f.github.requests("api.github.com") == 0);
+
+    const auto first = f.repository("O/Foo");  // the same to GitHub
+    REQUIRE(first);
+    REQUIRE(first->stars == 1);
+    REQUIRE(first->avatar == f.options.cache_dir / "repositories/o+foo.png");
+    REQUIRE(read_text(first->avatar) == png);
+
+    // Kept for a day, also by the next mpvx.
+    f.refresh();
+    REQUIRE(f.repository()->stars == 1);
+    REQUIRE(f.github.requests("api.github.com") == 1);
+    age();
+    f.github.set(api, {200, reply(2, "https://example.org/a.png"), {}});
+    REQUIRE(f.repository()->stars == 2);
+    REQUIRE(f.github.requests("example.org") == 0);
+    REQUIRE(f.github.requests("api.github.com") == 2);
+
+    // The old copy is better than nothing.
+    age();
+    f.github.set(api, {0, "", {}});
+    REQUIRE(f.repository()->stars == 2);
+    fs::remove(copy);
+    REQUIRE(f.repository().error().user_message == "The server can't be reached.");
+    f.github.set(api, {404, "", {}});
+    REQUIRE(f.repository().error().user_message == "There is no such repository on GitHub.");
+    f.github.set(api, {200, "<html>", {}});
+    REQUIRE(f.repository().error().user_message == "GitHub's answer can't be read.");
+    REQUIRE_FALSE(fs::exists(copy));
+
+    // The last requests of the hour are for installing.
+    const auto in_an_hour = std::to_string(std::chrono::duration_cast<std::chrono::seconds>((std::chrono::system_clock::now() + 1h).time_since_epoch()).count());
+    f.github.set(api, {200, reply(3, avatar), {{"x-ratelimit-remaining", "9"}, {"x-ratelimit-reset", in_an_hour}}});
+    REQUIRE(f.repository()->stars == 3);
+    age();
+    const int before = f.github.requests("api.github.com");
+    REQUIRE(f.repository()->stars == 3);
+    fs::remove(copy);
+    REQUIRE(f.repository().error().user_message.starts_with("GitHub allows only a limited number of requests per hour."));
+    REQUIRE(f.github.requests("api.github.com") == before);
 }
 
 TEST_CASE("Install: a version that doesn't start is undone", "[plugin][install]") {

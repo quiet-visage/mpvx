@@ -74,6 +74,11 @@ struct Release {
     std::vector<Asset> assets;  // sha256 is "" where GitHub has no digest
 };
 [[nodiscard]] std::expected<Release, InstallError> read_release(std::string_view json);  // GitHub's /releases/latest
+struct Repository {
+    RepositoryInfo info;     // without the picture
+    std::string avatar_url;  // on GitHub's own server; "" = none
+};
+[[nodiscard]] std::expected<Repository, InstallError> read_repository(std::string_view json);  // GitHub's /repos/<owner>/<name>
 // The one for this platform, else the one for any. None or several is an error.
 [[nodiscard]] std::expected<Asset, InstallError> pick_unlisted_asset(const std::vector<Asset>& assets, std::string_view platform);
 [[nodiscard]] std::optional<std::string> parse_digest(std::string_view digest);  // "sha256:<64 hex>" → lowercase hex

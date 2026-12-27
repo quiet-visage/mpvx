@@ -47,6 +47,9 @@ public:
     };
     [[nodiscard]] Installed<Unlisted> latest_release(const std::string& repo, std::string_view platform);
 
+    // From the copy in `folder` if it is less than a day old, or if GitHub can't be asked now.
+    [[nodiscard]] Installed<RepositoryInfo> repository(const std::string& repo, const std::filesystem::path& folder);
+
     // Into `file`, which is only complete if this succeeds.
     [[nodiscard]] Installed<void> package(const Asset& asset, const std::filesystem::path& file) const;
 
@@ -57,6 +60,8 @@ private:
     std::vector<PublicKey> keys_;
     std::filesystem::path copy_;
     std::chrono::system_clock::time_point api_blocked_until_;
+    std::int64_t api_left_{60};  // requests that GitHub still allows until api_reset_
+    std::chrono::system_clock::time_point api_reset_;
 };
 
 } // namespace mpvx::plugin

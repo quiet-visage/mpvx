@@ -256,6 +256,14 @@ struct Catalog {
     bool loading{false};
     std::string problem;                  // why the list isn't there or is old
     std::vector<CatalogEntry> available;  // not installed yet, official ones first
+    std::vector<CatalogEntry> installed;  // the others. `version` is "": plugins() has it.
+};
+// What GitHub says about the repository of a plugin on the list (§11.4).
+struct RepositoryInfo {
+    std::string name, owner, description, language;  // the last two can be ""
+    std::uint64_t stars{0}, forks{0}, issues{0};     // GitHub counts pull requests as issues
+    std::optional<std::chrono::sys_seconds> updated;  // the last push
+    std::filesystem::path avatar;                    // a picture of the owner; "" = none
 };
 
 // Where a command was chosen (§5.6). Empty strings are left out.
@@ -427,6 +435,10 @@ public:
     // --- Installing (§11.4). Answers come on T9, exactly once ---
     [[nodiscard]] virtual Catalog catalog() const = 0;
     virtual void refresh_catalog() = 0;  // when the Plugins page is opened
+    // "owner/repo" of a plugin on the list. From GitHub if mpvx hasn't asked for a day. A newer question
+    // cancels one that hasn't begun: only one plugin's details are open.
+    using RepositoryAnswer = std::function<void(Result<RepositoryInfo>)>;
+    virtual void repository_info(std::string_view repo, RepositoryAnswer answer) = 0;
     // nullopt: there was nothing to ask, and it is installed.
     using ConsentAnswer = std::function<void(Result<std::optional<Consent>>)>;
     virtual void install(std::string_view id, ConsentAnswer answer) = 0;           // from the list; also an update

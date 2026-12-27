@@ -55,6 +55,10 @@ struct FakeHost : plugin::PluginHost {
 
     plugin::Catalog catalog() const override { return store; }
     void refresh_catalog() override { calls.emplace_back("refresh"); }
+    void repository_info(std::string_view repo, RepositoryAnswer answer) override {
+        calls.push_back("repository " + std::string(repo));
+        repository_questions.push_back(std::move(answer));
+    }
     void install(std::string_view id, ConsentAnswer answer) override { ask("install " + std::string(id), std::move(answer)); }
     void install_unlisted(std::string_view repo, ConsentAnswer answer) override { ask("install from " + std::string(repo), std::move(answer)); }
     void review(std::string_view id, ConsentAnswer answer) override { ask("review " + std::string(id), std::move(answer)); }
@@ -103,6 +107,7 @@ struct FakeHost : plugin::PluginHost {
     std::optional<plugin::Error> stream_error;
     std::vector<LinkAnswer> links;
     plugin::Catalog store;
+    std::vector<RepositoryAnswer> repository_questions;
     std::map<std::string, plugin::PluginSettings> settings;
     std::vector<Answer> answers;           // of commands and approvals, not called yet
     std::vector<plugin::CommandContext> contexts;  // of commands

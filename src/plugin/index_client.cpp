@@ -34,6 +34,9 @@ constexpr std::size_t kMaxApiReply = 4u << 20;
 constexpr auto kIndexTimeout = 15s;
 constexpr auto kPackageTimeout = 10min;
 constexpr auto kApiPause = 60s;  // when GitHub refuses without saying for how long
+constexpr std::int64_t kReserve = 10;  // requests that are kept for installing, which takes two
+constexpr auto kRepositoryAge = 24h;
+constexpr std::size_t kMaxAvatar = 1u << 20;
 
 [[nodiscard]] std::string read_file(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
@@ -45,6 +48,19 @@ constexpr auto kApiPause = 60s;  // when GitHub refuses without saying for how l
     const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
     if (ec != std::errc() || end != s.data() + s.size() || v < 0) return std::nullopt;
     return v;
+}
+
+[[nodiscard]] std::unexpected<InstallFailure> rate_limited(std::chrono::system_clock::duration wait) {
+    const auto minutes = std::chrono::ceil<std::chrono::minutes>(wait).count();
+    return std::unexpected(InstallFailure{InstallError::RateLimited, std::format("GitHub allows only a limited number of requests per hour. Try again in {}.",
+                                                                                 minutes <= 1 ? "a minute" : std::format("{} minutes", minutes))});
+}
+
+// The end of its file's name, by which it is decoded; "" = it isn't one that mpvx shows.
+[[nodiscard]] std::string_view picture_type(std::string_view bytes) {
+    if (bytes.starts_with("\x89PNG\r\n\x1a\n")) return ".png";
+    if (bytes.starts_with("\xff\xd8\xff")) return ".jpg";
+    return "";
 }
 
 class Sha256 {
@@ -142,21 +158,64 @@ Installed<std::string> IndexClient::api(const std::string& path) {
             body += part;
             return body.size() <= kMaxApiReply;
         });
+        const auto reset = number(r.header("x-ratelimit-reset"));
+        if (const auto left = number(r.header("x-ratelimit-remaining")); left && reset) {
+            api_left_ = *left;
+            api_reset_ = std::min<std::chrono::system_clock::time_point>(std::chrono::sys_seconds(std::chrono::seconds(std::min<std::int64_t>(*reset, 1LL << 33))), now + 24h);
+        }
         if (r.status >= 200 && r.status <= 299) return body;
         if (r.status == 404) return install_failure(InstallError::NoRelease);
         if (r.status != 403 && r.status != 429) return install_failure(InstallError::Offline);
         api_blocked_until_ = now + kApiPause;
         if (const auto wait = number(r.header("retry-after"))) {
             api_blocked_until_ = now + std::chrono::seconds(std::min<std::int64_t>(*wait, 86'400));
-        } else if (const auto reset = number(r.header("x-ratelimit-reset"))) {
-            const std::chrono::sys_seconds at{std::chrono::seconds(*reset)};
+        } else if (reset) {
+            const std::chrono::sys_seconds at{std::chrono::seconds(std::min<std::int64_t>(*reset, 1LL << 33))};
             api_blocked_until_ = std::clamp<std::chrono::system_clock::time_point>(at, now + 1s, now + 24h);
         }
     }
-    InstallFailure f{InstallError::RateLimited, std::string(install_error_text(InstallError::RateLimited))};
-    const auto minutes = std::chrono::ceil<std::chrono::minutes>(api_blocked_until_ - now).count();
-    f.text = std::format("GitHub allows only a limited number of requests per hour. Try again in {}.", minutes == 1 ? "a minute" : std::format("{} minutes", minutes));
-    return std::unexpected(std::move(f));
+    return rate_limited(api_blocked_until_ - now);
+}
+
+// The copy is GitHub's own answer, and the picture beside it.
+Installed<RepositoryInfo> IndexClient::repository(const std::string& repo, const fs::path& folder) {
+    const auto unreadable = [] { return std::unexpected(InstallFailure{InstallError::BadIndex, "GitHub's answer can't be read."}); };
+    if (!is_repository(repo)) return unreadable();
+    std::string base = repo;
+    std::ranges::transform(base, base.begin(), [](char c) { return c == '/' ? '+' : c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; });
+    const fs::path file = folder / (base + ".json");
+    const auto picture = [&](std::string_view type) { return folder / std::format("{}{}", base, type); };
+    const auto with_picture = [&](RepositoryInfo info) {
+        std::error_code ec;
+        for (const std::string_view type : {".png", ".jpg"}) {
+            if (fs::exists(picture(type), ec)) info.avatar = picture(type);
+        }
+        return info;
+    };
+
+    const auto copy = read_repository(read_file(file));
+    std::error_code ec;
+    const auto written = fs::last_write_time(file, ec);
+    const auto age = fs::file_time_type::clock::now() - written;
+    if (copy && !ec && age >= 0s && age < kRepositoryAge) return with_picture(copy->info);
+
+    const auto now = std::chrono::system_clock::now();
+    const auto text = api_left_ < kReserve && now < api_reset_ ? Installed<std::string>(rate_limited(api_reset_ - now)) : api(repo);
+    if (!text) {
+        if (copy) return with_picture(copy->info);
+        if (text.error().error == InstallError::NoRelease) return std::unexpected(InstallFailure{InstallError::NoRelease, "There is no such repository on GitHub."});
+        return std::unexpected(text.error());
+    }
+    const auto fresh = read_repository(*text);
+    if (!fresh) return unreadable();
+    if (!fresh->avatar_url.empty()) {
+        const std::string url = fresh->avatar_url + (fresh->avatar_url.contains('?') ? "&s=96" : "?s=96");
+        const auto bytes = get(url, kMaxAvatar);
+        const std::string_view type = bytes ? picture_type(*bytes) : "";
+        if (!type.empty() && write_file_atomic(picture(type), *bytes, false)) fs::remove(picture(type == ".png" ? ".jpg" : ".png"), ec);
+    }
+    (void)write_file_atomic(file, *text, false);
+    return with_picture(fresh->info);
 }
 
 Installed<IndexClient::Unlisted> IndexClient::latest_release(const std::string& repo, std::string_view platform) {

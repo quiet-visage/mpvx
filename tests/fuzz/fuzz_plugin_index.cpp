@@ -37,6 +37,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         const auto asset = pick_unlisted_asset(release->assets, "linux-x86_64");
         FUZZ_ASSERT(!asset || asset->sha256.empty() || is_hash(asset->sha256));
     }
+    if (const auto repository = read_repository(text)) {
+        FUZZ_ASSERT(is_repository(repository->info.owner + "/" + repository->info.name));
+        FUZZ_ASSERT(repository->avatar_url.empty() || repository->avatar_url.starts_with("https://avatars.githubusercontent.com/"));
+    }
     if (const auto digest = parse_digest(text)) FUZZ_ASSERT(is_hash(*digest));
     return 0;
 }

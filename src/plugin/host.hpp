@@ -74,6 +74,7 @@ public:
     void run_command(std::string_view id, std::string command, CommandContext context, Answer answer) override;
     [[nodiscard]] Catalog catalog() const override;
     void refresh_catalog() override;
+    void repository_info(std::string_view repo, RepositoryAnswer answer) override;
     void install(std::string_view id, ConsentAnswer answer) override;
     void install_unlisted(std::string_view repo, ConsentAnswer answer) override;
     void review(std::string_view id, ConsentAnswer answer) override;
@@ -387,6 +388,7 @@ private:
     std::optional<Index> index_;
     bool checking_index_{false};
     std::optional<Loop::Time> index_checked_;
+    std::atomic<std::uint64_t> repository_asked_{0};  // the number of the newest question
     std::map<std::uint64_t, Ticket> tickets_;
     std::uint64_t last_ticket_{0};
     const PluginStore store_;

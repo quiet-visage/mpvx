@@ -69,6 +69,23 @@ void Host::refresh_catalog() {
     loop_.post([this] { check_index(true); });
 }
 
+// Only what is on the list: this must not become a way to make mpvx ask for any address.
+void Host::repository_info(std::string_view repo, RepositoryAnswer answer) {
+    loop_.post([this, repo = std::string(repo), number = ++repository_asked_, answer = std::move(answer)] {
+        if (quitting_) return answer(std::unexpected(closing()));
+        if (!index_) return answer(refuse("The list of plugins isn't loaded."));
+        const auto entry = std::ranges::find_if(index_->plugins, [&](const IndexEntry& e) { return same_repository(e.repo, repo); });
+        if (entry == index_->plugins.end()) return answer(refuse("This plugin isn't on the list any more."));
+        installs_.post([this, repo = entry->repo, number, answer] {
+            if (number != repository_asked_) return loop_.post([answer] { answer(fail(ErrorCode::Cancelled, "another plugin was selected")); });
+            loop_.post([answer, r = packages_.client().repository(repo, options_.cache_dir / "repositories")] {
+                if (!r) return answer(refuse(r.error().text));
+                answer(*r);
+            });
+        });
+    });
+}
+
 void Host::check_index(bool asked) {
     if (quitting_ || checking_index_) return;
     const auto now = Loop::Clock::now();
@@ -151,8 +168,15 @@ void Host::use_index(Index index) {
         publish(*s);
     }
     std::vector<CatalogEntry> available;
+    std::vector<CatalogEntry> installed;
     for (const IndexEntry& e : index_->plugins) {
-        if (sessions_.contains(e.id)) continue;
+        if (const auto it = sessions_.find(e.id); it != sessions_.end()) {
+            // Another plugin can have the same ID.
+            const PluginOrigin origin = it->second->origin;
+            const bool other = origin == PluginOrigin::Development || (origin == PluginOrigin::Unlisted && !same_repository(record(e.id).repo, e.repo));
+            if (!other) installed.push_back({e.id, e.name, e.description, e.repo, "", e.official});
+            continue;
+        }
         if (const auto offer = best_offer(e, MPVX_VERSION, this_platform())) {
             available.push_back({e.id, e.name, e.description, e.repo, offer->version, e.official});
         }
@@ -161,6 +185,7 @@ void Host::use_index(Index index) {
     {
         std::lock_guard lock(views_mutex_);
         catalog_.available = std::move(available);
+        catalog_.installed = std::move(installed);
     }
     changed();
 }

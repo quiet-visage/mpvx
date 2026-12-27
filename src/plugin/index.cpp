@@ -51,6 +51,16 @@ struct GithubRelease {
     std::string tag_name;
     std::vector<ReleaseAsset> assets;
 };
+struct GithubOwner {
+    std::string login;
+    std::optional<std::string> avatar_url;
+};
+struct GithubRepository {
+    std::string name;
+    GithubOwner owner;
+    std::optional<std::string> description, language, pushed_at;
+    std::uint64_t stargazers_count{0}, forks_count{0}, open_issues_count{0};
+};
 
 } // namespace index_json
 
@@ -59,6 +69,7 @@ namespace {
 constexpr std::chrono::days kGrace{30};
 constexpr int kProtocol = 1;
 constexpr std::string_view kDownloads = "https://github.com/";
+constexpr std::string_view kAvatars = "https://avatars.githubusercontent.com/";
 
 [[nodiscard]] bool is_sha256(std::string_view s) noexcept {
     return s.size() == 64 && std::ranges::all_of(s, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
@@ -198,6 +209,22 @@ std::string_view this_platform() noexcept {
 #else
     return "linux-unknown";
 #endif
+}
+
+std::expected<Repository, InstallError> read_repository(std::string_view json) {
+    index_json::GithubRepository r;
+    if (sdk::json::read_into(r, json) || !is_repository(r.owner.login + "/" + r.name)) return std::unexpected(InstallError::BadIndex);
+    Repository out;
+    out.info.name = std::move(r.name);
+    out.info.owner = std::move(r.owner.login);
+    out.info.description = truncate_chars(to_valid_utf8(r.description.value_or("")), 200);
+    out.info.language = truncate_chars(to_valid_utf8(r.language.value_or("")), 40);
+    out.info.stars = r.stargazers_count;
+    out.info.forks = r.forks_count;
+    out.info.issues = r.open_issues_count;
+    out.info.updated = parse_time(r.pushed_at.value_or(""));
+    if (r.owner.avatar_url && r.owner.avatar_url->starts_with(kAvatars)) out.avatar_url = std::move(*r.owner.avatar_url);
+    return out;
 }
 
 std::expected<Release, InstallError> read_release(std::string_view json) {

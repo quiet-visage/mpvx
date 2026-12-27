@@ -136,6 +136,35 @@ TEST_CASE("Unlisted plugins: the release's version, files and checksums", "[plug
     REQUIRE_FALSE(same_repository("o/r", "o/r2"));
 }
 
+TEST_CASE("Index: what GitHub says about a repository", "[plugin][index]") {
+    const auto r = read_repository(
+        R"({"id":1,"name":"foo","owner":{"login":"o","id":2,"avatar_url":"https://avatars.githubusercontent.com/u/2?v=4"},"description":"A plugin",
+            "language":"C++","stargazers_count":27,"forks_count":3,"open_issues_count":2,"updated_at":"2026-08-01T00:00:00Z","pushed_at":"2026-07-04T10:00:00Z"})");
+    REQUIRE(r);
+    REQUIRE(r->info.name == "foo");
+    REQUIRE(r->info.owner == "o");
+    REQUIRE(r->info.description == "A plugin");
+    REQUIRE(r->info.language == "C++");
+    REQUIRE((r->info.stars == 27 && r->info.forks == 3 && r->info.issues == 2));
+    REQUIRE(r->info.updated == std::chrono::sys_days(std::chrono::year(2026) / 7 / 4) + std::chrono::hours(10));
+    REQUIRE(r->avatar_url == "https://avatars.githubusercontent.com/u/2?v=4");
+
+    const auto empty = read_repository(R"({"name":"foo","owner":{"login":"o","avatar_url":null},"description":null,"language":null,"pushed_at":null})");
+    REQUIRE(empty);
+    REQUIRE((empty->info.description.empty() && empty->info.language.empty() && !empty->info.updated && empty->avatar_url.empty()));
+    const auto odd = read_repository(std::format(R"({{"name":"foo","owner":{{"login":"o","avatar_url":"https://example.org/a.png"}},"description":"{}","pushed_at":"soon"}})",
+                                                 std::string(500, 'x')));
+    REQUIRE(odd);
+    REQUIRE(odd->avatar_url.empty());
+    REQUIRE(odd->info.description.size() < 210);
+    REQUIRE_FALSE(odd->info.updated);
+    for (const char* bad : {"", "[]", "{}", R"({"name":"foo"})", R"({"name":"..","owner":{"login":"o"}})", R"({"name":"foo","owner":{"login":"o/x"}})",
+                            R"({"name":"foo","owner":{"login":"o"},"stargazers_count":-1})", R"({"name":"foo","owner":{"login":"o"},"forks_count":"many"})"}) {
+        INFO(bad);
+        REQUIRE_FALSE(read_repository(bad));
+    }
+}
+
 TEST_CASE("Index: what scripts/plugin-index makes is what mpvx accepts", "[plugin][index]") {
     if (std::system("openssl version >/dev/null 2>&1") != 0) SKIP("the openssl command isn't installed");
     const mpvx::test::TempDir tmp("index-tool");
