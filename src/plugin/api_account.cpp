@@ -47,9 +47,10 @@ void erase(ApiContext& c, Call call) {
 }
 
 void list(ApiContext& c, Call call) {
-    c.secrets.keys(call.id, [reply = std::move(call.reply)](Result<std::vector<std::string>> r) {
+    c.secrets.keys(call.id, [reply = std::move(call.reply)](const Result<std::vector<std::string>>& r) {
+        // Not by value: moving out of it makes GCC 16 warn about uninitialized memory in Release builds.
         if (!r) return reply(std::unexpected(r.error()));
-        reply(wire::encode(wire::SecretListResult{*std::move(r)}));
+        reply(wire::encode(wire::SecretListResult{*r}));
     });
 }
 
