@@ -35,6 +35,8 @@ option(MPVX_DEBUG_SWITCHES "Compile in the debug switches (settings page, snapsh
 # It isn't a part of mpvx and isn't installed with it. It is here until it has a repository of its own
 # (docs/plugin-system-spec.md §20, Phase 5). To try it: mpvx --plugin-dev <build folder>/gdrive-plugin
 option(MPVX_BUILD_GDRIVE_PLUGIN "Build the Google Drive plugin and its tests" ${MPVX_BUILD_TESTS})
+# For people who write plugins: their tests can use mpvx's real plugin host. Never installed.
+set(MPVX_PLUGIN_SOURCE "" CACHE PATH "Folder of a plugin written in C++, to build and test it with mpvx")
 option(MPVX_BUILD_FUZZERS "Build the config/chord fuzz targets (built-in driver; AFL++ variants with afl-g++-fast)" ${MPVX_BUILD_TESTS})
 
 # Platform backend, selected at configure time (docs/android-port-spec.md §3.3). Only
@@ -537,6 +539,9 @@ endif()
 if(MPVX_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+if(MPVX_PLUGIN_SOURCE AND MPVX_ENABLE_PLUGINS)
+    add_subdirectory("${MPVX_PLUGIN_SOURCE}" plugin-source)
 endif()
 
 # ==============================================================================
