@@ -9,7 +9,7 @@ A high-performance, modern media player desktop application built with **C++26**
 - **Modern C++26**: Built with the latest C++26 standard (`-std=c++26 -freflection`, GCC 16+), utilizing `std::println`, `<expected>`, concepts, and designated initializers.
 - **Slint UI Frontend**: Reactive, declarative, and hardware-accelerated user interface featuring a dark theme, auto-hiding playback controls, progress seeking, and volume control.
 - **libmpv Backend**: Robust media playback engine for seamless local and remote video/audio playback.
-- **Plugins**: Separate, sandboxed programs in any language that talk JSON-RPC with mpvx. Settings installs and updates them from a signed list or a GitHub release, after showing what they may do ([tutorial](examples/plugins/chapter-skipper/README.md), [specification](docs/plugin-system-spec.md)).
+- **Plugins**: Separate, sandboxed programs in any language that talk JSON-RPC with mpvx. Settings installs and updates them from a signed list or a GitHub release, after showing what they may do. Services such as Google Drive are optional plugins, not a part of mpvx ([tutorial](examples/plugins/chapter-skipper/README.md), [specification](docs/plugin-system-spec.md)).
 - **CPM.cmake Package Management**: Integrated CMake Package Manager (CPM) for zero-setup, reproducible dependency resolution and caching with zero external CLI requirements.
 - **Standard Tooling**: Clang-Format, Clang-Tidy, and CMake Presets for Debug, Release, and Sanitizers.
 
@@ -25,14 +25,13 @@ mpvx/
 ├── taskfiles/android.yml     # Android toolchain, build and device tasks
 ├── cmake/                    # Dependencies (CPM, libmpv, Slint), Android toolchain files
 ├── scripts/                  # Dependency setup, UI lint, fuzzing, signing the plugin list, Android helpers
-├── include/mpvx/             # Public headers of the core, cloud and plugin libraries
+├── include/mpvx/             # Public headers of the core and plugin libraries
 ├── sdk/cpp/                  # What mpvx and plugins written in C++ share
-├── plugins/gdrive/           # Google Drive: the plugin, and the code it shares with the built-in version
+├── plugins/gdrive/           # Google Drive, an optional plugin (not installed with mpvx; moves to its own repository)
 ├── examples/plugins/         # Example plugins, with a tutorial
 ├── src/
 │   ├── *.cpp                 # mpvx_core: player, renderer, library, config, keymap, playlists
 │   ├── app/                  # UI glue: app_run.cpp and one controller per feature
-│   ├── cloud/                # mpvx_cloud: Google Drive accounts, streaming, transfers
 │   ├── plugin/               # mpvx_plugin: starts plugins, isolates them, answers their requests
 │   └── platform/             # Entry points and platform ports (linux, android)
 ├── ui/                       # Slint UI: app-window.slint, themes, components
@@ -55,7 +54,7 @@ mpvx/
   - Fedora: `sudo dnf install -y systemd-devel`.
   - Ubuntu/Debian: `sudo apt-get install -y libsystemd-dev`.
   - Arch Linux: included in `systemd-libs`.
-- **`libcurl` 8+ and OpenSSL**, with development files: for Google Drive and plugins. Build without them with `-DMPVX_ENABLE_CLOUD=OFF -DMPVX_ENABLE_PLUGINS=OFF`.
+- **`libcurl` 8+ and OpenSSL**, with development files: for plugins. Build without them with `-DMPVX_ENABLE_PLUGINS=OFF`.
 - **`libpsl`**, with development files: for plugins.
 - **`bubblewrap`** (to run plugins): mpvx starts without it, but then plugins can't be isolated and don't run. The package has this name on Fedora, Ubuntu/Debian and Arch Linux.
   - Ubuntu 24.04 and newer also need a one-time permission. **Settings › Plugins** shows the two commands.

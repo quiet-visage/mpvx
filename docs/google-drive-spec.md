@@ -4,6 +4,8 @@
 > **Related Specs:** [Video Picker UI Spec](video-picker-ui-spec.md) · [Configuration UI Spec](configuration-ui-spec.md) · [Glass Visual Language UI Spec](glass-visual-language-ui-spec.md) · [Main Media Controls UI Spec](main-media-controls-ui-spec.md)  
 > **Target Toolchain & Dependencies:** C++26 with static reflection (GCC `16.2.1`, `-std=c++26 -freflection`), Slint `1.19.0`, `libmpv` 2.5 (`MPV_CLIENT_API_VERSION 2.5`), `libsystemd` (sd-bus, already optional). **New:** `libcurl` ≥ 8 (system), **glaze 9.1.0** (header-only, CPM). **Runtime, optional:** `yt-dlp`, `ffmpeg`.
 
+> **Since 2026-12-28, Google Drive isn't a part of mpvx.** It is the optional plugin in [plugins/gdrive/](../plugins/gdrive/) ([Plugin System Spec §13](plugin-system-spec.md)). This document describes the built-in version that it replaced; what it says about Google, accounts and transfers still applies.
+
 This specification adds **Google Drive** to **mpvx**. Users bring their own Google Cloud OAuth client. They can connect **any number of Google accounts**, add Drive folders as **library roots next to local folders**, **stream** Drive videos straight into mpv with full seeking, and **save** online videos resolved by `yt-dlp` **straight into Drive**.
 
 Video bytes go only between the user's machine and Google. mpvx has no server, ships no client secret, and never sees anyone else's data.

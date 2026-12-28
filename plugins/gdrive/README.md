@@ -1,7 +1,7 @@
 # Google Drive for mpvx
 
 Plays videos from Google Drive, shows Drive folders in the library, and saves online videos to
-Drive. It comes with mpvx and starts when Drive is needed.
+Drive. It is an optional plugin, not a part of mpvx, and starts when Drive is needed.
 
 It uses your own Google Cloud OAuth client, so your videos only travel between your computer and
 Google. The steps to create one are in Settings › Plugins › Google Drive.

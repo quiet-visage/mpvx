@@ -44,8 +44,8 @@ It changes:
 | 2 | Where are plugins hosted? | **(owner)** GitHub. A reviewed index repository pins each version by SHA-256. | §11 |
 | 3 | First official plugins? | **(owner)** Google Drive and MCP, plus a very simple example in this repository. | §13–§15 |
 | 4 | Is Drive on Android still planned? | **(owner)** Yes. So Drive **stays in C++** and is linked in-process on Android, using the same messages. | §13.5 |
-| 5 | What if the system can't isolate a plugin? | **(owner)** Refuse to run it. The user can override this per plugin. **[H-49] (owner)** Exception: plugins that ship with mpvx (Google Drive) run anyway, with a visible note. | §7.4 |
-| 6 | Is Drive optional after the split? | **(owner)** Decoupled, but installed with mpvx and **enabled by default**. Its process starts only once Drive is used. | §11.2, §13 |
+| 5 | What if the system can't isolate a plugin? | **(owner)** Refuse to run it. The user can override this per plugin. ~~**[H-49] (owner)** Exception: plugins that ship with mpvx (Google Drive) run anyway, with a visible note.~~ (I-83) | §7.4 |
+| 6 | Is Drive optional after the split? | ~~**(owner)** Decoupled, but installed with mpvx and **enabled by default**.~~ **(owner, 2026-12-28)** Not part of mpvx at all: an optional plugin that the user installs (I-83). Its process starts only once Drive is used. | §11.2, §13 |
 | 7 | Transport | **The plugin's stdin/stdout, one JSON object per line.** Nothing to configure, no socket to secure, and it can be tested from a shell. | §5.1 |
 | 8 | Do video bytes cross the connection? | **No.** The plugin returns a URL and headers; mpvx fetches the bytes. Playback continues if the plugin dies. | §8 |
 | 9 | How does the library read a remote source? | **From a local mirror.** The plugin pushes pages of changes. The scanner never waits on a plugin. | §9 |
@@ -653,7 +653,7 @@ Whenever `bwrap` is missing or the check fails:
 - Its page says: "mpvx can't isolate plugins on this system, so *Google Drive* wasn't started." It gives the reason and, where known, the fix ("Install bubblewrap").
 - **Run without isolation…** is offered as described below.
 - ~~**This includes the bundled Drive plugin** (open question 1).~~
-- **[H-49] Exception: plugins that ship with mpvx.** Google Drive runs without isolation instead of being `Blocked`. The same code runs inside mpvx without a sandbox today, so nothing gets less safe, and an update doesn't stop Drive.
+- **No longer (I-83):** ~~**[H-49] Exception: plugins that ship with mpvx.**~~ Google Drive ran without isolation instead of being `Blocked`. The same code runs inside mpvx without a sandbox today, so nothing gets less safe, and an update doesn't stop Drive.
   - It applies to the IDs compiled into mpvx (now only `gdrive`), for the bundled version and for versions from the signed index. It never applies to unlisted or development plugins, or where the isolation check passes.
   - The plugin's page and its row show "Not isolated on this system", with the reason and the fix. No dialog appears, and nothing is saved, so Drive is isolated again as soon as the check passes.
 
@@ -661,7 +661,7 @@ Whenever `bwrap` is missing or the check fails:
 
 | Plugin | Isolation works here | Isolation isn't available |
 | :--- | :--- | :--- |
-| Bundled, or from the index | **Always isolated.** No option is shown. | Blocked, with an override. **[H-49]** Plugins that ship with mpvx run without it. |
+| Bundled, or from the index | **Always isolated.** No option is shown. | Blocked, with an override |
 | Unlisted, or `--plugin-dev` | Isolated by default, with an override | Blocked, with an override |
 
 - The override is in the plugin's **Permissions** section. It asks for confirmation with a danger button: "*Name* will be able to read and change all your files, like any other program you run."
@@ -979,7 +979,7 @@ The two `other_…` values cover **any browser based on Firefox or Chromium**, s
 
 - **The plugin asks again before every yt-dlp run,** because sites replace these cookies often. It passes them to yt-dlp through a `memfd` too, and never stores them.
 - The value of `cookies` is replaced by `«redacted»` in logs and with `--plugin-dev`.
-- **What stays possible:** a plugin that has been allowed to use a site can act as the user there. That is why only plugins that ship with mpvx can have this permission.
+- **What stays possible:** a plugin that has been allowed to use a site can act as the user there. That is why only official plugins on the signed list can have this permission, and those that the user runs with `--plugin-dev` (I-83).
 - **What doesn't work:** sites whose sign-in belongs to a completely different domain. The job then shows yt-dlp's message.
 
 ---
@@ -997,7 +997,7 @@ The two `other_…` values cover **any browser based on Firefox or Chromium**, s
 
 ### 11.2 Bundled Plugins
 
-- Installed in `<prefix>/lib/mpvx/plugins/<id>/`, read-only, enabled unless `config.toml` says otherwise. v1 bundles only `gdrive`.
+- Installed in `<prefix>/lib/mpvx/plugins/<id>/`, read-only, enabled unless `config.toml` says otherwise. ~~v1 bundles only `gdrive`.~~ mpvx bundles none (I-83); packagers can.
 - They run in the sandbox like any other plugin.
 - They can be disabled but not removed.
 - If the index has a newer version, it is offered as an update and installed in the user's folder. The higher version runs.
@@ -1128,7 +1128,7 @@ Plugin name, author, version and where it comes from; then the permissions as se
 
 ## 13. Google Drive Plugin
 
-Repository: `quiet-visage/mpvx-plugin-gdrive`, C++, built on `sdk/cpp`. Bundled and enabled by default.
+Repository: `quiet-visage/mpvx-plugin-gdrive`, C++, built on `sdk/cpp`. ~~Bundled and enabled by default.~~ An optional plugin (I-83). Until that repository exists, it is in `plugins/gdrive/` here, and `mpvx --plugin-dev <build folder>/gdrive-plugin` runs it.
 
 ### 13.1 Where the Code Goes
 
@@ -1169,7 +1169,7 @@ Runs once, before the plugin first starts (`src/plugin/legacy_drive.cpp`). Only 
 
 | Data | Action |
 | :--- | :--- |
-| `[cloud]` | Copied to `[plugin-gdrive]` with the same keys, `enabled` included. `[cloud]` stays in the file as an unknown table. **[H-50]** `cookies_from_browser` goes to `browser` in `[browser_sign_in]` instead. mpvx asks once per site after the update. |
+| `[cloud]` | Copied to `[plugin-gdrive]` with the same keys, ~~`enabled` included~~ without `enabled` (I-83). `[cloud]` stays in the file, with the note `copied_to_plugin = true`. The languages of mpvx's own subtitle setting go to `subtitle_languages`. **[H-50]** `cookies_from_browser` goes to `browser` in `[browser_sign_in]` instead. mpvx asks once per site after the update. |
 | `cloud-accounts.json`, `transfers.json` | Copied to the plugin's state folder. The originals stay. |
 | Keyring entries `gdrive-refresh`, `gdrive-client-secret` | Copied to `plugin:gdrive`. The originals stay. |
 | **[H-39]** `cloud-secrets.json`, used where there is no keyring | Copied the same way. The first draft forgot it, so these users would have had to sign in again. |
@@ -1192,6 +1192,8 @@ yt-dlp moves with the plugin and runs inside its sandbox. (mpv's own use of yt-d
 - **[H-50] Browser cookies** work with every browser yt-dlp supports, and with others based on Firefox or Chromium, through `cookies.get` (§10.9). The plugin calls it before each yt-dlp run if a browser is chosen. If the answer is `not_found`, `cancelled` or `not_now`, it continues without cookies.
 
 ### 13.5 Android
+
+**Open since I-83:** linking Drive into the app, as described here, ships it with mpvx on Android. The alternative is a separate build of the app with Drive.
 
 Android doesn't let apps [run programs from their own data folder](https://developer.android.com/about/versions/10/behavior-changes-10), and bubblewrap isn't available. So on Android:
 
@@ -1316,12 +1318,12 @@ The folder's README is the tutorial: run it with `mpvx --plugin-dev examples/plu
 
 ```cmake
 option(MPVX_ENABLE_PLUGINS "Plugin host (libcurl, OpenSSL, glaze)" ON)
-option(MPVX_BUNDLE_GDRIVE "Build and install the Google Drive plugin" ON)
+option(MPVX_BUILD_GDRIVE_PLUGIN "Build the Google Drive plugin and its tests" ON)  # never installed
 ```
 
 - `mpvx_plugin` takes over the role and rules of `mpvx_cloud`: it is the only library in mpvx that sees glaze and curl.
-- **Drive** is fetched with CPM, pinned to a tag and hash. On Linux it builds `mpvx-gdrive`; on Android it is linked into the app. `sdk/cpp` is used from the parent build if present, and fetched otherwise, so the plugin's repository also builds alone. A native plugin may load libraries only from `/usr` or its own folder (`$ORIGIN`), since nothing else is visible in the sandbox.
-- **`MPVX_ENABLE_PLUGINS=OFF`** behaves like `MPVX_ENABLE_CLOUD=OFF` today: remote library folders are kept but not scanned. `MPVX_ENABLE_CLOUD` is removed in Phase 5.
+- **Drive** ~~is fetched with CPM, pinned to a tag and hash~~ isn't built or installed with mpvx once it has its own repository (I-83). On Linux it builds `mpvx-gdrive`; on Android it is linked into the app. `sdk/cpp` is used from the parent build if present, and fetched otherwise, so the plugin's repository also builds alone. A native plugin may load libraries only from `/usr` or its own folder (`$ORIGIN`), since nothing else is visible in the sandbox.
+- **`MPVX_ENABLE_PLUGINS=OFF`** behaves like `MPVX_ENABLE_CLOUD=OFF` did: remote library folders are kept but not scanned.
 - ~~`bubblewrap` becomes a recommended package dependency~~ **[H-48] mpvx packages require `bubblewrap`** (`Depends`, `Requires`) when built with `MPVX_ENABLE_PLUGINS=ON`, and `scripts/setup-deps.sh` installs it. mpvx itself still starts without it; plugins are then `Blocked` (§7.4).
 - `mpvx-plugin-launch` (§7.1) is installed in `<prefix>/lib/mpvx/`. It uses only system calls and links nothing from mpvx. Linux only.
 - **[H-48] AppArmor profile.** Without it, Ubuntu is expected to block `bwrap` (§7.4). It follows the one Ubuntu ships for Flatpak:
@@ -1507,7 +1509,8 @@ Each phase leaves mpvx releasable. Drive keeps working from inside mpvx until Ph
 - **Exit:** every row of §13.2 works; all applicable Drive tests pass through the protocol; §19.5 is met; the manual checks of [Google Drive Spec §12.5](google-drive-spec.md) pass with real accounts.
 
 ### Phase 5: The split
-- Drive gets its own repository, is bundled, and the migration (§13.3) goes live. `src/cloud`, the Cloud page and `MPVX_ENABLE_CLOUD` are removed.
+- Done: `src/cloud`, the Cloud page and `MPVX_ENABLE_CLOUD` are removed, and the migration (§13.3) is live.
+- Open: Drive gets its own repository and is listed. ~~It is bundled.~~ (I-83)
 - **Exit:** a profile from the last release is upgraded without signing in again and loses nothing, and going back to that release works.
 
 ### Phase 6: Android
@@ -1790,7 +1793,7 @@ These add to §18. "Source" names the section that decides, or *new* if the beha
 | E-74 | Update | Bundled 1.2.0, installed 1.1.0 | 1.2.0 runs | §11.2 |
 | E-75 | Files | `plugins.json` is damaged | Renamed to `plugins.json.bad`. Bundled plugins work. Others are `Blocked` until approved again. | *new* |
 | E-76 | Files | `plugins.json` is damaged and an unlisted plugin ran without isolation | The override is lost; it doesn't run | *new* |
-| E-77 | Migration | `[cloud] enabled = false` | Drive stays off and no process starts | §13.3 |
+| E-77 | Migration | `[cloud] enabled = false` | ~~Drive stays off and no process starts~~ Nothing starts without the plugin, and whoever installs it wants it on (I-83) | §13.3 |
 | E-78 | Migration | Only the secrets file exists; the keyring is locked | Copied from the file; postponed | H-39 |
 | E-79 | Command line | `mpvx --plugin-exec mcp` while the plugin is off | Message on stderr, nothing on stdout, exit code 3 | H-41 |
 | E-80 | Process | mpvx is killed 0–2 ms after starting a plugin | The plugin ends too | H-20 |
@@ -1798,7 +1801,7 @@ These add to §18. "Source" names the section that decides, or *new* if the beha
 | E-82 | Sandbox | The check fails, Ubuntu's restriction is on, the profile isn't in `/etc/apparmor.d` | `Blocked`, with the one-time commands and **Copy** | H-48 |
 | E-83 | Sandbox | The same, but the profile is there | `Blocked`, with the text `bwrap` printed and no commands | H-48 |
 | E-84 | Sandbox | `bwrap` was removed after installing mpvx | mpvx starts; plugins are `Blocked` with "Install bubblewrap" | H-48 |
-| E-85 | Sandbox | The check fails; Drive is turned on and used | Drive runs, `isolated` is false, the note is shown, no dialog | H-49 |
+| E-85 | Sandbox | The check fails; Drive is turned on and used | ~~Drive runs~~ `Blocked` like any other, with an override (I-83) | H-49 |
 | E-86 | Sandbox | The same for an unlisted plugin whose ID is `gdrive` | `Blocked` | H-49 |
 | E-87 | Cookies | URL host `127.0.0.1`, `localhost`, `co.uk`; scheme `file` | `-32602`; yt-dlp isn't started | H-50 |
 | E-88 | Cookies | Cookies for `.youtube.com`, `accounts.youtube.com`, `.google.com`, `notyoutube.com`, `youtube.com.evil.org`; site `youtube.com` | Only the first two | H-50 |
@@ -1806,7 +1809,7 @@ These add to §18. "Source" names the section that decides, or *new* if the beha
 | E-90 | Cookies | Approval removed while a transfer waits | `not_now`; the transfer continues without cookies | H-50 |
 | E-91 | Cookies | Approved with Firefox, then the browser is changed to Brave | Asks again | H-50 |
 | E-92 | Cookies | `other_chromium` without `profile`, or with a folder that has no cookies | `unavailable` with the reason | H-50 |
-| E-93 | Cookies | A plugin from the index asks for `browser_cookies` | `Blocked`, with a message | H-50 |
+| E-93 | Cookies | ~~A plugin from the index~~ An unlisted plugin (I-83) asks for `browser_cookies` | `Blocked`, with a message | H-50 |
 
 ---
 
@@ -2413,7 +2416,7 @@ Where the code differs from the text above, this section is right.
 | I-42 | §10.4 | Icons of a row: `account`, `cloud`, `folder`, `video`, `link`, `info`, `warning`, `check`, `clock`, `settings`. An unknown name shows none. | §10.4 left the names open. |
 | I-43 | §10.4 | A plugin with a page or settings appears in the list at the side of Settings, at most 6 of them. The others are on the Plugins page. | |
 | I-44 | §12.3 | The banner over the library shows the first folder that needs something, with **Not now**. | |
-| I-45 | §10.9 | Plugins started with `--plugin-dev` can't use the browser's sign-ins either. Removing a site removes it for every browser. | They are not reviewed. |
+| I-45 | §10.9 | ~~Plugins started with `--plugin-dev` can't use the browser's sign-ins either.~~ (I-83) Removing a site removes it for every browser. | |
 | I-46 | §9.4 | `frame_thumbnails` in a plugin's settings also switches the pictures that mpvx takes from its videos. | It is the same traffic, and the setting had this meaning in `[cloud]`. |
 | I-47 | §9.3 | `source.create_folder` answers with an entry as in `source.browse`. | The dialog shows the new folder at once and can choose it. |
 | I-48 | §3.2, §16 | The structs of the messages are in `sdk/cpp/include/sdk/wire/`. New in the SDK: `client.hpp` (a plugin's side of the connection), `transport.hpp`, `files.hpp`. | The Drive plugin uses the same structs as mpvx. |
@@ -2451,5 +2454,6 @@ Where the code differs from the text above, this section is right.
 | I-80 | §10.4, §17 | Dialogs, the consent dialog and the lists in Settings also show the plugin's ID, which is never shortened in a dialog. | Any plugin can choose the name of another one. |
 | I-81 | §8.3 | `Retry-After` is followed up to 30 s, like `retry_after_ms`. After that mpvx tries again, although the server asked for more. | Somebody is watching. The limit of 6 renewals ends it if the server still refuses. |
 | I-82 | §11.4, §12.1 | Plugins are found and installed in a dialog of its own, which also shows what GitHub says about a plugin's repository. | Wanted by the owner, after IINA's. The page is for what is installed; the stars and the last push help to choose. |
+| I-83 | §1.3, §7.4, §10.9, §11.2, §13, §16, §20 | Google Drive isn't bundled with mpvx. It is an optional plugin like any other, so it has no exceptions: without a sandbox it is `Blocked`, and `browser_cookies` is for official plugins on the signed list instead of bundled ones: mpvx refuses it to unlisted plugins, and `plugin-index.py` signs no list that gives it to any other. mpvx keeps the rule for `gdrive://` addresses, so libraries, histories and playlists stay valid without the plugin. | Owner's decision, 2026-12-28: an open-source player shouldn't ship a proprietary service, and mpvx is easier to test without it. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.
