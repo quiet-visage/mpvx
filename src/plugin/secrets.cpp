@@ -122,6 +122,29 @@ void Secrets::forget(const std::string& plugin, std::function<void(Result<void>)
     });
 }
 
+void Secrets::adopt(const std::string& plugin, const std::string& name, std::vector<Adopted> kinds, std::filesystem::path file, std::function<void(Result<void>)> answer) {
+    run(std::move(answer), [this, kind = kind_of(plugin), name, kinds = std::move(kinds), file = std::move(file)]() -> Result<void> {
+        const auto mine = all_keys(kind);
+        if (!mine) return std::unexpected(translated(mine.error()));
+        FileSecretStore old(file);
+        for (const Adopted& a : kinds) {
+            for (SecretStore* const from : {store_.get(), static_cast<SecretStore*>(&old)}) {
+                const auto keys = from->keys(a.kind);
+                if (!keys) return std::unexpected(translated(keys.error()));
+                for (const std::string& key : *keys) {
+                    const std::string own = a.prefix + key;
+                    if (!is_secret_key(own) || std::ranges::contains(*mine, own)) continue;
+                    const auto value = from->get(a.kind, key);
+                    if (!value && value.error().code == sdk::ErrorCode::NotFound) continue;
+                    if (!value) return std::unexpected(translated(value.error()));  // the next would ask again to unlock the keyring
+                    if (const auto saved = store_->put(kind, own, *value, std::format("mpvx: {} ({})", name, own)); !saved) return std::unexpected(translated(saved.error()));
+                }
+            }
+        }
+        return {};
+    });
+}
+
 void Secrets::stop() {
     quit();
     worker_.stop();

@@ -531,7 +531,7 @@ void Host::save(std::function<void(PluginsFile&)> change) {
 bool Host::wanted(const Session& s) const {
     if (!app_ready_ || !s.manifest) return false;
     const auto record = file_.plugins.find(s.id);
-    return s.manifest->activates_on("startup") || (record != file_.plugins.end() && record->second.autostart) ||
+    return s.manifest->activates_on("startup") || must_take_over_drive(s) || (record != file_.plugins.end() && record->second.autostart) ||
            (s.manifest->activates_on("scheme") && needed_.contains(s.id)) ||
            (file_opened_ && s.manifest->activates_on("player"));
 }
@@ -561,6 +561,7 @@ void Host::check(Session& s, Event then) {
     if (m.protocol != kProtocol) return block(s, BlockReason::Incompatible, std::format("{} needs a different version of mpvx.", m.name));
     const auto spec = sandbox_spec(s);
     if (!spec) return block(s, BlockReason::BadPackage, spec.error());
+    if (!s.prepared && must_take_over_drive(s)) return take_over_drive(s, then);
 
     s.checking = true;
     if (s.linked) {
@@ -584,6 +585,43 @@ void Host::check(Session& s, Event then) {
             if (it != sessions_.end() && it->second->generation == generation) checked(*it->second, then, r);
         });
     });
+}
+
+bool Host::must_take_over_drive(const Session& s) const {
+    return !file_.drive_moved && succeeds_drive(s.origin, s.id) && has_legacy_drive(options_.state_dir);
+}
+
+// Not on T10: the files can be on a slow disk, and other plugins shouldn't wait for them.
+void Host::take_over_drive(Session& s, Event then) {
+    s.checking = true;
+    const LegacyDrive d{options_.state_dir, options_.cache_dir, options_.state_dir / "plugins" / s.id, options_.cache_dir / "plugins" / s.id / "data"};
+    installs_.post([this, d, id = s.id, name = s.manifest->name, generation = s.generation, then] {
+        loop_.post([this, id, name, generation, then, r = copy_legacy_drive(d)] {
+            if (!r) return drive_taken_over(id, generation, then, false, std::unexpected(r.error()));
+            secrets_->adopt(id, name, legacy_drive_secrets(), legacy_drive_secrets_file(options_.state_dir), [this, id, generation, then, unfinished = r->unfinished](const Result<void>& kept) {
+                std::expected<void, std::string> done;
+                if (!kept) done = std::unexpected(kept.error().user_message);
+                drive_taken_over(id, generation, then, unfinished, done);
+            });
+        });
+    });
+}
+
+void Host::drive_taken_over(const std::string& id, std::uint64_t generation, Event then, bool unfinished, const std::expected<void, std::string>& r) {
+    if (quitting_) return;
+    if (r) {
+        save([id, unfinished](PluginsFile& f) {
+            f.drive_moved = true;
+            if (unfinished) f.plugins[id].autostart = true;  // otherwise they would wait until Drive is used
+        });
+    }
+    const auto it = sessions_.find(id);
+    if (it == sessions_.end() || it->second->generation != generation) return;
+    Session& s = *it->second;
+    s.checking = false;
+    if (!r) return block(s, BlockReason::NotReady, r.error());
+    say(s, "has the accounts of mpvx's own Google Drive now");
+    check(s, then);
 }
 
 // On T10. A program that hangs is ended after 5 s.

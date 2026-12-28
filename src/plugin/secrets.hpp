@@ -46,6 +46,14 @@ public:
     void keys(const std::string& plugin, std::function<void(Result<std::vector<std::string>>)> answer);
     void forget(const std::string& plugin, std::function<void(Result<void>)> answer);  // all of them
 
+    // Copies what mpvx itself saved, under these kinds, in the keyring or in `file`. An entry that the
+    // plugin has already stays as it is.
+    struct Adopted {
+        std::string kind;
+        std::string prefix;  // the plugin's entry is called prefix + key
+    };
+    void adopt(const std::string& plugin, const std::string& name, std::vector<Adopted> kinds, std::filesystem::path file, std::function<void(Result<void>)> answer);
+
     void quit() { quitting_ = true; }  // what still waits ends soon. Any thread.
     void stop();
 

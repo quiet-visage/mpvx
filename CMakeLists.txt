@@ -341,6 +341,7 @@ if(MPVX_ENABLE_PLUGINS)
         src/plugin/isolation.cpp
         src/plugin/item_ids.cpp
         src/plugin/jobs.cpp
+        src/plugin/legacy_drive.cpp
         src/plugin/loop.cpp
         src/plugin/manifest.cpp
         src/plugin/media_access.cpp

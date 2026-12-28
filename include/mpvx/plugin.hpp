@@ -95,7 +95,7 @@ enum class Permission : uint8_t {  // §7.2
 [[nodiscard]] std::string_view permission_name(Permission p) noexcept;
 
 enum class PluginState : uint8_t { Stopped, Blocked, Starting, Ready, Backoff, Failed, Stopping };  // §6.1
-enum class BlockReason : uint8_t { None, NoSandbox, MissingRuntime, NotApproved, Incompatible, Revoked, BadPackage };
+enum class BlockReason : uint8_t { None, NoSandbox, MissingRuntime, NotApproved, Incompatible, Revoked, BadPackage, NotReady };
 enum class PluginOrigin : uint8_t { Bundled, Index, Unlisted, Development };
 
 enum class PluginSettingKind : uint8_t { Toggle, Choice, Number, Text, Folder, Executable, Button };

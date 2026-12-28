@@ -189,3 +189,34 @@ TEST_CASE("Secrets: names", "[plugin][secrets]") {
     for (const std::string_view bad : {"", "a/b", "a b", "a:b", "é", "a\n"}) REQUIRE_FALSE(is_secret_key(bad));
     REQUIRE_FALSE(is_secret_key(std::string(129, 'a')));
 }
+
+TEST_CASE("Secrets: a plugin takes over what mpvx saved itself", "[plugin][secrets][legacy]") {
+    const std::vector<Secrets::Adopted> kinds{{"old-client", "client."}, {"old-refresh", "refresh."}};
+    const auto adopt = [&](World& w, const fs::path& old) {
+        std::promise<Result<void>> p;
+        w.secrets->adopt("foo", "Foo", kinds, old, [&](Result<void> r) { p.set_value(std::move(r)); });
+        return p.get_future().get();
+    };
+    World w(true);
+    const fs::path old = w.tmp.path / "old.json";
+    REQUIRE(FileSecretStore(old).put("old-client", "c.example.com", "secret", ""));
+    w.keyring->items[{"old-refresh", "me"}] = "token";
+    w.keyring->items[{"old-refresh", "you"}] = "stale";
+    w.keyring->items[{"old-refresh", "not a key"}] = "x";
+    w.keyring->items[{"other", "me"}] = "y";
+    REQUIRE(w.set("foo", "refresh.you", "fresh"));
+
+    w.keyring->locked = true;
+    REQUIRE(adopt(w, old).error().user_message == "Unlock your keyring to continue.");
+    w.keyring->locked = false;
+    for (int i = 0; i < 2; ++i) {  // it can be repeated
+        REQUIRE(adopt(w, old));
+        REQUIRE(w.keys("foo") == std::vector<std::string>{"client.c.example.com", "refresh.me", "refresh.you"});
+        REQUIRE(w.get("foo", "client.c.example.com") == "secret");
+        REQUIRE(w.get("foo", "refresh.me") == "token");
+        REQUIRE(w.get("foo", "refresh.you") == "fresh");
+    }
+    REQUIRE(w.keyring->items.contains({"old-refresh", "me"}));  // the originals stay
+    REQUIRE(fs::exists(old));
+    REQUIRE(adopt(w, w.tmp.path / "missing.json"));
+}

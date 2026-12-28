@@ -83,6 +83,7 @@ if(MPVX_ENABLE_PLUGINS)
         test_plugin_install.cpp
         test_plugin_installer.cpp
         test_plugin_isolation.cpp
+        test_plugin_legacy_drive.cpp
         test_plugin_manifest.cpp
         test_plugin_media.cpp
         test_plugin_media_access.cpp

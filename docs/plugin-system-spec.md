@@ -1165,7 +1165,7 @@ Repository: `quiet-visage/mpvx-plugin-gdrive`, C++, built on `sdk/cpp`. Bundled 
 
 ### 13.3 Migration
 
-Runs once, on the first start of a version with the plugin host:
+Runs once, before the plugin first starts (`src/plugin/legacy_drive.cpp`). Only the plugin from the signed list, a bundled one and one started with `--plugin-dev` get the data. An unlisted plugin doesn't, whatever its ID is:
 
 | Data | Action |
 | :--- | :--- |
@@ -1175,11 +1175,11 @@ Runs once, on the first start of a version with the plugin host:
 | **[H-39]** `cloud-secrets.json`, used where there is no keyring | Copied the same way. The first draft forgot it, so these users would have had to sign in again. |
 | **[H-39]** Unfinished transfers | `plugin.set_autostart` is turned on. Otherwise they would wait until Drive is next used. |
 | **[H-39]** `staging_dir`, `ytdlp_path` in `[cloud]` | Checked like a new choice (§7.3). If refused, the setting is empty and Drive's page says why. |
-| Files being prepared for upload | ~~Moved to the plugin's cache folder~~ **[H-39]** Copied, or linked if on the same disk. Moving them would break going back, because the old `transfers.json` still points to them. If there isn't enough space, these transfers start again from the beginning. `staging_dir` in the copied `transfers.json` is rewritten to the path inside the sandbox. |
+| Files being prepared for upload | ~~Moved to the plugin's cache folder~~ **[H-39]** Copied, or linked if on the same disk. Moving them would break going back, because the old `transfers.json` still points to them. If they can't be linked, these transfers start again from the beginning. `staging_dir` in the copied `transfers.json` is emptied, which means the plugin's own folder, unless the user had chosen another. |
 | Drive index and avatars | Not migrated. Rebuilt at the first sync. |
 | Library folders, history, playlists | **Unchanged.** URIs and history keys stay the same. |
 
-**Originals are kept for two releases,** so going back to an older version works without signing in. An older version may then repeat a transfer that has finished since. The migration can be interrupted and repeated: copy, sync to disk, then record it as done in `plugins.json`. **[H-39]** It holds the existing lock on `transfers.json`. If another mpvx window has it, the migration waits for the next start, and Drive stays off until then with the message "Close the other mpvx window". A locked keyring also postpones it; a missing entry doesn't.
+**Originals are kept for two releases,** so going back to an older version works without signing in. An older version may then repeat a transfer that has finished since. The migration can be interrupted and repeated: copy, sync to disk, then record it as done in `plugins.json` (`drive_moved`). **[H-39]** It holds the existing lock on `transfers.json`. If another mpvx window has it, the migration waits for the next start, and Drive stays off until then with the message "Close the other mpvx window" (`BlockReason::NotReady`). A locked keyring also postpones it; a missing entry doesn't.
 
 ### 13.4 yt-dlp
 

@@ -868,7 +868,10 @@ Result<void> TransferQueue::run_staged(wire::TransferRecord& rec, const Transfer
     if (std::filesystem::exists(result_file, ec)) {
         std::string p = read_small(result_file);
         while (!p.empty() && (p.back() == '\n' || p.back() == '\r')) p.pop_back();
+        // The folder can have another path now, inside the sandbox or outside of it.
+        const std::filesystem::path here = dir / std::filesystem::path(p).filename();
         if (!p.empty() && std::filesystem::exists(p, ec)) media = p;
+        else if (std::filesystem::path(p).has_filename() && std::filesystem::exists(here, ec)) media = here;
     }
 
     if (media.empty()) {

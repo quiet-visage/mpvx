@@ -20,7 +20,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -353,6 +356,54 @@ TEST_CASE("Drive plugin in mpvx: a key that ends while a video plays", "[plugin]
     REQUIRE(w.player->load_file("gdrive://me1/file/movie"));
     REQUIRE(wait_until([&] { return w.host->last_stream_error("gdrive://me1/file/movie").has_value(); }));
     REQUIRE_FALSE(w.host->last_stream_error("gdrive://me1/file/movie")->user_message.empty());
+}
+
+// The files are what mpvx's own Google Drive wrote (§13.3).
+TEST_CASE("Drive plugin in mpvx: it takes over the accounts of mpvx's own Google Drive", "[plugin][gdrive][host][legacy]") {
+    const bool inside = GENERATE(false, true);
+    INFO((inside ? "inside mpvx" : "as a program"));
+    World w;
+    const fs::path state = w.options.state_dir;
+    fs::create_directories(state);
+    const std::string accounts =
+        R"({"version":1,"clients":[{"id":"c1","client_id":"1234-abc.apps.googleusercontent.com","label":"my-mpvx"}],"accounts":[{"id":"me1","client":"c1","email":"me@example.com","display_name":"Me","scopes":"read","can_read":true,"can_write":true,"mpvx_folder_id":"films","app_folders":["films"],"library_setup_done":true,"added_at":1798468936,"last_used_at":1798468936}],"default_target":{"account":"me1","folder_id":"","folder_name":"mpvx"}})";
+    std::ofstream(state / "cloud-accounts.json") << accounts;
+    std::ofstream(state / "cloud-secrets.json")
+        << R"({"version":1,"items":[{"kind":"gdrive-client-secret","key":"1234-abc.apps.googleusercontent.com","secret":"GOCSPX-one"},{"kind":"gdrive-refresh","key":"me1","secret":"rt-1"}]})";
+    std::ofstream(state / "transfers.json")
+        << R"({"version":1,"transfers":[{"id":"88257a5bca88b093c9048f02428b4928","account":"me1","folder_id":"films","folder_name":"mpvx","playlist_folder":"","page_url":"https://example.com/watch?v=1","format_ids":[],"format":"bv*+ba/b","kind":"direct","title":"A video","ext":"","source_key":"","thumbnail":"","state":"failed","session_uri":"","total_bytes":0,"confirmed_bytes":0,"accept_ranges":false,"error_code":"15","error_message":"yt-dlp failed.","drive_file_id":"","web_view_link":"","attempts":0,"not_before":0,"created_at":1798468936,"updated_at":4000000000,"staging_dir":""}]})";
+    w.use(inside);
+
+    // While a window of the older mpvx is open, nothing is copied.
+    const int old_window = ::open((state / "transfers.json.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    REQUIRE(::flock(old_window, LOCK_EX | LOCK_NB) == 0);
+    w.start();
+    REQUIRE(wait_until([&] { return w.view().state == PluginState::Blocked; }));
+    REQUIRE(w.view().reason == plugin::BlockReason::NotReady);
+    REQUIRE(w.view().message.contains("Close the other mpvx window"));
+    REQUIRE_FALSE(fs::exists(state / "plugins/gdrive/cloud-accounts.json"));
+    ::close(old_window);
+    w.stop();
+
+    // Without a new sign-in, the videos are there and play.
+    w.start();
+    REQUIRE(wait_until([&] { return w.view().state == PluginState::Ready; }));
+    REQUIRE(wait_until([&] { return w.host->jobs().size() == 1; }));
+    REQUIRE(w.host->jobs()[0].title == "A video");
+    w.add_my_drive();
+    REQUIRE(wait_until([&] { return w.found("Movie") == std::vector<std::string>{"gdrive://me1/file/movie"}; }));
+    REQUIRE(w.player->load_file("gdrive://me1/file/movie"));
+    REQUIRE(wait_until([&] { return w.position() > 0.1; }));
+    REQUIRE(w.opened.empty());
+    REQUIRE(read_text(state / "cloud-accounts.json") == accounts);
+    REQUIRE(read_text(state / "cloud-secrets.json").contains("rt-1"));
+    w.stop();
+
+    // Only once: accounts that the user removes from the plugin don't come back.
+    fs::remove_all(state / "plugins/gdrive");
+    w.start();
+    REQUIRE(wait_until([&] { return w.view().id == "gdrive"; }));
+    REQUIRE_FALSE(wait_until([&] { return fs::exists(state / "plugins/gdrive/cloud-accounts.json"); }, 1s));
 }
 
 TEST_CASE("Drive plugin in mpvx: its manifest", "[plugin][gdrive]") {

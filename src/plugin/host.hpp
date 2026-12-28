@@ -10,6 +10,7 @@
 #include "plugin/isolation.hpp"
 #include "plugin/item_ids.hpp"
 #include "plugin/jobs.hpp"
+#include "plugin/legacy_drive.hpp"
 #include "plugin/loop.hpp"
 #include "plugin/manifest.hpp"
 #include "plugin/packages.hpp"
@@ -233,6 +234,10 @@ private:
     void activate_wanted();
     void check(Session& s, Event then);
     void checked(Session& s, Event then, const CheckResult& r);
+    // §13.3
+    [[nodiscard]] bool must_take_over_drive(const Session& s) const;
+    void take_over_drive(Session& s, Event then);
+    void drive_taken_over(const std::string& id, std::uint64_t generation, Event then, bool unfinished, const std::expected<void, std::string>& r);
     void block(Session& s, BlockReason reason, std::string message, std::string commands = {});
     void apply(Session& s, Event e);
     [[nodiscard]] std::expected<SandboxSpec, std::string> sandbox_spec(const Session& s) const;

@@ -37,6 +37,7 @@ struct PluginsFile {
     std::map<std::string, PluginRecord> plugins;
     std::uint64_t index_serial{0};  // of the newest list seen
     std::int64_t update_check{0};   // the last one, in seconds since 1970
+    bool drive_moved{false};        // the Google Drive plugin has what mpvx's own left behind (§13.3)
     friend bool operator==(const PluginsFile&, const PluginsFile&) = default;
 };
 
