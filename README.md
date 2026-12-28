@@ -9,7 +9,7 @@ A high-performance, modern media player desktop application built with **C++26**
 - **Modern C++26**: Built with the latest C++26 standard (`-std=c++26 -freflection`, GCC 16+), utilizing `std::println`, `<expected>`, concepts, and designated initializers.
 - **Slint UI Frontend**: Reactive, declarative, and hardware-accelerated user interface featuring a dark theme, auto-hiding playback controls, progress seeking, and volume control.
 - **libmpv Backend**: Robust media playback engine for seamless local and remote video/audio playback.
-- **Plugins**: Separate, sandboxed programs in any language that talk JSON-RPC with mpvx. Settings installs and updates them from a signed list or a GitHub release, after showing what they may do. Services such as Google Drive are optional plugins, not a part of mpvx ([tutorial](examples/plugins/chapter-skipper/README.md), [specification](docs/plugin-system-spec.md)).
+- **Plugins**: Separate, sandboxed programs in any language that talk JSON-RPC with mpvx. Settings installs and updates them from a signed list or a GitHub release, after showing what they may do. Services such as [Google Drive](https://github.com/quiet-visage/mpvx-plugin-gdrive) are optional plugins, not a part of mpvx ([tutorial](examples/plugins/chapter-skipper/README.md), [specification](docs/plugin-system-spec.md)).
 - **CPM.cmake Package Management**: Integrated CMake Package Manager (CPM) for zero-setup, reproducible dependency resolution and caching with zero external CLI requirements.
 - **Standard Tooling**: Clang-Format, Clang-Tidy, and CMake Presets for Debug, Release, and Sanitizers.
 
@@ -27,7 +27,6 @@ mpvx/
 ├── scripts/                  # Dependency setup, UI lint, fuzzing, signing the plugin list, Android helpers
 ├── include/mpvx/             # Public headers of the core and plugin libraries
 ├── sdk/cpp/                  # What mpvx and plugins written in C++ share
-├── plugins/gdrive/           # Google Drive, an optional plugin (not installed with mpvx; moves to its own repository)
 ├── examples/plugins/         # Example plugins, with a tutorial
 ├── src/
 │   ├── *.cpp                 # mpvx_core: player, renderer, library, config, keymap, playlists

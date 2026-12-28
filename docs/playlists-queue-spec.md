@@ -1,7 +1,7 @@
 # Playlists, Watch Queue & Autoplay — UX & Technical Implementation Specification
 
 > **Document Status:** `ACCEPTED (v1: Queue, End-of-Video HUD, Autoplay, Local Playlists; v2: Google Drive sync, §10)`; v1 (Phases 1a, 1b, 1c) implemented 2026-11-23; 1.1 and v2 open. Revised 2026-11-23 after a review against the code (§11).  
-> **Related Specs:** [Main Media Controls UI Spec](main-media-controls-ui-spec.md) · [Mini Player UI Spec](mini-player-ui-spec.md) · [Video Picker UI Spec](video-picker-ui-spec.md) · [Google Drive Spec](google-drive-spec.md) · [Configuration UI Spec](configuration-ui-spec.md)  
+> **Related Specs:** [Main Media Controls UI Spec](main-media-controls-ui-spec.md) · [Mini Player UI Spec](mini-player-ui-spec.md) · [Video Picker UI Spec](video-picker-ui-spec.md) · [Google Drive Spec](https://github.com/quiet-visage/mpvx-plugin-gdrive/blob/main/docs/google-drive-spec.md) · [Configuration UI Spec](configuration-ui-spec.md)  
 > **Target Toolchain & Dependencies:** C++26, Slint `1.19.0`, `libmpv` 2.5. No new dependencies: v1 must build with `MPVX_ENABLE_CLOUD=OFF`.
 
 This specification adds three connected features to **mpvx**:
@@ -645,7 +645,7 @@ The switch is in the playlist's header menu: `Store in Google Drive ▸ <account
 
 ### 10.2 Where on Drive
 
-- `mpvx/Playlists/<name>.mpvx-playlist.tsv` inside the account's app-created `mpvx` folder (`ensure_mpvx_folder`, [src/cloud/service.cpp](../src/cloud/service.cpp)). The existing `drive.file` scope can create and update it; no new consent.
+- `mpvx/Playlists/<name>.mpvx-playlist.tsv` inside the account's app-created `mpvx` folder (`ensure_mpvx_folder`, `src/cloud/service.cpp`). The existing `drive.file` scope can create and update it; no new consent.
 - Tagged with `appProperties`: `mpvx_kind=playlist`, `mpvx_playlist_id=<id>`, `mpvx_ver=1`. The file ID is stored locally as the line `drive	<account>	<fileId>`.
 - The same TSV bytes as the local file (§5.2), uploaded as `text/tab-separated-values`.
 - **Discovery:** an explicit `files.list` query, `appProperties has { key='mpvx_kind' and value='playlist' } and trashed = false`, per account at startup and when the change feed reports a change under `mpvx/Playlists`. Don't rely on the library's Drive index for this: it indexes library roots and video files, and the user may have removed the `mpvx` folder from their roots. Files that have no local copy appear in the sidebar on other machines automatically (as *Drive only*). `drive.file` covers files the app created on any device with the same OAuth client.

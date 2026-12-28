@@ -1,7 +1,7 @@
 # Plugin System (Out-of-Process JSON-RPC): Supervisor, Sandbox, Distribution & Google Drive Extraction — Technical Specification
 
 > **Document Status:** `IN IMPLEMENTATION` (hardened 2026-12-22). Phases 0 to 4 are implemented on the branch `plugin-system`, except for the checks with a real Google account; what was found and changed on the way is in §30, tagged **[I-n]**. Decisions marked **(owner)** in §1.3 are settled; the rest are proposals to review. Open questions are in §21 and §29. Amendments from hardening are tagged **[H-n]** and listed in §23.  
-> **Related Specs:** [Google Drive Spec](google-drive-spec.md) · [Android Port Spec](android-port-spec.md) · [Configuration UI Spec](configuration-ui-spec.md) · [Video Picker UI Spec](video-picker-ui-spec.md) · [Playlists & Queue Spec](playlists-queue-spec.md)  
+> **Related Specs:** [Google Drive Spec](https://github.com/quiet-visage/mpvx-plugin-gdrive/blob/main/docs/google-drive-spec.md) · [Android Port Spec](android-port-spec.md) · [Configuration UI Spec](configuration-ui-spec.md) · [Video Picker UI Spec](video-picker-ui-spec.md) · [Playlists & Queue Spec](playlists-queue-spec.md)  
 > **Target Toolchain & Dependencies:** C++26 with static reflection (GCC `16.2.1`; clang-p2996 for Android), Slint `1.19.0`, `libmpv` 2.5, libcurl ≥ 8, OpenSSL, glaze 9.1.0 (all already used by `mpvx_cloud`). **New, runtime, Linux only:** `bubblewrap`, a required dependency of mpvx packages **[H-48]** (§16); 0.12.0 or later is recommended **[H-1]** (§7.1).
 
 This specification adds **plugins** to **mpvx**. A plugin is a separate program, written in any language, that mpvx starts, supervises and isolates. The two exchange JSON-RPC messages over the plugin's stdin and stdout. Plugins are published on GitHub.
@@ -9,7 +9,7 @@ This specification adds **plugins** to **mpvx**. A plugin is a separate program,
 It also moves **Google Drive** out of the main program. Drive becomes a plugin in its own repository, still installed with mpvx and enabled by default. An **MCP** plugin, which lets AI assistants control mpvx, is the second official plugin. A small Python example ships in this repository.
 
 It changes:
-- `mpvx_cloud` ([src/cloud/](../src/cloud/)) is split. Generic parts become host services in this repository, and Google-specific parts move to the Drive plugin (§13.1).
+- `mpvx_cloud` (`src/cloud/`) is split. Generic parts become host services in this repository, and Google-specific parts move to the Drive plugin (§13.1).
 - The hard-coded `gdrive://` checks in the core become a table of URI schemes (§3.4).
 - `[cloud]` in `config.toml` becomes `[plugin-gdrive]` (§13.3).
 - [Android Port Spec §7](android-port-spec.md) will run Drive as an in-process plugin (§13.5).
@@ -107,7 +107,7 @@ It changes:
 | :--- | :--- |
 | `AppPorts::source_factory` and `AppPorts::register_protocols` ([src/app/app_run.hpp](../src/app/app_run.hpp)). Android's file source already uses the first. | Plugin library sources and stream schemes plug in here. |
 | `LibrarySource` ([include/mpvx/library_source.hpp](../include/mpvx/library_source.hpp)) | Implemented once, generically, over the mirror (§9). |
-| `DriveStream` ([src/cloud/drive_stream.hpp](../src/cloud/drive_stream.hpp)): windows, prefetch, retry | Becomes the generic remote stream (§8). |
+| `DriveStream` (`src/cloud/drive_stream.hpp`): windows, prefetch, retry | Becomes the generic remote stream (§8). |
 | Unknown tables in `config.toml` are kept as they are | Settings of a removed plugin survive (§10.3). |
 | `config.toml` allows **one** level of `[table]`, with names up to 64 bytes | Plugin tables are `[plugin-<id>]`, not `[plugins.<id>]`. |
 | `gdrive` checks: 20 lines in `src/library.cpp`, plus `config.cpp`, `watch_history.cpp`, `player.cpp`, `queue_builder.cpp`, `settings_controller.cpp`; 12 `MPVX_HAS_CLOUD` lines in `app_run.cpp` | Replaced by the scheme table (§3.4). |
@@ -195,7 +195,7 @@ examples/plugins/chapter-skipper/     The example (§15)
 
 **Dependency rule.** `mpvx_core` doesn't depend on `mpvx_plugin`, just as it doesn't depend on `mpvx_cloud` today. The app connects them in `app_run.cpp`.
 
-### 3.3 Threads (Additions to [Google Drive Spec §3.2](google-drive-spec.md))
+### 3.3 Threads (Additions to [Google Drive Spec §3.2](https://github.com/quiet-visage/mpvx-plugin-gdrive/blob/main/docs/google-drive-spec.md))
 
 | Thread | Owner | Allowed | Forbidden |
 | :--- | :--- | :--- | :--- |
@@ -701,7 +701,7 @@ Whenever `bwrap` is missing or the check fails:
 
 ### 8.1 Opening
 
-`RemoteStream` is today's `DriveStream` without its Google-specific code. It keeps the windowing, prefetch, integrity check and cancellation of [Google Drive Spec §5.3–5.5](google-drive-spec.md).
+`RemoteStream` is today's `DriveStream` without its Google-specific code. It keeps the windowing, prefetch, integrity check and cancellation of [Google Drive Spec §5.3–5.5](https://github.com/quiet-visage/mpvx-plugin-gdrive/blob/main/docs/google-drive-spec.md).
 
 1. mpvx registers each scheme on every mpv handle, as `register_gdrive` does now.
 2. mpv opens a URI. On mpv's thread, mpvx starts the plugin if needed and sends `source.open {uri}`.
@@ -759,7 +759,7 @@ mpvx retries network failures and `5xx` itself. For other failures, and shortly 
 - **[H-26] What counts as a failure:** `416` is the end of the file. `200` for a range that doesn't start at 0, or a different total size than at opening, stops the stream ("The file changed"). `401`, `403`, `404`, `429` and other `4xx` go to the plugin.
 - **[H-26] Early renewal** starts 60 s before the headers expire, or at half their lifetime if that is less than 120 s. The time is a hint: `CLOCK_MONOTONIC` stops during suspend, so after waking up the first request may get a `401`, which goes to the plugin as usual.
 - **If the plugin is down,** the stream continues until its headers stop working. It then waits for the restarted plugin within the existing 30 s retry budget.
-- The table in [Google Drive Spec §5.6](google-drive-spec.md) keeps its behaviour: the Drive plugin decides what each `403` means, and *Play anyway* becomes an `action`.
+- The table in [Google Drive Spec §5.6](https://github.com/quiet-visage/mpvx-plugin-gdrive/blob/main/docs/google-drive-spec.md) keeps its behaviour: the Drive plugin decides what each `403` means, and *Play anyway* becomes an `action`.
 
 ### 8.4 Sources Without a URL (v2)
 
@@ -834,7 +834,7 @@ One `LibrarySource` implementation serves all plugins. `list`, `walk`, `crumbs`,
 
 ### 10.1 Secrets
 
-The existing `SecretStore` moves to `src/plugin/`. Entries are stored under the kind `plugin:<id>`, which mpvx sets itself, so a plugin can't name another plugin's entries. Limits: 64 entries, 16 KiB each. **[H-29]** Keys are `[A-Za-z0-9._-]{1,128}`. `secrets.get` of an unknown key gives `not_found`; `secrets.delete` of one succeeds. If the keyring is locked and the user doesn't unlock it within 2 minutes, the answer is `unavailable`, never `not_found`, so a plugin doesn't mistake it for being signed out. The file fallback and its warning stay as in [Google Drive Spec §4.6](google-drive-spec.md). Removing a plugin offers to delete its entries.
+The existing `SecretStore` moves to `src/plugin/`. Entries are stored under the kind `plugin:<id>`, which mpvx sets itself, so a plugin can't name another plugin's entries. Limits: 64 entries, 16 KiB each. **[H-29]** Keys are `[A-Za-z0-9._-]{1,128}`. `secrets.get` of an unknown key gives `not_found`; `secrets.delete` of one succeeds. If the keyring is locked and the user doesn't unlock it within 2 minutes, the answer is `unavailable`, never `not_found`, so a plugin doesn't mistake it for being signed out. The file fallback and its warning stay as in [Google Drive Spec §4.6](https://github.com/quiet-visage/mpvx-plugin-gdrive/blob/main/docs/google-drive-spec.md). Removing a plugin offers to delete its entries.
 
 ### 10.2 Sign-In
 
@@ -846,7 +846,7 @@ The sandbox can't open a browser, so mpvx runs the redirect part of OAuth:
 4. The reply contains the redirect's query parameters. mpvx has already checked `state` **[H-30]** against the one in the URL. A refusal by the user arrives as a normal reply with `error=access_denied`. After 5 minutes, or if the user cancels: `cancelled`. A wrong `state` ends the sign-in with `-32603`.
 5. The plugin exchanges the code and stores the token with `secrets.set`.
 
-One sign-in at a time, **[H-30]** across all plugins; a second `auth.begin` gets `not_now`. A session ends when its plugin stops, or 10 minutes after `auth.begin`. Listener rules are unchanged ([Google Drive Spec §4.3](google-drive-spec.md)). On Android, `auth.open` uses the platform's own sign-in (§13.5).
+One sign-in at a time, **[H-30]** across all plugins; a second `auth.begin` gets `not_now`. A session ends when its plugin stops, or 10 minutes after `auth.begin`. Listener rules are unchanged ([Google Drive Spec §4.3](https://github.com/quiet-visage/mpvx-plugin-gdrive/blob/main/docs/google-drive-spec.md)). On Android, `auth.open` uses the platform's own sign-in (§13.5).
 
 ### 10.3 Settings
 
@@ -1128,7 +1128,7 @@ Plugin name, author, version and where it comes from; then the permissions as se
 
 ## 13. Google Drive Plugin
 
-Repository: `quiet-visage/mpvx-plugin-gdrive`, C++, built on `sdk/cpp`. ~~Bundled and enabled by default.~~ An optional plugin (I-83). Until that repository exists, it is in `plugins/gdrive/` here, and `mpvx --plugin-dev <build folder>/gdrive-plugin` runs it.
+Repository: `quiet-visage/mpvx-plugin-gdrive`, C++, built on `sdk/cpp`. ~~Bundled and enabled by default.~~ An optional plugin (I-83). `mpvx --plugin-dev <its build folder>/package` runs it.
 
 ### 13.1 Where the Code Goes
 
@@ -1318,11 +1318,11 @@ The folder's README is the tutorial: run it with `mpvx --plugin-dev examples/plu
 
 ```cmake
 option(MPVX_ENABLE_PLUGINS "Plugin host (libcurl, OpenSSL, glaze)" ON)
-option(MPVX_BUILD_GDRIVE_PLUGIN "Build the Google Drive plugin and its tests" ON)  # never installed
+set(MPVX_PLUGIN_SOURCE "" CACHE PATH "Folder of a plugin written in C++, to build and test it with mpvx")  # never installed
 ```
 
 - `mpvx_plugin` takes over the role and rules of `mpvx_cloud`: it is the only library in mpvx that sees glaze and curl.
-- **Drive** ~~is fetched with CPM, pinned to a tag and hash~~ isn't built or installed with mpvx once it has its own repository (I-83). On Linux it builds `mpvx-gdrive`; on Android it is linked into the app. `sdk/cpp` is used from the parent build if present, and fetched otherwise, so the plugin's repository also builds alone. A native plugin may load libraries only from `/usr` or its own folder (`$ORIGIN`), since nothing else is visible in the sandbox.
+- **Drive** ~~is fetched with CPM, pinned to a tag and hash~~ isn't built or installed with mpvx (I-83, I-84). On Linux it builds `mpvx-gdrive`; on Android it is linked into the app. `sdk/cpp` is used from the parent build if present, and fetched otherwise, so the plugin's repository also builds alone. A native plugin may load libraries only from `/usr` or its own folder (`$ORIGIN`), since nothing else is visible in the sandbox.
 - **`MPVX_ENABLE_PLUGINS=OFF`** behaves like `MPVX_ENABLE_CLOUD=OFF` did: remote library folders are kept but not scanned.
 - ~~`bubblewrap` becomes a recommended package dependency~~ **[H-48] mpvx packages require `bubblewrap`** (`Depends`, `Requires`) when built with `MPVX_ENABLE_PLUGINS=ON`, and `scripts/setup-deps.sh` installs it. mpvx itself still starts without it; plugins are then `Blocked` (§7.4).
 - `mpvx-plugin-launch` (§7.1) is installed in `<prefix>/lib/mpvx/`. It uses only system calls and links nothing from mpvx. Linux only.
@@ -1442,7 +1442,7 @@ Plugins page states, permissions dialog (default focus on **Cancel**), missing-p
 
 ### 19.4 Fuzzing
 
-`fuzz_plugin_envelope`, `fuzz_plugin_manifest`, `fuzz_plugin_index`, `fuzz_plugin_page` and `fuzz_scheme_template`, with the existing driver. Same acceptance as [Google Drive Spec §12.4](google-drive-spec.md).
+`fuzz_plugin_envelope`, `fuzz_plugin_manifest`, `fuzz_plugin_index`, `fuzz_plugin_page` and `fuzz_scheme_template`, with the existing driver. Same acceptance as [Google Drive Spec §12.4](https://github.com/quiet-visage/mpvx-plugin-gdrive/blob/main/docs/google-drive-spec.md).
 
 ### 19.5 Performance
 
@@ -1506,11 +1506,12 @@ Each phase leaves mpvx releasable. Drive keeps working from inside mpvx until Ph
 ### Phase 4: Drive as a plugin, in this repository
 - `RemoteStream`, `RemoteIndex`, `RemoteSource`, secrets, sign-in, `ui.page`, prompts and jobs. Drive moves to `plugins/gdrive/` and runs as a separate process, behind a build option.
 - The unfinished changes to `src/cloud/service.cpp` in the working tree should be committed first.
-- **Exit:** every row of §13.2 works; all applicable Drive tests pass through the protocol; §19.5 is met; the manual checks of [Google Drive Spec §12.5](google-drive-spec.md) pass with real accounts.
+- **Exit:** every row of §13.2 works; all applicable Drive tests pass through the protocol; §19.5 is met; the manual checks of [Google Drive Spec §12.5](https://github.com/quiet-visage/mpvx-plugin-gdrive/blob/main/docs/google-drive-spec.md) pass with real accounts.
 
 ### Phase 5: The split
 - Done: `src/cloud`, the Cloud page and `MPVX_ENABLE_CLOUD` are removed, and the migration (§13.3) is live.
-- Open: Drive gets its own repository and is listed. ~~It is bundled.~~ (I-83)
+- Done: Drive has its own repository (I-84). ~~It is bundled.~~ (I-83)
+- Open: the first release, and its place on the list.
 - **Exit:** a profile from the last release is upgraded without signing in again and loses nothing, and going back to that release works.
 
 ### Phase 6: Android
@@ -2421,7 +2422,7 @@ Where the code differs from the text above, this section is right.
 | I-47 | §9.3 | `source.create_folder` answers with an entry as in `source.browse`. | The dialog shows the new folder at once and can choose it. |
 | I-48 | §3.2, §16 | The structs of the messages are in `sdk/cpp/include/sdk/wire/`. New in the SDK: `client.hpp` (a plugin's side of the connection), `transport.hpp`, `files.hpp`. | The Drive plugin uses the same structs as mpvx. |
 | I-49 | §13.5 | `HostOptions::linked`: a plugin inside mpvx gets one end of a socket pair instead of two queues. Its thread can't be killed, only cut off, so it must end soon after the connection does. | mpvx's side is the same code as for a process. |
-| I-50 | §13.1 | `plugins/gdrive/src/cloud/` has Google's API, accounts, yt-dlp and transfers. The built-in Drive uses the same files until Phase 5. `src/gdrive/` is the plugin. `MPVX_GDRIVE_PLUGIN=ON` puts the plugin in place of the built-in Drive; both are always built and tested. | One copy of the code. |
+| I-50 | §13.1 | `plugins/gdrive/src/cloud/` has Google's API, accounts, yt-dlp and transfers. The built-in Drive uses the same files until Phase 5. `src/gdrive/` is the plugin. `MPVX_GDRIVE_PLUGIN=ON` puts the plugin in place of the built-in Drive; both are always built and tested. | One copy of the code. Since I-84 it is in `mpvx-plugin-gdrive`. |
 | I-51 | §13.2 | Folders with special IDs: `root` (My Drive), `shared-with-me`, and `mpvx-folder` in dialogs, the folder for saved videos before it exists. A list has one position per shared drive, so the cursor is a small JSON object. | Google has no ID for "Shared with me". |
 | I-52 | §13.2 | Pictures of accounts aren't shown any more. | A page has no pictures, and a server would have been needed in `stream_hosts` only for them. |
 | I-53 | §13.2 | New settings of the plugin: `subtitle_languages`, which came from mpvx's own subtitle setting, and `js_runtime`. | A plugin can't see mpvx's settings. |
@@ -2455,5 +2456,6 @@ Where the code differs from the text above, this section is right.
 | I-81 | §8.3 | `Retry-After` is followed up to 30 s, like `retry_after_ms`. After that mpvx tries again, although the server asked for more. | Somebody is watching. The limit of 6 renewals ends it if the server still refuses. |
 | I-82 | §11.4, §12.1 | Plugins are found and installed in a dialog of its own, which also shows what GitHub says about a plugin's repository. | Wanted by the owner, after IINA's. The page is for what is installed; the stars and the last push help to choose. |
 | I-83 | §1.3, §7.4, §10.9, §11.2, §13, §16, §20 | Google Drive isn't bundled with mpvx. It is an optional plugin like any other, so it has no exceptions: without a sandbox it is `Blocked`, and `browser_cookies` is for official plugins on the signed list instead of bundled ones: mpvx refuses it to unlisted plugins, and `plugin-index.py` signs no list that gives it to any other. mpvx keeps the rule for `gdrive://` addresses, so libraries, histories and playlists stay valid without the plugin. | Owner's decision, 2026-12-28: an open-source player shouldn't ship a proprietary service, and mpvx is easier to test without it. |
+| I-84 | §13, §16, §20 | `mpvx-plugin-gdrive` takes the SDK from mpvx's source at a pinned commit. Its tests that need the real host are in its own repository and are built with mpvx's option `MPVX_PLUGIN_SOURCE`, which works for any plugin written in C++. `mpvx_secrets` is a part of `mpvx_plugin` again. | mpvx has no code for Google's service, apart from what old libraries and accounts need: the rule for `gdrive://` addresses, `legacy_drive.cpp`, and the copy of the old settings. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.

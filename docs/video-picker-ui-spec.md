@@ -251,7 +251,6 @@ in-out property <string> current-folder-path: "";
 in property <[FolderNode]> picker-folders: [];
 in property <[string]> picker-breadcrumbs: [];
 in property <[VideoEntry]> picker-continue-watching: [];
-in property <[VideoEntry]> picker-direct-videos: [];
 in property <[VideoGridRow]> picker-direct-video-rows: []; // Virtualized ListView rows for 1,000+ video folders
 in property <int> picker-grid-columns: 4;
 in property <[ShelfSection]> picker-shelves: [];

@@ -1,7 +1,7 @@
 # Watch History, Continue Watching & Playback Resume — Hardened Architecture & Technical Specification
 
 > **Document Status:** `PROPOSED (Hardened)` (authored 2026-11-29 after full codebase audit)  
-> **Related Specs:** [Video Picker UI Spec](video-picker-ui-spec.md) · [Glass Visual Language UI Spec](glass-visual-language-ui-spec.md) · [Mini Player UI Spec](mini-player-ui-spec.md) · [Playlists & Watch Queue Spec](playlists-queue-spec.md) · [Google Drive Spec](google-drive-spec.md) · [Configuration UI Spec](configuration-ui-spec.md)  
+> **Related Specs:** [Video Picker UI Spec](video-picker-ui-spec.md) · [Glass Visual Language UI Spec](glass-visual-language-ui-spec.md) · [Mini Player UI Spec](mini-player-ui-spec.md) · [Playlists & Watch Queue Spec](playlists-queue-spec.md) · [Google Drive Spec](https://github.com/quiet-visage/mpvx-plugin-gdrive/blob/main/docs/google-drive-spec.md) · [Configuration UI Spec](configuration-ui-spec.md)  
 > **Target Toolchain & Dependencies:** C++26, Slint `1.19.0`, `libmpv` 2.5. No new dependencies; must build with `MPVX_ENABLE_CLOUD=OFF` and `ON`.
 
 This specification addresses all correctness bugs, concurrency races, persistence hazards, performance bottlenecks, configurability gaps, and UX deficiencies discovered in **mpvx**'s watch history, "last watched" surfaces (Hero, Continue Watching, History, Recently Added), and continue-watching resume pipeline.
@@ -417,7 +417,7 @@ To make concurrent `mpvx` instances completely safe against lost updates and `.t
 
 - Split `mark_watched(path, bool watched)` semantics cleanly:
   - `mark_watched(path, true)`: sets `watched = true`, `position_sec = duration_sec`, `last_watched_at = now_sec`, adds key to `dirty_keys_`, removes from `deleted_keys_`.
-  - `mark_watched(path, false)` (and `remove_watch_entry(path)`): **erases** the key from `watch_history_`, adds key to `deleted_keys_`, removes from `dirty_keys_`.
+  - `mark_watched(path, false)`: **erases** the key from `watch_history_`, adds key to `deleted_keys_`, removes from `dirty_keys_`.
 - Both schedule `FlushMode::Durable`, set `pending_rescan_ = true`, bump `nav_epoch_`, and invalidate any playback-captured thumbnail for that key (§6.4).
 
 ### 5.6 Clear-History Guard Against Paused Player Re-Insertion (Fixes B14)
@@ -439,7 +439,7 @@ To make concurrent `mpvx` instances completely safe against lost updates and `.t
    - Lifecycle flushes (`flush_progress_and_frame` on pause, seek-end, stop, minimize, EOF, shutdown) always bypass coalescing and record exact `snap.position_sec`.
 2. **Tiered durability & storm-free flush throttling:**
    - Periodic background flushes: when `(now_ms - last_history_flush_ms_) >= config.history_flush_interval_ms`, immediately update `last_history_flush_ms_ = now_ms` under `state_mutex_` before notifying `cmd_cv_` with `FlushMode::NonDurable` (`durable = false` — atomic rename, zero `fsync()` stalls). This eliminates 10–60 Hz `cmd_cv_` storms when T3 is busy.
-   - Lifecycle flushes (`pause`, `stop`, `EOF`, `mark_watched`, `remove_watch_entry`, `clear_watch_history`, `prune_missing_watch_history`, `shutdown()`): escalate pending flush mode to `FlushMode::Durable` (`durable = true` — full `fsync(fd)` + `fsync(dir)`).
+   - Lifecycle flushes (`pause`, `stop`, `EOF`, `mark_watched`, `clear_watch_history`, `prune_missing_watch_history`, `shutdown()`): escalate pending flush mode to `FlushMode::Durable` (`durable = true` — full `fsync(fd)` + `fsync(dir)`).
 3. **Live-stream exclusion:**
    - Both `on_time_pos` and `flush_progress_and_frame` check `snap.duration_sec > 0.0 && std::isfinite(snap.duration_sec)` before recording.
 
@@ -503,7 +503,7 @@ In `continue_watching_items` (bounded to `kContinueWatchingHomeCap = 20` on `Hom
 3. **`PickerUiController::choose_hero` (`src/main.cpp`):**
    - Reset `hero_pinned_key_ = 0` whenever:
      - `clear_watch_history` is invoked,
-     - `mark_watched` / `remove_watch_entry` targets the currently pinned hero,
+     - `mark_watched` targets the currently pinned hero,
      - `start_playback` advances to a different video while in the Mini Player (`keep_surface == true`).
    - In `choose_hero()`, if `hero_pinned_key_ != 0` was originally picked from `continue_watching` and is no longer `resumable`, unpin it so the next most-recently-watched in-progress video takes over.
 
@@ -520,7 +520,7 @@ In `continue_watching_items` (bounded to `kContinueWatchingHomeCap = 20` on `Hom
      - `kIndexFlagPlaybackFrame = 1u << 2` (`0x4`, set by `process_captured_frame()`)
    - `process_captured_frame()` checks `media_index_[cache_key].flags`: if `kIndexFlagArtworkCover` is set, **skip overwriting `.mpxt` and `.mpxh`** so embedded covers and poster sidecars are never destroyed.
 3. **Revert on watched / reset:**
-   - When `mark_watched(path, true)`, `record_playback_completed(path, dur)`, or `remove_watch_entry(path)` runs, if `media_index_[cache_key].flags & kIndexFlagPlaybackFrame` is set:
+   - When `mark_watched(path, true)` or `record_playback_completed(path, dur)` runs, if `media_index_[cache_key].flags & kIndexFlagPlaybackFrame` is set:
      - Clear `kIndexFlagHasThumb | kIndexFlagPlaybackFrame`, remove `.mpxt` and `.mpxh` from `thumb_dir_`, evict `cache_key` from `l1_pixels_`, and allow the next scan to regenerate the clean 10% thumbnail.
 
 ### 6.5 Live Library Refresh Triggers During Mini Player Playback (Fixes B11)
@@ -578,7 +578,7 @@ In `include/mpvx/config.hpp` (`LibraryConfig`) and `src/app/settings_controller.
 | :--- | :--- |
 | `include/mpvx/watch_history.hpp` *(new)* | `WatchThresholdPolicy`, `WatchHistoryConfig`, `WatchHistoryEntry`, `TransparentStringHash`, `WatchHistoryMap`, `FlushMode`, `RecordOutcome`, `WatchHistoryStats`, `WatchHistoryStore`, pure threshold helpers, `parse_watch_history()`, `serialize_watch_history()`. |
 | `src/watch_history.cpp` *(new)* | Implementation of `WatchHistoryStore`, strict single-pass TSV parser, O(N) soft-cap eviction, deterministic pointer-sorted serializer, `flock(2)` multi-instance merge. |
-| `include/mpvx/library.hpp` | Includes `watch_history.hpp`; `LibraryNavKind::History`; `ScannedVideoItem::resumable`; `LibraryService::set_watch_history_config()`, `record_playback_completed()`, `remove_watch_entry()`, `prune_missing_watch_history()`, `history_clear_epoch()`; `MediaIndexRecord` flag constants (`kIndexFlagHasThumb`, `kIndexFlagArtworkCover`, `kIndexFlagPlaybackFrame`). |
+| `include/mpvx/library.hpp` | Includes `watch_history.hpp`; `LibraryNavKind::History`; `ScannedVideoItem::resumable`; `LibraryService::set_watch_history_config()`, `record_playback_completed()`, `prune_missing_watch_history()`, `history_clear_epoch()`; `MediaIndexRecord` flag constants (`kIndexFlagHasThumb`, `kIndexFlagArtworkCover`, `kIndexFlagPlaybackFrame`). |
 | `include/mpvx/player.hpp` | `PlaybackProgressSnapshot` struct (with `canonical_key` & `load_gen`); `Player::progress_snapshot() const`. |
 | `include/mpvx/config.hpp` | New reflected fields in `PlaybackConfig` (`resume_rewind_s`, `resume_start_pct`, `resume_start_cap_s`, `watched_end_pct`, `watched_end_cap_s`) and `LibraryConfig` (`record_watch_history`, `capture_playback_frames`, `max_history_entries`, `history_flush_interval_s`, `prune_missing_watch_history`). |
 | `src/fs_util.hpp/.cpp` | `canonicalize_local_path(std::string_view)`; `ScopedFileLock` (`flock(2)` RAII wrapper); PID-unique `O_EXCL` temp files in `write_file_atomic()`. |
@@ -682,7 +682,7 @@ Add a dedicated fuzz target in `tests/fuzz/CMakeLists.txt` (linking only `mpvx_c
 ### Phase 1 — Domain Store, Core Correctness & Persistence Hardening (B1–B5, B8–B10, B13–B17, G2, H1–H4)
 1. Create `include/mpvx/watch_history.hpp` and `src/watch_history.cpp` (`WatchThresholdPolicy`, `WatchHistoryStore`, heterogeneous map, CoW snapshots, strict parser, O(N) eviction, deterministic serializer, diagnostic counters).
 2. Harden `src/fs_util.hpp/.cpp` with `canonicalize_local_path()`, `ScopedFileLock` (`flock(2)`), and PID-unique `O_EXCL` temp files in `write_file_atomic()`.
-3. Wire `WatchHistoryStore` into `LibraryService` (zero-syscall `LocalSource::history_key()`, bounded canonical cache, tiered durability, flush storm fix, `record_playback_completed()`, `remove_watch_entry()`, `prune_missing_watch_history()`, clear-history epoch guard).
+3. Wire `WatchHistoryStore` into `LibraryService` (zero-syscall `LocalSource::history_key()`, bounded canonical cache, tiered durability, flush storm fix, `record_playback_completed()`, `prune_missing_watch_history()`, clear-history epoch guard).
 4. Harden `Player` with `PlaybackProgressSnapshot` (pre-canonicalized key + `load_gen`), superseded-load guards on `FILE_LOADED` / `PLAYBACK_RESTART`, `start=none` reset after resume/fallback seek, and yt-dlp multi-item `effective_path_`.
 5. Add `tests/test_watch_history.cpp`, `tests/fuzz/fuzz_watch_history.cpp`, and Phase 1 `test_library.cpp` / `test_player.cpp` tests.
 6. **Exit criteria:** all Phase 1 Catch2 tests and `fuzz_watch_history_smoke` pass under ASan/UBSan and TSan; §8.3 perf budgets met.
