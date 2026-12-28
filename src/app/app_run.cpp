@@ -1111,7 +1111,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     });
 
     // Every "play this" entry point goes through here (GUI thread). Opening can take seconds
-    // (Drive, URLs), so the HUD is reset first: nothing of the previous file (title, time,
+    // (remote files, URLs), so the HUD is reset first: nothing of the previous file (title, time,
     // progress) is shown or saved while the new one opens. `resume` continues an in-progress
     // history entry when the Resume setting allows it.
     //

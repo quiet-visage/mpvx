@@ -276,17 +276,6 @@ target_compile_options(mpvx_core PUBLIC ${MPVX_REFLECTION_FLAG_LIST})
 # ==============================================================================
 if(MPVX_ENABLE_PLUGINS)
     add_subdirectory(sdk/cpp)
-
-    # The keyring
-    add_library(mpvx_secrets STATIC src/plugin/secret_store.cpp)
-    target_include_directories(mpvx_secrets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(mpvx_secrets PUBLIC mpvx_core mpvx::plugin_sdk PRIVATE mpvx_warnings)
-    if(TARGET PkgConfig::SYSTEMD)
-        target_link_libraries(mpvx_secrets PRIVATE PkgConfig::SYSTEMD)
-        target_compile_definitions(mpvx_secrets PRIVATE MPVX_HAVE_SDBUS=1)
-    else()
-        target_compile_definitions(mpvx_secrets PRIVATE MPVX_HAVE_SDBUS=0)
-    endif()
 endif()
 
 # ==============================================================================
@@ -335,6 +324,7 @@ if(MPVX_ENABLE_PLUGINS)
         src/plugin/remote_stream.cpp
         src/plugin/remote_sync.cpp
         src/plugin/sandbox.cpp
+        src/plugin/secret_store.cpp
         src/plugin/secrets.cpp
         src/plugin/settings.cpp
         src/plugin/sign_in.cpp
@@ -344,9 +334,15 @@ if(MPVX_ENABLE_PLUGINS)
     target_include_directories(mpvx_plugin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_definitions(mpvx_plugin PRIVATE MPVX_VERSION="${PROJECT_VERSION}")
     target_link_libraries(mpvx_plugin
-        PUBLIC mpvx_core mpvx_secrets mpvx::plugin_sdk
+        PUBLIC mpvx_core mpvx::plugin_sdk
         PRIVATE CURL::libcurl OpenSSL::Crypto PkgConfig::PSL mpvx_warnings
     )
+    if(TARGET PkgConfig::SYSTEMD)  # the keyring
+        target_link_libraries(mpvx_plugin PRIVATE PkgConfig::SYSTEMD)
+        target_compile_definitions(mpvx_plugin PRIVATE MPVX_HAVE_SDBUS=1)
+    else()
+        target_compile_definitions(mpvx_plugin PRIVATE MPVX_HAVE_SDBUS=0)
+    endif()
 
     # Runs bwrap (§7.1). Its own small program: only libc and system calls, never instrumented.
     add_executable(mpvx-plugin-launch src/plugin/launch_main.cpp)

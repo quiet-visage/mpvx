@@ -1,6 +1,6 @@
 #pragma once
 
-// libcurl wrapper (docs/google-drive-spec.md §3.1, §5.6, §10). Blocking requests on the calling
+// libcurl wrapper. Blocking requests on the calling
 // thread, with one reused easy handle per thread (keep-alive, HTTP/2). For service threads only.
 
 #include "sdk/error.hpp"

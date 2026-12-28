@@ -67,12 +67,6 @@ mpv_node make_string_node(const char* str) {
 
 } // namespace
 
-TEST_CASE("PlaybackState string conversions", "[core]") {
-    REQUIRE(mpvx::playback_state_to_string(mpvx::PlaybackState::Idle) == "Idle");
-    REQUIRE(mpvx::playback_state_to_string(mpvx::PlaybackState::Playing) == "Playing");
-    REQUIRE(mpvx::playback_state_to_string(mpvx::PlaybackState::Paused) == "Paused");
-}
-
 TEST_CASE("Time readout formatting", "[core][time]") {
     REQUIRE(mpvx::format_timestamp(0.0) == "0:00");
     REQUIRE(mpvx::format_timestamp(65.0) == "1:05");
@@ -598,7 +592,7 @@ TEST_CASE("A file still opening never reports the previous file's position", "[p
 
 namespace {
 // slowfail://: an open that takes a while and then fails, like a Drive open interrupted by the
-// next click (docs/google-drive-spec.md §5.1).
+// next click (docs/plugin-system-spec.md §8).
 int slowfail_open(void* /*user_data*/, char* /*uri*/, mpv_stream_cb_info* /*info*/) {
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     return MPV_ERROR_LOADING_FAILED;

@@ -120,8 +120,6 @@ public:
     bool rename(std::string_view playlist_id, std::string_view name);
     bool remove(std::string_view playlist_id);   // to .trash/
     bool restore(std::string_view playlist_id);  // Undo of remove(): back from .trash/
-    // Rewrites an entry's path/key after local re-matching (§5.7). Doesn't change changed_at.
-    bool relink_entry(std::string_view playlist_id, std::string_view entry_id, std::string path, std::string key);
 
     // Files that couldn't be read this session (renamed to .broken), for a toast.
     [[nodiscard]] std::vector<std::string> broken_files() const;

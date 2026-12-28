@@ -1929,7 +1929,7 @@ void ThumbnailScheduler::reset_for_epoch() {
 
 bool ThumbnailScheduler::push_viewport(ThumbnailJob job) {
     if (!active_or_done_keys_.insert(job.cache_key).second) {
-        // Still waiting in the background queue: promote it, so a Drive file gets the frame grab
+        // Still waiting in the background queue: promote it, so a remote file gets the frame grab
         // that only visible cards may run (§6.6).
         const auto it = std::ranges::find(background_fifo_, job.cache_key, &ThumbnailJob::cache_key);
         if (it == background_fifo_.end()) {
@@ -2296,19 +2296,6 @@ std::shared_ptr<LibrarySource> LibraryService::remote_source_for(std::string_vie
         const bool ready = s->remote_ready();
         if (ready || !out) out = s;
         if (ready) break;
-    }
-    return out;
-}
-
-std::vector<std::pair<std::string, std::string>> LibraryService::roots_needing_sign_in() const {
-    SourceList sources;
-    {
-        std::lock_guard lock(cmd_mutex_);
-        sources = sources_;
-    }
-    std::vector<std::pair<std::string, std::string>> out;
-    for (const auto& s : sources) {
-        if (s->availability() == SourceAvailability::NeedsSignIn) out.emplace_back(s->tooltip(), s->root_uri());
     }
     return out;
 }
@@ -2835,10 +2822,6 @@ void LibraryService::mark_watched(std::string_view path, bool watched) {
         pending_rescan_ = true;
     }
     cmd_cv_.notify_one();
-}
-
-void LibraryService::remove_watch_entry(std::string_view path) {
-    mark_watched(path, false);
 }
 
 void LibraryService::prune_missing_watch_history(std::function<void(std::size_t)> on_done) {
@@ -3441,7 +3424,7 @@ void LibraryService::run_scan(uint64_t epoch) {
     };
 
     // One playlist entry as a card (§5.6). nullopt: hidden by the search filter. A file that's
-    // gone (local file missing, Drive file trashed) is a greyed "unavailable" card with the
+    // gone (local file missing, remote file trashed) is a greyed "unavailable" card with the
     // stored title, so the playlist keeps its shape.
     auto playlist_entry_item = [&](const PlaylistEntry& pe, StringArena& arena) -> std::optional<ScannedVideoItem> {
         std::optional<ScannedVideoItem> item;
@@ -3614,7 +3597,6 @@ void LibraryService::run_scan(uint64_t epoch) {
                 n.is_root = true;
                 n.icon = src->icon();
                 n.availability = src->availability();
-                n.badge = stage1->arena.intern(src->badge_path());
                 n.tooltip = stage1->arena.intern(src->tooltip());
                 stage1->sidebar_folders.push_back(n);
                 if (is_exp && !depth2.empty()) {
@@ -4328,13 +4310,13 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
                     // post-connect rescan retries cleanly.
                     return;
                 }
-                // Tier 0: Drive preview image at hero resolution (=s1280).
+                // Tier 0: the service's preview image at hero resolution.
                 if (auto bytes = src->thumbnail_bytes(hj.path, kHeroStillWidth)) {
                     frame = decode_and_resize_cover_image(
                         std::span(reinterpret_cast<const uint8_t*>(bytes->data()), bytes->size()),
                         {}, kHeroStillWidth, kHeroStillHeight);
                 }
-                // Tier 1: embedded cover via range reader, then Drive sidecar cover.
+                // Tier 1: embedded cover via range reader, then remote sidecar cover.
                 double probed_dur = 0.0;
                 if (!frame && !stop.stop_requested()) {
                     if (auto reader = src->open_range(hj.path)) {
@@ -4353,7 +4335,7 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
                             {}, kHeroStillWidth, kHeroStillHeight);
                     }
                 }
-                // Tier 2: offscreen mpv frame grab (serialized with Drive thumbnail grabs).
+                // Tier 2: offscreen mpv frame grab (serialized with remote thumbnail grabs).
                 if (!frame && !stop.stop_requested() && src->allow_frame_grab()) {
                     int expected = 0;
                     if (remote_frame_grabs_.compare_exchange_strong(expected, 1)) {
@@ -4470,7 +4452,7 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
         //    Tier 1A: Zero-decoder EBML/ISOBMFF cover extraction + in-process image decode
         //    Tier 1B: Adjacent sidecar cover image (<stem>.{webp,jpg,png})
         //    Tier 2:  Single-pass libmpv 10% frame fallback (or ffmpeg fallback)
-        // Drive files (docs/google-drive-spec.md §6.6): tier 0 Drive's own thumbnail, tier 1 the
+        // Remote videos (docs/plugin-system-spec.md §9.4): tier 0 the plugin's own thumbnail, tier 1 the
         // cover probe over a few range reads + a sidecar cover from the index, tier 2 a frame grab
         // for visible cards only, one at a time, never on metered networks. A file with no preview
         // yet is retried after 24 h, or sooner when a delta sync changes it (new cache key).
@@ -4563,7 +4545,7 @@ void LibraryService::thumb_worker_loop(std::stop_token stop) {
                     std::lock_guard lock(queue_mutex_);
                     if (scheduler_.release_deferred_grabs() > 0) queue_cv_.notify_all();
                 } else {
-                    // Another Drive grab is running: wait for it without holding this worker.
+                    // Another remote grab is running: wait for it without holding this worker.
                     deferred = true;
                     std::lock_guard lock(queue_mutex_);
                     scheduler_.defer_grab(*job);

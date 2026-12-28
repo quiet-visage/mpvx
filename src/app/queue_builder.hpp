@@ -35,7 +35,7 @@ inline constexpr std::string_view kEntrySectionPrefix = "entry:";
 // A URL or anything else that is its own queue (§3.1: Open URL).
 [[nodiscard]] QueueRequest lone_queue(std::string path, std::string title);
 
-// A file opened outside the library (Open file…, the command line, a Drive link): it plays at
+// A file opened outside the library (Open file…, the command line, a link): it plays at
 // once, and its folder's videos follow in name order once listed (§3.1).
 [[nodiscard]] QueueRequest sibling_queue(std::string path, std::string title);
 

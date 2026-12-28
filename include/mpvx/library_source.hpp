@@ -1,11 +1,11 @@
 #pragma once
 
-// Library sources (docs/google-drive-spec.md §6.2). The two-stage scanner (video-picker spec
+// Library sources (docs/plugin-system-spec.md §9). The two-stage scanner (video-picker spec
 // §10.2) asks sources for folder listings instead of calling std::filesystem directly, so local
-// folders and Google Drive folders can sit side by side as library roots.
+// folders and the folders of plugins can sit side by side as library roots.
 //
 // A "folder" is named by a string the UI also uses: an absolute path for local folders, a
-// gdrive:// URI for Drive folders. Entries handed to callbacks are valid only during the call.
+// URI such as gdrive://… for remote folders. Entries handed to callbacks are valid only during the call.
 
 #include "mpvx/compat.hpp"
 #include <cstddef>
@@ -23,7 +23,7 @@ namespace mpvx {
 enum class SourceAvailability : uint8_t { Ready, Offline, NeedsSignIn, Missing };
 enum class SourceIcon : uint8_t { Folder, Cloud };
 
-// What a source knows without probing bytes (Drive's videoMediaMetadata).
+// What a source knows without probing bytes (such as the duration that a service tells).
 struct MediaHint {
     double duration_sec{0.0};
     uint32_t width{0};
@@ -31,19 +31,18 @@ struct MediaHint {
 };
 
 struct SourceEntry {
-    std::string_view id;           // local: the path as iterated (not canonicalized) · drive: fileId
+    std::string_view id;           // local: the path as iterated (not canonicalized) · remote: its ID
     std::string_view name;
     bool is_dir{false};
     bool is_file{false};           // regular file (local: follows symlinks, like is_regular_file)
     bool is_symlink{false};        // local: true when the iterated entry itself is a symlink
-    bool video{false};             // the source knows it is a video (Drive mimeType video/*), even
+    bool video{false};             // the source knows it is a video (by its type), even
                                    // without a known extension
     // Filled by LibrarySource::fill_details (lazy, so local listings stat only candidate videos).
     uint64_t size{0};
     int64_t mtime_ns{0};
-    std::string_view content_tag;  // drive: md5Checksum, else modifiedTime · local: empty
+    std::string_view content_tag;  // remote: changes with the content · local: empty
     std::optional<MediaHint> hint;
-    std::string_view thumbnail_url;  // drive: thumbnailLink · local: empty
     const void* native{nullptr};     // source-private handle for fill_details
 };
 
@@ -133,11 +132,11 @@ public:
         return false;
     }
 
-    // --- Remote sources (docs/google-drive-spec.md §6.6, §6.7); local defaults ---
+    // --- Remote sources (docs/plugin-system-spec.md §9); local defaults ---
     // True if `playback_uri` is one of this source's files (routes thumbnail jobs).
     [[nodiscard]] virtual bool serves(std::string_view playback_uri) const { (void)playback_uri; return false; }
-    // Tier 0: an encoded preview image from the service (Drive thumbnailLink), or nullopt.
-    // `max_dim` requests Drive's =s<N> size (320 for cards, 1280 for hero stills).
+    // Tier 0: an encoded preview image from the service (its thumbnail), or nullopt.
+    // `max_dim` is the size wanted (320 for cards, 1280 for hero stills).
     [[nodiscard]] virtual std::optional<std::string> thumbnail_bytes(
         std::string_view playback_uri, uint32_t max_dim = 320) {
         (void)playback_uri;
@@ -155,8 +154,6 @@ public:
     [[nodiscard]] virtual bool remote_ready() const { return true; }
     // Tier 2: may an offscreen mpv grab a frame (bandwidth, metered networks)?
     [[nodiscard]] virtual bool allow_frame_grab() const { return true; }
-    // Small image drawn over the root's icon (the account avatar), or "".
-    [[nodiscard]] virtual std::string badge_path() const { return {}; }
     // Tooltip for the root (the account's email), or "".
     [[nodiscard]] virtual std::string tooltip() const { return {}; }
 };

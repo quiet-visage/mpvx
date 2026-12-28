@@ -1,6 +1,6 @@
 #pragma once
 
-// The only header of mpvx's own that includes glaze (docs/google-drive-spec.md §9.2). Include it in
+// The only header of mpvx's own that includes glaze. Include it in
 // .cpp files only: it costs about 700 MB and several seconds of compile time in each.
 //
 // Every read goes through these functions: unknown keys are ignored, a wrong type is refused.

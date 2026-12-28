@@ -40,7 +40,6 @@ public:
     // Made when it is first asked for.
     [[nodiscard]] std::shared_ptr<RemoteProvider> provider(std::string_view plugin);
     [[nodiscard]] std::shared_ptr<RemoteProvider> provider_of(std::string_view uri);  // nullptr: nobody's
-    [[nodiscard]] std::vector<std::shared_ptr<RemoteProvider>> providers() const;
 
     // nullptr if it isn't an address of a library folder that a plugin provides.
     [[nodiscard]] std::shared_ptr<LibrarySource> make_source(std::string_view root_uri);

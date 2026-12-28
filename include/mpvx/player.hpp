@@ -159,7 +159,7 @@ public:
     [[nodiscard]] std::string current_path() const;
     [[nodiscard]] VideoDisplaySize video_display_size() const noexcept;
     // yt-dlp JSON from mpv's ytdl hook for the current file (user-data/mpv/ytdl/json-subprocess-result),
-    // and the ytdl-format in effect: "Save to Drive" saves exactly what is playing (§7.2, §7.3).
+    // and the ytdl-format in effect: a plugin can save exactly what is playing.
     [[nodiscard]] std::string ytdl_json() const;
     [[nodiscard]] std::string ytdl_format() const;
 

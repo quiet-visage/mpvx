@@ -599,7 +599,7 @@ TEST_CASE("Config benchmarks", "[!benchmark][config]") {
     BENCHMARK("serialize_config all fields non-default") { return mpvx::serialize_config(all, {}); };
 }
 
-// --- Library roots (docs/google-drive-spec.md §6.1) -------------------------------------------
+// --- Library roots ----------------------------------------------------------------------------
 
 TEST_CASE("library.root migrates to library.roots", "[config][roots]") {
     SECTION("legacy key alone") {

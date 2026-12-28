@@ -492,23 +492,6 @@ bool PlaylistStore::rename(std::string_view playlist_id, std::string_view name) 
     return true;
 }
 
-bool PlaylistStore::relink_entry(std::string_view playlist_id, std::string_view entry_id, std::string path,
-                                 std::string key) {
-    if (path.empty() || key.empty() || !playlist_text_ok(path) || !playlist_text_ok(key)) return false;
-    {
-        std::lock_guard lock(mutex_);
-        Slot* s = slot_locked(playlist_id);
-        if (!s || s->read_only) return false;
-        auto it = std::ranges::find(s->playlist.entries, entry_id, &PlaylistEntry::id);
-        if (it == s->playlist.entries.end()) return false;
-        it->path = std::move(path);
-        it->key = std::move(key);
-        mark_dirty_locked(s->playlist.id);
-    }
-    notify_changed();
-    return true;
-}
-
 bool PlaylistStore::remove(std::string_view playlist_id) {
     const std::string id(playlist_id);
     {

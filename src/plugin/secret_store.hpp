@@ -1,8 +1,8 @@
 #pragma once
 
 // Secrets of the user: in the system's keyring, or in a private file where there is none
-// (docs/google-drive-spec.md §4.6, docs/plugin-system-spec.md §10.1). They are nowhere else: not in
-// config.toml, not in logs. Every call can block. mpvx's own Google Drive uses this too.
+// (docs/plugin-system-spec.md §10.1). They are nowhere else: not in
+// config.toml, not in logs. Every call can block.
 
 #include "sdk/error.hpp"
 

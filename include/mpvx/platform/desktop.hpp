@@ -1,5 +1,5 @@
 #pragma once
-// Port: small questions to the desktop (docs/plugin-system-spec.md §10.4, docs/google-drive-spec.md §6.6).
+// Port: small questions to the desktop (docs/plugin-system-spec.md §10.4).
 // linux: D-Bus (src/platform/linux/desktop_linux.cpp)
 // android: nothing yet (docs/android-port-spec.md §7)
 

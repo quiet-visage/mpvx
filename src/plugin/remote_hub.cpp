@@ -67,13 +67,6 @@ std::shared_ptr<RemoteProvider> RemoteHub::provider_of(std::string_view uri) {
     return provider(owner);
 }
 
-std::vector<std::shared_ptr<RemoteProvider>> RemoteHub::providers() const {
-    std::lock_guard lock(mu_);
-    std::vector<std::shared_ptr<RemoteProvider>> out;
-    for (const auto& [id, p] : providers_) out.push_back(p);
-    return out;
-}
-
 std::shared_ptr<LibrarySource> RemoteHub::make_source(std::string_view root_uri) {
     std::shared_ptr<LibrarySource> source;
     const auto root = scheme_table().parse(root_uri);

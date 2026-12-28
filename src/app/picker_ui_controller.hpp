@@ -70,7 +70,7 @@ public:
     [[nodiscard]] std::optional<std::string> breadcrumb_path_at(int index) const;
 
     // The library's display title for a video on screen, so a load shows it straight away
-    // (a Drive file's URI only carries its id; mpv learns the name once the stream opens).
+    // (a remote file's URI only carries its id; mpv learns the name once the stream opens).
     [[nodiscard]] std::optional<std::string> title_for_path(std::string_view path) const;
 
     // ---------------------------------------------------------------- keyboard focus (§11)

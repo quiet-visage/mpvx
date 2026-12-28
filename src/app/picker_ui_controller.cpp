@@ -37,7 +37,7 @@ void PickerUiController::apply_snapshot(const std::shared_ptr<const mpvx::Librar
     auto& ui = *locked;
     const bool nav_changed = !last_snapshot_ || last_snapshot_->nav_kind != snap->nav_kind ||
         snap->arena.view(snap->current_folder_path) != last_snapshot_->arena.view(last_snapshot_->current_folder_path);
-    // A rescan of the view on screen (back from the player, a Drive sync, a search
+    // A rescan of the view on screen (back from the player, a sync, a search
     // keystroke) publishes Stage 1, which has no shelves or Continue Watching yet, then
     // Stage 2. Applying Stage 1 would flash those sections empty and rebuild every card
     // twice, so the complete view stays until Stage 2 replaces it.
@@ -68,14 +68,8 @@ void PickerUiController::apply_snapshot(const std::shared_ptr<const mpvx::Librar
             f.selected,
             f.icon == mpvx::SourceIcon::Cloud,
             f.availability != mpvx::SourceAvailability::Ready,
-            {},
-            false,
             slint::SharedString(snap->arena.view(f.tooltip)),
         });
-        if (const auto badge = snap->arena.view(f.badge); !badge.empty()) {
-            fnodes.back().badge = slint::Image::load_from_path(slint::SharedString(badge));
-            fnodes.back().has_badge = true;
-        }
     }
     folders_model_->set_vector(std::move(fnodes));
 
@@ -110,7 +104,7 @@ void PickerUiController::apply_snapshot(const std::shared_ptr<const mpvx::Librar
             }
         }
     }
-    // Also retry when a Drive account finishes connecting and triggers a rescan while the
+    // Also retry when a plugin finishes connecting and triggers a rescan while the
     // full hero still hasn't arrived yet.
     if (hero && library_ && (hero_changed || !hero_still_is_full_)) {
         library_->request_hero_still(hero->cache_key, std::string(snap->arena.view(hero->id_hex)),

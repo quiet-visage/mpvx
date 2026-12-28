@@ -135,12 +135,11 @@ struct ScannedFolderNode {
     bool has_children{false};
     bool expanded{false};
     bool selected{false};
-    // Multi-root sidebars list the roots themselves at depth 1 (docs/google-drive-spec.md §6.7).
+    // Multi-root sidebars list the roots themselves at depth 1 (docs/video-picker-ui-spec.md).
     bool is_root{false};
     SourceIcon icon{SourceIcon::Folder};
     SourceAvailability availability{SourceAvailability::Ready};
-    StringSlice badge{};    // account avatar file for Drive roots
-    StringSlice tooltip{};  // account email for Drive roots
+    StringSlice tooltip{};  // for folders of a plugin, such as the account
 };
 
 struct ScannedShelf {
@@ -337,8 +336,8 @@ struct ThumbnailJob {
     uint64_t cache_key{0};
     std::string id_hex;
     std::string path;
-    bool viewport{false};  // asked for by a visible card (Drive frame grabs only run for these, §6.6)
-    bool grab_only{false}; // Drive: tiers 0-1 already failed; waiting only for the frame-grab slot
+    bool viewport{false};  // asked for by a visible card (remote frame grabs only run for these, §6.6)
+    bool grab_only{false}; // Remote: tiers 0-1 already failed; waiting only for the frame-grab slot
 };
 
 class ThumbnailScheduler {
@@ -354,15 +353,15 @@ public:
     [[nodiscard]] bool empty() const noexcept;
     [[nodiscard]] size_t pending_count() const noexcept;
 
-    // Drive: a background job that needs a frame grab asks whether a visible card wanted it
+    // Remote: a background job that needs a frame grab asks whether a visible card wanted it
     // meanwhile. If not, the key is forgotten so the card's next request queues it again.
     bool take_viewport_interest(uint64_t cache_key);
-    // Drive frame grabs run one at a time. A job that finds the slot busy waits here (not in the
+    // Remote frame grabs run one at a time. A job that finds the slot busy waits here (not in the
     // queues, so idle workers don't spin on it) until release_deferred_grabs() requeues it.
     void defer_grab(ThumbnailJob job);
     // Requeued through the viewport queue's capacity limit (overflow goes to the background queue).
     size_t release_deferred_grabs();
-    // Forgets a key whose job ended without a result that should stick (e.g. its Drive account
+    // Forgets a key whose job ended without a result that should stick (e.g. its account
     // wasn't ready yet), so a card's next request queues it again in the same epoch.
     void release_key(uint64_t cache_key);
 
@@ -457,7 +456,6 @@ public:
         std::string_view path,
         slint::SharedPixelBuffer<slint::Rgba8Pixel> frame);
     void mark_watched(std::string_view path, bool watched);
-    void remove_watch_entry(std::string_view path);
     // Removes missing local file entries on T3; `on_done` runs on T3 with removed count.
     void prune_missing_watch_history(std::function<void(std::size_t)> on_done);
     [[nodiscard]] std::optional<WatchHistoryEntry> get_watch_entry(std::string_view path) const;
@@ -481,11 +479,9 @@ public:
     // Builds sources for gdrive:// roots. Without one, those roots are kept but not scanned.
     // Set before initialize(); the factory is called on the GUI thread.
     void set_source_factory(SourceFactory factory);
-    // Called with every offscreen mpv handle right after mpv_initialize (gdrive:// registration).
+    // Called with every offscreen mpv handle right after mpv_initialize (registers the addresses of plugins).
     // Set before initialize().
     void set_mpv_handle_hook(std::function<void(mpv_handle*)> hook);
-    // Drive roots that need the user to sign in again: {account email/tooltip, root display name}.
-    [[nodiscard]] std::vector<std::pair<std::string, std::string>> roots_needing_sign_in() const;
     void set_thumbnails_enabled(bool enabled);
     void clear_watch_history();
     void clear_thumbnail_cache();
@@ -504,8 +500,8 @@ public:
     [[nodiscard]] std::vector<std::string> root_uris() const;
     // True if no root can be scanned (every local root is missing and no other root exists).
     [[nodiscard]] bool all_roots_missing() const;
-    // Key into watch-history.tsv for a playback path: "gdrive:<fileId>" for Drive files
-    // (docs/google-drive-spec.md §6.8), else the path itself.
+    // Key into watch-history.tsv for a playback path: such as "gdrive:<fileId>" for remote files
+    // (docs/plugin-system-spec.md §3.4), else the path itself.
     [[nodiscard]] static std::string history_key_for(std::string_view path);
 
 private:
@@ -535,7 +531,7 @@ private:
     std::atomic<int> remote_frame_grabs_{0};
     std::mutex remote_fail_mutex_;
     std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> remote_thumb_failed_;
-    // Drive files whose cheap tiers (Drive thumbnail, range-read cover probe, sidecar) found
+    // Remote files whose cheap tiers (thumbnail of the service, range-read cover probe, sidecar) found
     // nothing: skipped for 24 h, so an off-screen file waiting for a frame grab isn't probed over
     // the network again on every rescan.
     std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> remote_probe_failed_;

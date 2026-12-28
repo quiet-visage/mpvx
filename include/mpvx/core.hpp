@@ -18,18 +18,6 @@ enum class PlaybackState {
     Paused
 };
 
-[[nodiscard]] constexpr std::string_view playback_state_to_string(PlaybackState state) noexcept {
-    switch (state) {
-        case PlaybackState::Idle:
-            return "Idle";
-        case PlaybackState::Playing:
-            return "Playing";
-        case PlaybackState::Paused:
-            return "Paused";
-    }
-    return "Unknown";
-}
-
 enum class LoopMode : uint8_t {
     Off,
     File,

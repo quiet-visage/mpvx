@@ -295,7 +295,7 @@ Result<void> Player::load_file(std::string_view path) {
     opening_.store(true, std::memory_order_release);
     resume_in_flight_.store(resuming, std::memory_order_release);
     // The previous file's position must not be saved as the new file's progress (e.g. going
-    // back to the library while a Drive file is still opening).
+    // back to the library while a remote file is still opening).
     time_pos_.store(0.0, std::memory_order_release);
     duration_.store(0.0, std::memory_order_release);
 
@@ -320,7 +320,7 @@ Result<void> Player::load_file(std::string_view path) {
 
     std::string path_str(path);
     // A stream_cb stream isn't flagged as a network stream, so cache=auto would leave the
-    // demuxer cache off for remote files (docs/google-drive-spec.md §5.2, P0-V3). Per-file option.
+    // demuxer cache off for remote files (docs/plugin-system-spec.md §8.3). Per-file option.
     // Pass start=<sec> directly so mpv seeks during open instead of downloading/playing from 0:00.
     std::string opts;
     if (is_remote_uri(path)) opts = "cache=yes";
@@ -1562,7 +1562,7 @@ void Player::handle_mpv_event(void* event_ptr) {
             if (pos_cb) pos_cb(0.0);
             // A failed open (e.g. a remote stream's open_fn refusing) only shows up here (§5.1). Reported
             // after the state above, so the handler already sees an idle, not-opening player.
-            // A replaced file's failure (e.g. a Drive open cancelled by the next click) isn't
+            // A replaced file's failure (e.g. a remote open cancelled by the next click) isn't
             // reported: the user has moved on, and the message would name the new file.
             if (const auto* ef = static_cast<mpv_event_end_file*>(event->data);
                 !superseded && ef && ef->reason == MPV_END_FILE_REASON_ERROR) {

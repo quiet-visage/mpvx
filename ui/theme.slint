@@ -142,9 +142,7 @@ export struct FolderNode {
     selected: bool,
     cloud: bool,      // a library folder of a plugin
     dimmed: bool,     // root offline, signed out or missing: 55% opacity
-    badge: image,     // account avatar, drawn as a 14 px badge on the cloud glyph
-    has-badge: bool,
-    tooltip: string,  // account email
+    tooltip: string,  // such as the account
 }
 
 export struct ShelfSection {
@@ -182,7 +180,7 @@ export struct KeyContext {
 export enum SettingsCategory { Overview, General, Playback, Video, Audio, Subtitles, Library, Plugins, MiniPlayer, Keybinds, About }
 export enum SettingKind { Toggle, Segmented, Dropdown, Slider, LanguageList, Folder, Button, Text, RootList }
 
-// One entry of a RootList row (docs/google-drive-spec.md §6.1).
+// One entry of a RootList row (docs/configuration-ui-spec.md).
 export struct RootItem {
     uri: string,
     name: string,            // "Videos", "My Drive"

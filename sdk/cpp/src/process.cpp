@@ -75,7 +75,7 @@ Result<ProcessResult> run_process(const std::vector<std::string>& argv, const Pr
 
     std::vector<std::string> env;
     for (char** e = environ; e && *e; ++e) {
-        if (std::string_view(*e).starts_with("PYTHON")) continue;  // docs/google-drive-spec.md §7.6
+        if (std::string_view(*e).starts_with("PYTHON")) continue;  // of the program that started mpvx
         env.emplace_back(*e);
     }
     std::vector<char*> envp;

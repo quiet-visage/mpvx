@@ -237,7 +237,7 @@ struct SubtitlesConfig {
 };
 
 struct LibraryConfig {
-    // URIs: absolute local paths or gdrive://… (docs/google-drive-spec.md §6.1). Replaces the
+    // URIs: absolute local paths or of plugins (docs/plugin-system-spec.md §3.4). Replaces the
     // legacy single `root` key, which is migrated on load (src/config.cpp).
     [[=cfg::label("Library folders"),
       =cfg::help("Folders the library scans. Empty uses the system Videos folder."),
@@ -449,7 +449,7 @@ void reset_field(Config&, FieldId);
 [[nodiscard]] bool is_language_code(std::string_view) noexcept;
 [[nodiscard]] bool keymap_valid(const Keymap&);
 
-// Library roots (docs/google-drive-spec.md §6.1). normalize_library_roots trims each entry,
+// Library roots. normalize_library_roots trims each entry,
 // lexically normalizes local paths, drops empties, duplicates and roots nested inside another
 // root of the same kind (and account), drops entries that are neither an absolute path nor a
 // gdrive:// library-root URI, and caps the list at kMaxLibraryRoots. One bad entry never

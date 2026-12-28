@@ -1664,7 +1664,7 @@ TEST_CASE("Authoritative EOF completion, erase-on-reset, and clear_epoch guard",
     REQUIRE_FALSE(after_eof->is_in_progress());
     REQUIRE(after_eof->position_sec == Catch::Approx(10.0));
 
-    // 2. mark_watched(path, false) / remove_watch_entry erases instead of leaving a ghost 0.0 entry (B15)
+    // 2. mark_watched(path, false) erases instead of leaving a ghost 0.0 entry (B15)
     lib.svc.mark_watched(short_clip, false);
     REQUIRE_FALSE(lib.svc.get_watch_entry(short_clip).has_value());
 

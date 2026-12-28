@@ -89,7 +89,7 @@ constexpr std::string_view kCloudTable = "cloud";  // of mpvx's own Google Drive
 // the file gives one chord to two actions in overlapping contexts, the later entry wins and the
 // earlier action loses that chord.
 //
-// library.root (docs/google-drive-spec.md §6.1): the single folder became the `roots` list. If
+// library.root: the single folder became the `roots` list. If
 // the legacy key is present and `roots` is absent, roots = [root]. cfg::was cannot express this
 // because the type changes, and because the rule depends on `roots` being absent.
 //

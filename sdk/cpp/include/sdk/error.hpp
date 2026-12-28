@@ -19,7 +19,7 @@ enum class ErrorCode : uint8_t {
     DownloadQuota,  // 403 downloadQuotaExceeded
     AbusiveFile,    // 403 cannotDownloadAbusiveFile
     NotFound,       // 404
-    FileChanged,    // Content-Range total differs from the size at open (docs/google-drive-spec.md §5.3)
+    FileChanged,    // Content-Range total differs from the size at open
     StorageFull,    // 403 storageQuotaExceeded
     Cancelled,
     Parse,          // malformed JSON or response
@@ -27,14 +27,14 @@ enum class ErrorCode : uint8_t {
     Unsupported,    // no account, feature missing in this build
     Process,        // yt-dlp failed
     DiskFull,
-    Refused,        // live stream, DRM (docs/google-drive-spec.md §7.2)
+    Refused,        // live stream, DRM
 };
 
 struct Error {
     ErrorCode code{ErrorCode::Http};
     std::string message;   // user-facing sentence
     long http_status{0};
-    std::string reason;    // Google's errors[0].reason, OAuth "error", yt-dlp ERROR line
+    std::string reason;    // the service's own word for it, OAuth "error", or a program's ERROR line
 
     Error() = default;
     Error(ErrorCode c, std::string m, long status = 0, std::string r = {})

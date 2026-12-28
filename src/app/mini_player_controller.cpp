@@ -48,7 +48,7 @@ void MiniPlayerController::enter_picker() {
     library_->request_refresh();
     (*ui)->set_active_popover(ActivePopover::None);
 
-    // A file still opening (Drive files take seconds) gets the tile too: it shows the
+    // A file still opening (remote files take seconds) gets the tile too: it shows the
     // loading spinner, then the video. on_tracks() closes it if the file has no video.
     const bool video_present = (player_->video_display_size().valid() &&
                                 player_->state() != mpvx::PlaybackState::Idle) ||
