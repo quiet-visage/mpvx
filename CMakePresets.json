@@ -87,7 +87,6 @@
       "toolchainFile": "${sourceDir}/cmake/toolchains/android-clang-p2996.cmake",
       "cacheVariables": {
         "MPVX_PLATFORM": "android",
-        "MPVX_ENABLE_CLOUD": "OFF",
         "MPVX_BUILD_FUZZERS": "OFF",
         "MPVX_BUILD_TESTS": "ON",
         "MPVX_ENABLE_WARNINGS": "ON",
@@ -120,7 +119,6 @@
       "toolchainFile": "${sourceDir}/cmake/toolchains/clang-p2996-host.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "MPVX_ENABLE_CLOUD": "OFF",
         "MPVX_BUILD_FUZZERS": "OFF",
         "MPVX_BUILD_TESTS": "ON",
         "MPVX_ENABLE_WARNINGS": "ON",

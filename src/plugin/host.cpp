@@ -137,7 +137,7 @@ Host::Host(HostOptions options, AppBridge app)
     , cookies_([this](std::function<void()> fn) { loop_.post(std::move(fn)); }, options_.time_scale) {
     gate_->host = this;
     hub_ = std::make_unique<RemoteHub>(
-        RemoteHub::Options{options_.cache_dir / "plugins", options_.app_schemes, options_.allow_loopback_http, options_.time_scale, once_a_minute(app_.metered)},
+        RemoteHub::Options{options_.cache_dir / "plugins", options_.allow_loopback_http, options_.time_scale, once_a_minute(app_.metered)},
         [this](const std::string& id, std::string method, Json params, Ms deadline, const std::atomic<bool>* cancel) {
             return ask_and_wait(id, std::move(method), std::move(params), deadline, cancel);
         },
@@ -433,7 +433,7 @@ void Host::load() {
     if (auto saved = packages_.client().saved()) use_index(std::move(*saved));  // before anything on it starts
     // The user's folders of plugins that are gone (§12.3).
     for (const SchemeRule& rule : scheme_table().rules()) {
-        if (sessions_.contains(rule.owner) || std::ranges::contains(options_.app_schemes, rule.scheme)) continue;
+        if (sessions_.contains(rule.owner)) continue;
         const auto provider = hub_->provider(rule.owner);
         (void)provider->set_presence(RemotePresence::NotInstalled);
         if (rule.owner == "gdrive") provider->use_manifest("Google Drive", {});  // its folders are from before it was a plugin

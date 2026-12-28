@@ -1,6 +1,5 @@
 #include "app/settings_controller.hpp"
 
-#include "mpvx/cloud_uri.hpp"
 #include "mpvx/core.hpp"
 #include "mpvx/format_bytes.hpp"
 #include "mpvx/reflect.hpp"
@@ -42,7 +41,6 @@ std::string page_label(SettingsPage p) {
         case SettingsPage::Audio:
         case SettingsPage::Subtitles:
         case SettingsPage::Library:
-        case SettingsPage::Cloud:
         case SettingsPage::Plugins:
         case SettingsPage::Keybinds:
         case SettingsPage::About:
@@ -86,9 +84,9 @@ std::string_view severity_name(Severity s) {
     return "info";
 }
 
-constexpr std::array<SettingsPage, 8> kFieldPages = {SettingsPage::General,   SettingsPage::Playback,  SettingsPage::Video,
+constexpr std::array<SettingsPage, 7> kFieldPages = {SettingsPage::General,   SettingsPage::Playback,  SettingsPage::Video,
                                                      SettingsPage::Audio,     SettingsPage::Subtitles, SettingsPage::Library,
-                                                     SettingsPage::Cloud,     SettingsPage::MiniPlayer};
+                                                     SettingsPage::MiniPlayer};
 
 } // namespace
 
@@ -388,9 +386,6 @@ SettingRow SettingsController::make_row(FieldId id) const {
         }
         r.value_text = slint::SharedString(format_field_value(cfg, id));
         r.default_text = "System Videos folder";
-        r.secondary_text = rt_.pick_drive_folder && (!rt_.drive_folder_available || rt_.drive_folder_available())
-                               ? "Add Google Drive folder…"
-                               : "";
     } else if (f.kind == SettingKind::LanguageList) {
         const auto& list = std::get<std::vector<std::string>>(v);
         std::string joined;
@@ -421,21 +416,11 @@ SettingRow SettingsController::make_row(FieldId id) const {
 RootItem SettingsController::root_item(const std::string& uri) const {
     RootItem item{};
     item.uri = slint::SharedString(uri);
-    // First, because a plugin may also be the one that opens gdrive:// (docs/plugin-system-spec.md §13).
     if (const auto known = rt_.describe_plugin_root ? rt_.describe_plugin_root(uri) : std::nullopt) {
         item.cloud = true;
         item.missing = !known->usable;
         item.name = slint::SharedString(known->name);
         item.detail = slint::SharedString(known->detail);
-        return item;
-    }
-    if (is_gdrive_uri(uri)) {
-        item.cloud = true;
-        auto [name, detail] = rt_.describe_drive_root ? rt_.describe_drive_root(uri)
-                                                      : std::pair<std::string, std::string>{"Google Drive folder", ""};
-        item.name = slint::SharedString(name);
-        item.detail = slint::SharedString(detail);
-        item.missing = !rt_.describe_drive_root;  // not scannable in a build without cloud support
         return item;
     }
     if (is_remote_uri(uri) || is_unclaimed_remote_uri(uri)) {
@@ -519,10 +504,6 @@ void SettingsController::rebuild_cards() {
         std::string summary;
         int changed = 0;
         int shown = 0;
-        if (page == SettingsPage::Cloud && rt_.cloud_summary) {
-            summary = rt_.cloud_summary();
-            shown = 3;
-        }
         for (const FieldMeta& f : config_fields()) {
             if (page_of(f.category) != page || f.kind == SettingKind::Button) continue;
             if (!field_is_default(cfg, f.id)) ++changed;
@@ -543,7 +524,7 @@ void SettingsController::rebuild_cards() {
         }
         cards.push_back({enum_cast<SettingsCategory>(page), slint::SharedString(page_label(page)),
                          slint::SharedString(summary), changed});
-        if (page == SettingsPage::Cloud && rt_.plugins_summary) {
+        if (page == SettingsPage::Library && rt_.plugins_summary) {
             const auto differs = std::ranges::count_if(config_fields(), [&](const FieldMeta& f) {
                 return f.category == Category::Plugins && !field_is_default(cfg, f.id);
             });
@@ -742,11 +723,6 @@ void SettingsController::apply(FieldId id, const Config& prev, const Config& cur
         if (rt_.set_library_roots) rt_.set_library_roots(cur.library.roots);
         return;
     }
-    if (sec == "cloud") {
-        if (rt_.set_cloud_config) rt_.set_cloud_config(cur.cloud);
-        if (key == "ytdlp_path" && rt_.browser_changed) rt_.browser_changed();
-        return;
-    }
     if (sec == "browser_sign_in") {
         if (rt_.browser_changed) rt_.browser_changed();
         return;
@@ -816,12 +792,6 @@ void SettingsController::on_item_action(FieldId id, std::string_view verb, int i
         errors_.erase(id);
         (void)store_->set(id, roots);
         update_row(id);
-    } else if (verb == "add-secondary" && rt_.pick_drive_folder) {
-        rt_.pick_drive_folder([weak = weak_from_this(), id](std::string uri) {
-            auto self = weak.lock();
-            if (!self || uri.empty()) return;
-            self->add_root(id, std::move(uri));
-        });
     }
 }
 

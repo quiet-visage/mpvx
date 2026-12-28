@@ -16,7 +16,6 @@ import { Banner } from "banner.slint";
 import { SecondaryButton, ConfirmButton } from "buttons.slint";
 import { PageHeader } from "page-header.slint";
 import { KeybindsPage } from "keybinds-page.slint";
-import { CloudPage } from "cloud-page.slint";
 import { PluginsPage } from "plugins-page.slint";
 import { PluginUi } from "../../plugins.slint";
 import { RowList } from "row-list.slint";
@@ -414,7 +413,6 @@ export component SettingsView inherits Rectangle {
                                         : root.category == SettingsCategory.Audio ? "Audio track selection."
                                         : root.category == SettingsCategory.Subtitles ? "Subtitle track selection and display."
                                         : root.category == SettingsCategory.Library ? "Where videos come from, and what mpvx remembers about them."
-                                        : root.category == SettingsCategory.Cloud ? "Google Drive accounts, library folders and saving."
                                         : root.category == SettingsCategory.Plugins ? "Separate programs that add to mpvx."
                                         : root.category == SettingsCategory.MiniPlayer ? "The floating player shown while you browse."
                                         : "";
@@ -427,7 +425,6 @@ export component SettingsView inherits Rectangle {
                                     choice-changed(id, i) => { root.setting-choice-changed(id, i); }
                                     reset(id) => { root.setting-reset(id); }
                                 }
-                                if root.category == SettingsCategory.Cloud : CloudPage { }
                                 if root.category == SettingsCategory.Plugins : PluginsPage { }
                                 // A plugin's own page has only that plugin's settings.
                                 if root.category != SettingsCategory.Plugins || PluginUi.details.id == "" : RowList {

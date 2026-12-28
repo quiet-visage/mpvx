@@ -6,7 +6,6 @@
 #include <mpv/client.h>
 #include <mpv/stream_cb.h>
 
-#include <algorithm>
 #include <format>
 #include <utility>
 
@@ -63,9 +62,8 @@ std::shared_ptr<RemoteProvider> RemoteHub::provider(std::string_view plugin) {
 }
 
 std::shared_ptr<RemoteProvider> RemoteHub::provider_of(std::string_view uri) {
-    const std::string_view scheme = uri.substr(0, uri.find(':'));
     const std::string_view owner = scheme_table().owner(uri);
-    if (owner.empty() || std::ranges::contains(options_.foreign_schemes, std::string(scheme))) return nullptr;
+    if (owner.empty()) return nullptr;
     return provider(owner);
 }
 
@@ -109,7 +107,7 @@ Result<void> RemoteHub::schemes_changed() {
 Result<void> RemoteHub::register_locked(Handle& h) {
     Result<void> result;
     for (const SchemeRule& rule : scheme_table().rules()) {
-        if (std::ranges::contains(options_.foreign_schemes, rule.scheme) || !h.schemes.insert(rule.scheme).second) continue;
+        if (!h.schemes.insert(rule.scheme).second) continue;
         const int r = mpv_stream_cb_add_ro(h.mpv, rule.scheme.c_str(), &h, [](void* user, char* uri, mpv_stream_cb_info* info) {
             const Handle& handle = *static_cast<Handle*>(user);
             return handle.hub->open(uri, *info, handle);

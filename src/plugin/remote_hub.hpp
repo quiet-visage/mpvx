@@ -27,8 +27,7 @@ namespace mpvx::plugin {
 class RemoteHub {
 public:
     struct Options {
-        std::filesystem::path cache_dir;           // ".../mpvx/plugins"
-        std::vector<std::string> foreign_schemes;  // the app itself serves these
+        std::filesystem::path cache_dir;  // ".../mpvx/plugins"
         bool allow_loopback_http{false};
         double time_scale{1.0};
         std::function<bool()> metered{};  // the connection costs money. Any thread; can wait.

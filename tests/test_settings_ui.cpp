@@ -251,7 +251,7 @@ TEST_CASE("Settings opens and closes without touching view state", "[ui][setting
         h.ui->invoke_settings_opened(SettingsCategory::Overview);
         REQUIRE(h.ui->get_settings_category() == SettingsCategory::Overview);
         REQUIRE(h.crumbs() == std::vector<std::string>{"Settings"});
-        REQUIRE(h.ui->get_settings_cards()->row_count() == 10);  // one card per section
+        REQUIRE(h.ui->get_settings_cards()->row_count() == 9);  // one card per section
     }
     SECTION("Ctrl+, opens Settings from the player and the picker") {
         Harness h;
@@ -287,7 +287,7 @@ TEST_CASE("Breadcrumbs reflect location", "[ui][settings]") {
     h.ui->invoke_settings_breadcrumb_clicked(0);
     REQUIRE(h.ui->get_settings_category() == SettingsCategory::Overview);
     REQUIRE(h.crumbs() == std::vector<std::string>{"Settings"});
-    REQUIRE(h.ui->get_settings_cards()->row_count() == 10);
+    REQUIRE(h.ui->get_settings_cards()->row_count() == 9);
 
     h.ui->invoke_settings_category_selected(SettingsCategory::Audio);
     REQUIRE(h.crumbs() == std::vector<std::string>{"Settings", "Audio"});
@@ -1014,7 +1014,6 @@ TEST_CASE("Library folders row: add, remove and nesting", "[ui][settings][roots]
     // Empty: the implicit default is listed, marked as such.
     REQUIRE(items() == std::vector<std::string>{"Videos"});
     REQUIRE(std::string(h.row(id)->items->row_data(0)->detail).ends_with("(default)"));
-    REQUIRE(std::string(h.row(id)->secondary_text).empty());  // no Drive picker in this build
 
     next_pick = (base / "Films").string();
     REQUIRE(h.click_button("Add folder…"));

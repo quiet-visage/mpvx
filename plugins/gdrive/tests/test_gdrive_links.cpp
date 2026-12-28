@@ -5,7 +5,7 @@
 
 using mpvx::cloud::parse_drive_link;
 
-TEST_CASE("The four Drive link shapes parse", "[cloud][links]") {
+TEST_CASE("The four Drive link shapes parse", "[gdrive][links]") {
     auto a = parse_drive_link("https://drive.google.com/file/d/1AbC-d_EfG/view?usp=sharing");
     REQUIRE(a);
     REQUIRE(a->id == "1AbC-d_EfG");
@@ -21,7 +21,7 @@ TEST_CASE("The four Drive link shapes parse", "[cloud][links]") {
     REQUIRE(parse_drive_link("https://drive.google.com/file/d/abc")->id == "abc");
 }
 
-TEST_CASE("Links outside the allowed charset or hosts are rejected", "[cloud][links]") {
+TEST_CASE("Links outside the allowed charset or hosts are rejected", "[gdrive][links]") {
     for (const char* bad : {"https://drive.google.com/file/d/ab%2Fc/view", "https://drive.google.com/open?id=a/b",
                             "https://drive.google.com/open?id=", "https://evil.com/file/d/abc", "ftp://drive.google.com/file/d/abc",
                             "https://drive.google.com/", "https://drive.google.com/file/x/abc", "https://drive.google.com.evil.com/file/d/a",

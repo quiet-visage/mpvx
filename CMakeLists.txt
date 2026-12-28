@@ -23,10 +23,7 @@ option(MPVX_BUILD_TESTS "Build mpvx unit tests" ON)
 option(MPVX_ENABLE_WARNINGS "Enable strict compiler warnings" ON)
 option(MPVX_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(MPVX_ENABLE_ANALYZER "Run GCC's static analyzer on mpvx's own sources" OFF)
-option(MPVX_ENABLE_CLOUD "Google Drive support (libcurl + glaze)" ON)
 option(MPVX_ENABLE_PLUGINS "Plugin host (libcurl, OpenSSL, glaze)" ON)
-# While both exist (docs/plugin-system-spec.md §20, Phase 4). Both are always built and tested.
-option(MPVX_GDRIVE_PLUGIN "Use the Google Drive plugin in place of the built-in Google Drive" OFF)
 # The MPVX_DEBUG_* / debug.mpvx.debug_* switches (platform::debug_flag): on for Debug builds and
 # the debuggable Android preset (RelWithDebInfo, so NDEBUG can't decide it).
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -35,6 +32,9 @@ else()
     set(_mpvx_debug_switches_default OFF)
 endif()
 option(MPVX_DEBUG_SWITCHES "Compile in the debug switches (settings page, snapshot, return timer)" ${_mpvx_debug_switches_default})
+# It isn't a part of mpvx and isn't installed with it. It is here until it has a repository of its own
+# (docs/plugin-system-spec.md §20, Phase 5). To try it: mpvx --plugin-dev <build folder>/gdrive-plugin
+option(MPVX_BUILD_GDRIVE_PLUGIN "Build the Google Drive plugin and its tests" ${MPVX_BUILD_TESTS})
 option(MPVX_BUILD_FUZZERS "Build the config/chord fuzz targets (built-in driver; AFL++ variants with afl-g++-fast)" ${MPVX_BUILD_TESTS})
 
 # Platform backend, selected at configure time (docs/android-port-spec.md §3.3). Only
@@ -51,14 +51,9 @@ if(NOT MPVX_PLATFORM MATCHES "^(linux|android)$")
 endif()
 message(STATUS "mpvx platform backend: ${MPVX_PLATFORM}")
 if(MPVX_PLATFORM STREQUAL "android")
-    # Phase 1 (spec §14): no cloud (needs curl/OpenSSL for Android, Phase 3) and no fuzzers.
-    set(MPVX_ENABLE_CLOUD OFF CACHE BOOL "" FORCE)
+    # Phase 1 (spec §14): no plugins (they need curl/OpenSSL for Android, Phase 3) and no fuzzers.
     set(MPVX_ENABLE_PLUGINS OFF CACHE BOOL "" FORCE)
     set(MPVX_BUILD_FUZZERS OFF CACHE BOOL "" FORCE)
-endif()
-
-if(MPVX_GDRIVE_PLUGIN AND NOT (MPVX_ENABLE_CLOUD AND MPVX_ENABLE_PLUGINS))
-    message(FATAL_ERROR "MPVX_GDRIVE_PLUGIN needs MPVX_ENABLE_CLOUD and MPVX_ENABLE_PLUGINS")
 endif()
 
 # Project dependencies managed via CPM and Find modules
@@ -194,7 +189,6 @@ add_library(mpvx_core STATIC
     src/toml_subset.cpp
     src/config.cpp
     src/keymap.cpp
-    src/cloud_uri.cpp
     src/remote_uri.cpp
     src/local_source.cpp
     src/queue.cpp
@@ -281,10 +275,10 @@ target_compile_options(mpvx_core PUBLIC ${MPVX_REFLECTION_FLAG_LIST})
 # ==============================================================================
 # Plugin SDK (docs/plugin-system-spec.md §16)
 # ==============================================================================
-if(MPVX_ENABLE_CLOUD OR MPVX_ENABLE_PLUGINS)
+if(MPVX_ENABLE_PLUGINS)
     add_subdirectory(sdk/cpp)
 
-    # The keyring, for plugins and for the built-in Google Drive
+    # The keyring
     add_library(mpvx_secrets STATIC src/plugin/secret_store.cpp)
     target_include_directories(mpvx_secrets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(mpvx_secrets PUBLIC mpvx_core mpvx::plugin_sdk PRIVATE mpvx_warnings)
@@ -297,16 +291,11 @@ if(MPVX_ENABLE_CLOUD OR MPVX_ENABLE_PLUGINS)
 endif()
 
 # ==============================================================================
-# Google Drive's own code, shared by the plugin and the built-in version
+# The Google Drive plugin
 # ==============================================================================
-if(MPVX_ENABLE_CLOUD)
-    # mpvx finds the plugins in "plugins" beside itself.
-    if(MPVX_GDRIVE_PLUGIN)
-        set(MPVX_GDRIVE_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/plugins/gdrive")
-    else()
-        set(MPVX_GDRIVE_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/plugins-unused/gdrive")
-    endif()
-    # mpvx looks for bundled plugins in <build>/plugins, so its intermediate files go elsewhere.
+if(MPVX_ENABLE_PLUGINS AND MPVX_BUILD_GDRIVE_PLUGIN)
+    # Not in <build>/plugins: mpvx would load it from there as a bundled one.
+    set(MPVX_GDRIVE_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/gdrive-plugin")
     add_subdirectory(plugins/gdrive ${CMAKE_BINARY_DIR}/plugin-build/gdrive)
 endif()
 
@@ -383,38 +372,6 @@ else()
 endif()
 
 # ==============================================================================
-# mpvx_cloud Library (Google Drive, docs/google-drive-spec.md §3.1, §9.1)
-# ==============================================================================
-# Only this library sees glaze and curl; the app talks to it through include/mpvx/cloud.hpp.
-if(MPVX_ENABLE_CLOUD)
-    add_library(mpvx_cloud STATIC
-        src/cloud/drive_index.cpp
-        src/cloud/drive_source.cpp
-        src/cloud/drive_stream.cpp
-        src/cloud/loopback.cpp
-        src/cloud/service.cpp
-    )
-    target_include_directories(mpvx_cloud PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(mpvx_cloud
-        PUBLIC mpvx_core mpvx_secrets mpvx_gdrive_core mpvx::plugin_sdk
-        PRIVATE CURL::libcurl OpenSSL::Crypto mpvx_warnings
-    )
-    if(TARGET PkgConfig::SYSTEMD)
-        target_link_libraries(mpvx_cloud PRIVATE PkgConfig::SYSTEMD)
-        target_compile_definitions(mpvx_cloud PRIVATE MPVX_HAVE_SDBUS=1)
-    else()
-        target_compile_definitions(mpvx_cloud PRIVATE MPVX_HAVE_SDBUS=0)
-    endif()
-endif()
-if(MPVX_ENABLE_CLOUD AND NOT MPVX_GDRIVE_PLUGIN)
-    set(MPVX_CLOUD_LIBS mpvx_cloud)
-    set(MPVX_CLOUD_DEFS MPVX_HAS_CLOUD=1)
-else()
-    set(MPVX_CLOUD_LIBS "")
-    set(MPVX_CLOUD_DEFS MPVX_HAS_CLOUD=0)
-endif()
-
-# ==============================================================================
 # mpvx Application Executable
 # ==============================================================================
 # App glue that uses the Slint-generated MainWindow, shared by the app and the tests.
@@ -424,7 +381,6 @@ set(MPVX_APP_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/renderer_policy.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/keybinds_controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/settings_controller.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/app/cloud_controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/queue_builder.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/end_hud_controller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app/mini_player_controller.cpp
@@ -468,8 +424,8 @@ function(mpvx_add_app_objects target)
     cmake_parse_arguments(ARG "DEBUG_INFO" "" "" ${ARGN})
     add_library(${target} OBJECT ${MPVX_APP_SOURCES})
     target_include_directories(${target} PUBLIC ${CMAKE_SOURCE_DIR}/src)
-    target_link_libraries(${target} PUBLIC mpvx_core ${MPVX_CLOUD_LIBS} ${MPVX_PLUGIN_LIBS} Slint::Slint PRIVATE mpvx_warnings)
-    target_compile_definitions(${target} PUBLIC ${MPVX_CLOUD_DEFS} ${MPVX_PLUGIN_DEFS})
+    target_link_libraries(${target} PUBLIC mpvx_core ${MPVX_PLUGIN_LIBS} Slint::Slint PRIVATE mpvx_warnings)
+    target_compile_definitions(${target} PUBLIC ${MPVX_PLUGIN_DEFS})
     target_compile_features(${target} PUBLIC cxx_std_26)
     # The translation domain defaults to the target name.
     set_target_properties(${target} PROPERTIES SLINT_TRANSLATION_DOMAIN mpvx)
@@ -511,9 +467,6 @@ else()
     target_link_libraries(mpvx PRIVATE mpvx_app mpvx_warnings)
     if(MPVX_ENABLE_PLUGINS)
         add_dependencies(mpvx mpvx-plugin-launch)  # started from the folder of mpvx
-    endif()
-    if(MPVX_GDRIVE_PLUGIN)
-        add_dependencies(mpvx mpvx-gdrive)
     endif()
 endif()
 target_compile_definitions(mpvx PRIVATE MPVX_DEBUG_SWITCHES=$<BOOL:${MPVX_DEBUG_SWITCHES}>)
@@ -573,10 +526,6 @@ if(MPVX_PLATFORM STREQUAL "linux")
         install(CODE "set(MPVX_PLUGIN_LAUNCH_PATH \"\${CMAKE_INSTALL_PREFIX}/lib/mpvx/mpvx-plugin-launch\")
             configure_file(\"${CMAKE_CURRENT_SOURCE_DIR}/packaging/apparmor/mpvx-plugin-launch.in\"
                 \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/share/mpvx/apparmor/mpvx-plugin-launch\" @ONLY)")
-    endif()
-    if(MPVX_GDRIVE_PLUGIN)
-        install(TARGETS mpvx-gdrive RUNTIME DESTINATION lib/mpvx/plugins/gdrive/bin)
-        install(FILES plugins/gdrive/mpvx-plugin.json plugins/gdrive/README.md LICENSE DESTINATION lib/mpvx/plugins/gdrive)
     endif()
 else()
     install(TARGETS mpvx LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})

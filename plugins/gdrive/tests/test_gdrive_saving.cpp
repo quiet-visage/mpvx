@@ -4,7 +4,7 @@
 #include "fake_mpvx.hpp"
 #include "gdrive/saving.hpp"
 #include "gdrive/settings.hpp"
-#include "support/cloud_test_util.hpp"
+#include "fixtures.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -25,7 +25,7 @@ struct Env {  // for the fake yt-dlp, which is a child of this program
     Env& operator=(const Env&) = delete;
 };
 
-std::string fixture_path(std::string_view name) { return (std::filesystem::path(MPVX_TEST_DATA_DIR) / "cloud" / name).string(); }
+std::string fixture_path(std::string_view name) { return (std::filesystem::path(MPVX_GDRIVE_TEST_DATA) / name).string(); }
 
 struct World : FakeMpvx {
     Env log{"FAKE_YTDLP_LOG", (tmp.path / "ytdlp.log").string()};

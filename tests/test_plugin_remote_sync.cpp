@@ -61,7 +61,7 @@ struct World {
     std::vector<Request> requests;
 
     AppBridge app;
-    RemoteHub hub{{dir.path, {}, false, 1.0},
+    RemoteHub hub{{dir.path, false, 1.0},
                   [](const std::string&, const std::string&, const Json&, std::chrono::milliseconds, const std::atomic<bool>*) {
                       return RemoteProvider::Reply{fail(ErrorCode::Unavailable, "not in this test"), true};
                   },

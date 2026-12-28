@@ -2,7 +2,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { PluginUi } from "../plugins.slint";
 import { SecondaryButton } from "settings/buttons.slint";
-import { CloudTextField, PrimaryButton, ModalCard } from "cloud-widgets.slint";
+import { DialogTextField, PrimaryButton, ModalCard } from "dialog-widgets.slint";
 import { AskingPlugin } from "plugin-dialogs.slint";
 
 // Chooses one of a plugin's own folders (docs/plugin-system-spec.md §10.4): a click opens a
@@ -182,7 +182,7 @@ export component RemoteBrowser inherits ModalCard {
             }
             if root.creating : HorizontalLayout {
                 spacing: 8px;
-                name := CloudTextField {
+                name := DialogTextField {
                     horizontal-stretch: 1;
                     placeholder: "Folder name";
                     label: "New folder name";

@@ -189,7 +189,7 @@ private:
     std::string canonical_root_;
 };
 
-// Builds a source for a gdrive:// root (installed by the cloud layer); nullptr if unavailable.
+// Builds a source for a gdrive:// root (installed by the plugin host); nullptr if unavailable.
 using SourceFactory = std::function<std::shared_ptr<LibrarySource>(std::string_view uri)>;
 
 } // namespace mpvx

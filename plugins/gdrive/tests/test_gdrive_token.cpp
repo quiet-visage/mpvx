@@ -9,7 +9,7 @@
 
 using namespace mpvx::cloud;
 
-TEST_CASE("50 concurrent callers cause exactly one refresh", "[cloud][token]") {
+TEST_CASE("50 concurrent callers cause exactly one refresh", "[gdrive][token]") {
     std::atomic<int> calls{0};
     TokenProvider tp([&]() -> Result<std::pair<std::string, int64_t>> {
         ++calls;
@@ -29,7 +29,7 @@ TEST_CASE("50 concurrent callers cause exactly one refresh", "[cloud][token]") {
     REQUIRE(tp.refresh_count() == 1);
 }
 
-TEST_CASE("Expiry follows the monotonic clock minus 300 s", "[cloud][token]") {
+TEST_CASE("Expiry follows the monotonic clock minus 300 s", "[gdrive][token]") {
     auto now = std::chrono::steady_clock::time_point{} + std::chrono::hours(1);
     int calls = 0;
     TokenProvider tp([&]() -> Result<std::pair<std::string, int64_t>> {
@@ -47,7 +47,7 @@ TEST_CASE("Expiry follows the monotonic clock minus 300 s", "[cloud][token]") {
     REQUIRE(tp.access_token() == "seed");
 }
 
-TEST_CASE("invalid_grant sticks; network failures back off", "[cloud][token]") {
+TEST_CASE("invalid_grant sticks; network failures back off", "[gdrive][token]") {
     int calls = 0;
     ErrorCode next = ErrorCode::NeedsSignIn;
     std::optional<Error> reported;

@@ -289,9 +289,7 @@ component LanguageInput inherits Rectangle {
 component RootListControl inherits VerticalLayout {
     in property <[RootItem]> items;
     in property <string> label;
-    in property <string> secondary-text;
     callback add();
-    callback add-secondary();
     callback remove(int);
     out property <bool> focused: add-btn.focused;
 
@@ -351,10 +349,6 @@ component RootListControl inherits VerticalLayout {
         add-btn := SecondaryButton {
             text: "Add folder…";
             clicked => { root.add(); }
-        }
-        if root.secondary-text != "" : SecondaryButton {
-            text: root.secondary-text;
-            clicked => { root.add-secondary(); }
         }
     }
 }
@@ -429,9 +423,7 @@ component SettingControl inherits HorizontalLayout {
     if root.model.kind == SettingKind.RootList : RootListControl {
         items: root.model.items;
         label: root.model.label;
-        secondary-text: root.model.secondary-text;
         add => { root.action(); }
-        add-secondary => { root.item-action("add-secondary", -1); }
         remove(i) => { root.item-action("remove", i); }
         changed focused => { root.focus-changed(self.focused); }
     }

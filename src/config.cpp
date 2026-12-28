@@ -81,6 +81,7 @@ bool root_within(std::string_view inner, std::string_view outer) noexcept {
 
 constexpr std::string_view kPluginTable = "plugin-";
 constexpr std::string_view kPluginEnabled = "enabled";
+constexpr std::string_view kCloudTable = "cloud";  // of mpvx's own Google Drive, before it became a plugin
 
 // Custom codec for config.toml (§7.2). Claims [keybinds] and the legacy library.root key.
 //
@@ -137,6 +138,7 @@ struct ConfigCodec {
             }
             return schema::CustomResult::Handled;
         }
+        if (e.section == kCloudTable) return schema::CustomResult::Keep;
         if (e.section != "keybinds") return schema::CustomResult::NotMine;
         const auto action = action_from_key(e.key);
         // Of a plugin's command: only checked here, because the plugin may not be installed.
@@ -303,19 +305,6 @@ bool keymap_valid(const Keymap& k) {
 bool is_language_code(std::string_view s) noexcept {
     if (s.size() < 2 || s.size() > 3) return false;
     return std::ranges::all_of(s, [](char ch) { return ch >= 'a' && ch <= 'z'; });
-}
-
-bool validate_ytdlp_path(std::string_view value, std::string& msg) {
-    if (value.empty()) return true;
-    if (value.front() != '/') {
-        msg = "enter an absolute path, e.g. /usr/bin/yt-dlp, or leave it empty to search PATH";
-        return false;
-    }
-    if (::access(std::string(value).c_str(), X_OK) != 0) {
-        msg = std::format("{} is not an executable file", value);
-        return false;
-    }
-    return true;
 }
 
 bool has_control_chars(std::string_view s) noexcept {
@@ -578,6 +567,38 @@ void ConfigStore::set_plugin_value(std::string_view id, std::string_view key, co
         if (const auto* t = std::get_if<std::string>(&*value)) toml_subset::append_basic_string(*raw, *t);
     }
     set_raw(std::format("{}{}", kPluginTable, id), key, std::move(raw));
+}
+
+void ConfigStore::take_over_cloud_settings(bool in_use) {
+    constexpr std::string_view kDone = "copied_to_plugin";
+    constexpr std::string_view kDrive = "plugin-gdrive";
+    const auto raw = [&](std::string_view section, std::string_view key) {
+        std::optional<std::string> out;
+        const auto it = std::ranges::find_if(passthrough_, [&](const PassthroughEntry& e) { return e.section == section && e.key == key; });
+        if (it != passthrough_.end()) out = it->raw;
+        return out;
+    };
+    if (!in_use && !std::ranges::contains(passthrough_, kCloudTable, &PassthroughEntry::section)) return;
+    if (raw(kCloudTable, kDone)) return;
+    for (const std::string_view key : {"save_format", "save_container", "save_subtitles", "max_active_transfers", "resume_transfers_on_start",
+                                       "staging_dir", "ytdlp_path", "frame_thumbnails"}) {
+        if (auto value = raw(kCloudTable, key); value && !raw(kDrive, key)) set_raw(kDrive, key, std::move(value));
+    }
+    // It used mpvx's own setting for them, which a plugin can't see.
+    if (!config_.subtitles.languages.empty() && !raw(kDrive, "subtitle_languages")) {
+        std::string all;
+        for (const std::string& language : config_.subtitles.languages) all += (all.empty() ? "" : ", ") + language;
+        set_plugin_value("gdrive", "subtitle_languages", std::move(all));
+    }
+    // Any plugin can use this one, but it has to ask for each site.
+    if (const auto browser = raw(kCloudTable, "cookies_from_browser"); browser && config_.browser_sign_in.browser == SignInBrowser::None) {
+        read_raw(*browser, [&](const toml_subset::Value& v, const toml_subset::Scratch& sc) {
+            const auto* const name = std::get_if<toml_subset::StrRef>(&v);
+            if (const auto known = name ? enum_from_name<SignInBrowser>(sc.str(*name)) : std::nullopt) config_.browser_sign_in.browser = *known;
+        });
+    }
+    // Otherwise a browser that the user turns off later would be back at the next start.
+    set_raw(kCloudTable, kDone, "true");
 }
 
 std::optional<Bindings> ConfigStore::plugin_keybind(std::string_view key) const {

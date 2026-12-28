@@ -143,6 +143,39 @@ TEST_CASE("Videos from a plugin: its folder is listed, and mpv plays from it", "
     REQUIRE(linked.get_future().get() == std::vector<std::string>{"foo://1/file/x"});  // only its own addresses
 }
 
+TEST_CASE("Videos from a plugin: one goes on where it was stopped", "[plugin][host][video]") {
+    World w(false);
+    w.user = {kRoot};
+    w.start();
+    REQUIRE(wait_until([&] { return w.found("Movie").size() == 1; }));
+    const std::string file = "foo://1/file/a";
+    REQUIRE(w.player->load_file(file));
+    REQUIRE(w.plays_beyond(0.1));
+    const double middle = w.player->duration() / 2;
+    REQUIRE(w.player->seek(middle, true));
+    REQUIRE(w.plays_beyond(middle));
+    w.library->record_playback_progress(file, w.player->time_pos(), w.player->duration(), true);
+    REQUIRE(w.player->stop());
+    REQUIRE(wait_until([&] { return w.player->state() == mpvx::PlaybackState::Idle; }));
+
+    // Until it is there, its beginning must not be taken for the new position.
+    std::atomic<bool> from_the_start{false};
+    mpvx::PlayerCallbacks callbacks;
+    callbacks.on_time_pos = [&](double pos) {
+        if (w.player->can_record_progress() && pos < 1.0) from_the_start = true;
+    };
+    w.player->set_callbacks(std::move(callbacks));
+    const auto entry = w.library->get_watch_entry(file);
+    REQUIRE(entry);
+    REQUIRE(entry->is_in_progress());
+    w.player->set_pending_resume(entry->position_sec);
+    REQUIRE(w.player->load_file(file));
+    REQUIRE(wait_until([&] { return w.player->can_record_progress(); }));
+    REQUIRE(w.player->time_pos() >= middle - 2.0);
+    REQUIRE_FALSE(from_the_start);
+    w.player->set_callbacks({});
+}
+
 TEST_CASE("Videos from a plugin: a video that is gone, and links", "[plugin][host][video]") {
     World w(false);
     w.start(false);

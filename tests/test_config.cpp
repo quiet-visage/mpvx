@@ -1,7 +1,6 @@
 #include "support/slint_testing.hpp"
 #include "app/config_bridge.hpp"
 #include "fs_util.hpp"
-#include "mpvx/cloud_uri.hpp"
 #include "mpvx/config.hpp"
 #include "mpvx/platform/caps.hpp"
 #include "schema.hpp"
@@ -98,8 +97,6 @@ mpvx::FieldValue sample_for(const mpvx::FieldMeta& f, const mpvx::Config& defaul
         case mpvx::SettingKind::Folder:
             return std::string("/tmp/mpvx \"quoted\" \\ path");
         case mpvx::SettingKind::Text:
-            // ytdlp_path must name an executable (cfg::validate).
-            if (std::string_view(f.key) == "ytdlp_path") return std::string("/bin/sh");
             return std::string("custom \"text\" \\ value");
         case mpvx::SettingKind::RootList:
             return std::vector<std::string>{"/tmp/mpvx \"quoted\" \\ path", "/srv/videos",
@@ -701,27 +698,6 @@ TEST_CASE("Bad library roots in the file drop only themselves", "[config][roots]
     REQUIRE(mpvx::all_fields_valid(r.config));
 }
 
-TEST_CASE("gdrive:// URIs parse and format", "[config][roots][cloud]") {
-    using mpvx::CloudUriKind;
-    for (const char* text : {"gdrive://0123/file/1AbC_d-E", "gdrive://0123/root", "gdrive://0123/folder/F1",
-                             "gdrive://0123/drive/0AbC", "gdrive://0123/shared-with-me"}) {
-        INFO(text);
-        const auto u = mpvx::parse_cloud_uri(text);
-        REQUIRE(u.has_value());
-        REQUIRE(mpvx::format_cloud_uri(*u) == text);
-    }
-    REQUIRE(mpvx::parse_cloud_uri("gdrive://0123/file/1AbC")->kind == CloudUriKind::File);
-    REQUIRE_FALSE(mpvx::parse_cloud_uri("gdrive://0123/file/1AbC")->is_library_root());
-    for (const char* bad : {"gdrive://", "gdrive://0123", "gdrive://0123/", "gdrive://0123/file/",
-                            "gdrive://0123/file/a/b", "gdrive://0123/file/a?b", "gdrive://01 23/root",
-                            "gdrive://0123/folder/../x", "gdrive://0123/other/x", "http://0123/root",
-                            "gdrive://0123/root/"}) {
-        INFO(bad);
-        REQUIRE_FALSE(mpvx::parse_cloud_uri(bad).has_value());
-    }
-    REQUIRE(mpvx::drive_history_key("abc") == "gdrive:abc");
-}
-
 TEST_CASE("Watch history and resume config fields round-trip, clamp ranges, and hot-reload into LibraryService",
           "[config][watch_history]") {
     const std::string toml =
@@ -882,4 +858,59 @@ TEST_CASE("Plugin shortcuts: kept without the plugin, and checked like the other
     mpvx::ConfigStore reread(mpvx::parse_config(store.take_serialized()), "/nonexistent/config.toml");
     REQUIRE(reread.plugin_keybind("plugin-foo_off") == mpvx::Bindings{chord("Ctrl+B")});
     REQUIRE(reread.plugin_keybind("plugin-foo_go") == std::nullopt);
+}
+
+TEST_CASE("The settings of mpvx's own Google Drive are copied to the plugin once", "[config][plugin][legacy]") {
+    const std::string toml =
+        "[subtitles]\n"
+        "languages = [\"en\", \"pt\"]\n"
+        "\n"
+        "[cloud]\n"
+        "enabled = false\n"
+        "save_container = \"mp4\"\n"
+        "max_active_transfers = 2\n"
+        "staging_dir = \"/mnt/big\"\n"
+        "cookies_from_browser = \"firefox\"\n";
+    using Value = mpvx::ConfigStore::PluginValue;
+    const auto browser = [](const mpvx::ConfigStore& s) { return s.config().browser_sign_in.browser; };
+
+    auto loaded = mpvx::parse_config(toml);
+    REQUIRE(loaded.problems.empty());  // the old table is nothing to report
+    mpvx::ConfigStore store(std::move(loaded), "/nonexistent-mpvx-test/config.toml");
+    store.take_over_cloud_settings(true);
+    const mpvx::ConfigStore::PluginValues want{{"save_container", Value(std::string("mp4"))},
+                                               {"max_active_transfers", Value(2.0)},
+                                               {"staging_dir", Value(std::string("/mnt/big"))},
+                                               {"subtitle_languages", Value(std::string("en, pt"))}};
+    REQUIRE(store.plugin_values().at("gdrive") == want);
+    REQUIRE(store.plugin_switches().empty());
+    REQUIRE(browser(store) == mpvx::SignInBrowser::Firefox);
+    REQUIRE(store.dirty());
+
+    // What the user changes afterwards stays, also after the next start. An older mpvx finds its table.
+    REQUIRE(store.set(*mpvx::find_config_field("browser_sign_in", "browser"), std::size_t{0}).status != mpvx::SetStatus::Invalid);
+    store.set_plugin_value("gdrive", "staging_dir", std::nullopt);
+    const std::string saved = store.take_serialized();
+    REQUIRE(saved.contains("cookies_from_browser = \"firefox\""));
+    mpvx::ConfigStore next(mpvx::parse_config(saved), "/nonexistent-mpvx-test/config.toml");
+    next.take_over_cloud_settings(true);
+    REQUIRE(browser(next) == mpvx::SignInBrowser::None);
+    REQUIRE_FALSE(next.plugin_values().at("gdrive").contains("staging_dir"));
+    REQUIRE_FALSE(next.dirty());
+
+    // Someone who never had Google Drive gets nothing about it in the file.
+    mpvx::ConfigStore other(mpvx::parse_config("[subtitles]\nlanguages = [\"en\"]\n"), "/nonexistent-mpvx-test/config.toml");
+    other.take_over_cloud_settings(false);
+    REQUIRE_FALSE(other.dirty());
+    // With accounts but only default settings, the languages still count.
+    other.take_over_cloud_settings(true);
+    REQUIRE(other.plugin_values().at("gdrive").size() == 1);
+
+    // Values that the plugin has, and a browser that is chosen, stay. So does what isn't known.
+    mpvx::ConfigStore mixed(mpvx::parse_config("[browser_sign_in]\nbrowser = \"chrome\"\n\n[cloud]\nsave_container = \"mp4\"\ncookies_from_browser = 5\n\n"
+                                               "[plugin-gdrive]\nsave_container = \"mkv\"\n"),
+                            "/nonexistent-mpvx-test/config.toml");
+    mixed.take_over_cloud_settings(true);
+    REQUIRE(browser(mixed) == mpvx::SignInBrowser::Chrome);
+    REQUIRE(mixed.plugin_values().at("gdrive").at("save_container") == Value(std::string("mkv")));
 }

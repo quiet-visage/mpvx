@@ -140,7 +140,7 @@ export struct FolderNode {
     has-children: bool,
     expanded: bool,
     selected: bool,
-    cloud: bool,      // a gdrive:// library root (docs/google-drive-spec.md §6.7)
+    cloud: bool,      // a library folder of a plugin
     dimmed: bool,     // root offline, signed out or missing: 55% opacity
     badge: image,     // account avatar, drawn as a 14 px badge on the cloud glyph
     has-badge: bool,
@@ -179,7 +179,7 @@ export struct KeyContext {
 
 // --- Settings (docs/configuration-ui-spec.md §5.2) ---
 // SettingsCategory and SettingKind mirror mpvx::SettingsPage / mpvx::SettingKind by name.
-export enum SettingsCategory { Overview, General, Playback, Video, Audio, Subtitles, Library, Cloud, Plugins, MiniPlayer, Keybinds, About }
+export enum SettingsCategory { Overview, General, Playback, Video, Audio, Subtitles, Library, Plugins, MiniPlayer, Keybinds, About }
 export enum SettingKind { Toggle, Segmented, Dropdown, Slider, LanguageList, Folder, Button, Text, RootList }
 
 // One entry of a RootList row (docs/google-drive-spec.md §6.1).
@@ -187,7 +187,7 @@ export struct RootItem {
     uri: string,
     name: string,            // "Videos", "My Drive"
     detail: string,          // "~/Videos", or the account's email
-    cloud: bool,             // gdrive:// root: cloud glyph (+ avatar badge, §6.7)
+    cloud: bool,             // a folder of a plugin: cloud glyph
     missing: bool,           // folder not found / not scannable in this build
 }
 
@@ -214,7 +214,6 @@ export struct SettingRow {
     placeholder: string,     // Text: hint shown when empty
     group: string,           // sub-heading the row is listed under ("" = none)
     items: [RootItem],       // RootList entries
-    secondary-text: string,  // RootList: second add button ("" hides it)
 }
 
 export struct CategoryCard {

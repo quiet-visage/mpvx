@@ -1,9 +1,9 @@
 import { Theme } from "../theme.slint";
 import { GlassSurface } from "glass-surface.slint";
 
-// Small building blocks shared by the Google Drive UI (docs/google-drive-spec.md §4.1, §6.7, §7).
+// Small building blocks that the dialogs share.
 
-export component CloudTextField inherits Rectangle {
+export component DialogTextField inherits Rectangle {
     in property <string> placeholder;
     in property <string> label;
     in-out property <string> text;

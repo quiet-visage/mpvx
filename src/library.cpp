@@ -2,7 +2,6 @@
 #include "mpvx/platform/url_opener.hpp"
 
 #include "fs_util.hpp"
-#include "mpvx/cloud_uri.hpp"
 #include "mpvx/remote_uri.hpp"
 #include "mpvx/format_bytes.hpp"
 #include "mpvx/fuzzy.hpp"
@@ -3447,7 +3446,6 @@ void LibraryService::run_scan(uint64_t epoch) {
     auto playlist_entry_item = [&](const PlaylistEntry& pe, StringArena& arena) -> std::optional<ScannedVideoItem> {
         std::optional<ScannedVideoItem> item;
         const bool remote = is_remote_uri(pe.path);
-        const bool drive = is_gdrive_uri(pe.path);
         if (searching) {
             const std::filesystem::path pp(pe.path);
             const std::string fname = remote ? std::string() : pp.filename().string();
@@ -3472,10 +3470,10 @@ void LibraryService::run_scan(uint64_t epoch) {
                 item = build_video_item(unfiltered, *src, e, arena);
                 return true;
             });
-            if (!found) reason = drive ? "Not found on Google Drive" : remote ? "Not found in its library folder" : "File not found";
+            if (!found) reason = remote ? "Not found in its library folder" : "File not found";
             else if (!item) reason = "Not a video";
         } else if (remote) {
-            reason = drive ? "Its Google Drive account isn't in the library" : "Its folder isn't in the library";
+            reason = "Its folder isn't in the library";
         } else if (!local) {
             // A URL: nothing to check; mpv opens it (yt-dlp).
             ScannedVideoItem url;

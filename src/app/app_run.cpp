@@ -13,9 +13,9 @@
 #include "app/queue_controller.hpp"
 #include "app/renderer_policy.hpp"
 #include "app/settings_controller.hpp"
-#include "app/cloud_controller.hpp"
 #if MPVX_HAS_PLUGINS
 #include "app/plugin_app.hpp"
+#include "plugin/legacy_drive.hpp"
 #endif
 #include "app/video_output.hpp"
 #include "fs_util.hpp"
@@ -110,24 +110,13 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     picker_ui->set_library(library);
     picker_ui->set_active_media_path(active_media_path);
 
-#if MPVX_HAS_CLOUD
-    // Google Drive (docs/google-drive-spec.md §3): created before any mpv handle, because the
-    // player and the thumbnail extractors register gdrive:// right after mpv_initialize.
-    mpvx::cloud::CloudOptions cloud_options;
-    cloud_options.state_dir = dirs.state;
-    cloud_options.cache_dir = dirs.cache;
-    auto cloud = mpvx::cloud::CloudService::create(std::move(cloud_options));
-    auto cloud_enabled = std::make_shared<std::atomic<bool>>(cfg.cloud.enabled);
-#endif
 #if MPVX_HAS_PLUGINS
     // Before any mpv handle too, for the address types of plugins. No plugin runs yet.
     std::shared_ptr<mpvx::app::PluginApp> plugins;
     if (ports.plugins) {
         mpvx::plugin::HostOptions options = *ports.plugins;
+        config_store->take_over_cloud_settings(mpvx::plugin::has_legacy_drive(dirs.state));
         mpvx::app::use_profile(options, dirs, *config_store);
-#if MPVX_HAS_CLOUD
-        options.app_schemes.emplace_back("gdrive");
-#endif
         plugins = mpvx::app::PluginApp::create({.player = player,
                                                 .library = library,
                                                 .queue = queue,
@@ -139,20 +128,11 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     // Library folders and addresses that aren't local files. Weak: the library must not keep alive
     // what uses it.
     library->set_source_factory([platform_sources = ports.source_factory
-#if MPVX_HAS_CLOUD
-                                 , cloud, cloud_enabled
-#endif
 #if MPVX_HAS_PLUGINS
                                  , plugins_weak = std::weak_ptr(plugins)
 #endif
     ](std::string_view uri) -> std::shared_ptr<mpvx::LibrarySource> {
         std::shared_ptr<mpvx::LibrarySource> source;
-#if MPVX_HAS_CLOUD
-        if (mpvx::is_gdrive_uri(uri)) {
-            if (cloud_enabled->load()) source = cloud->make_source(uri);  // otherwise kept, but not scanned
-            return source;
-        }
-#endif
 #if MPVX_HAS_PLUGINS
         if (const auto p = plugins_weak.lock()) source = p->make_source(uri);
 #endif
@@ -160,16 +140,10 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         return source;
     });
     const auto register_protocols = [platform_protocols = ports.register_protocols
-#if MPVX_HAS_CLOUD
-                                     , cloud
-#endif
 #if MPVX_HAS_PLUGINS
                                      , plugins_weak = std::weak_ptr(plugins)
 #endif
     ](mpv_handle* h, [[maybe_unused]] bool is_player) {
-#if MPVX_HAS_CLOUD
-        cloud->register_gdrive(h, is_player);
-#endif
 #if MPVX_HAS_PLUGINS
         if (const auto p = plugins_weak.lock()) p->register_schemes(h, is_player);
 #endif
@@ -193,9 +167,6 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
             plugins->begin_shutdown();
             plugins->shutdown();
         }
-#endif
-#if MPVX_HAS_CLOUD
-        cloud->shutdown();
 #endif
         return 1;
     }
@@ -298,57 +269,10 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
 
     auto config_persistence = std::make_shared<mpvx::app::ConfigPersistence>(config_store, library);
     config_store->on_dirty = [config_persistence]() { config_persistence->schedule(); };
+    if (config_store->dirty()) config_persistence->schedule();  // take_over_cloud_settings()
 
-    // Settings › Cloud, folder browser, save dialog, transfers (docs/google-drive-spec.md §8.2).
     auto settings_holder = std::make_shared<std::weak_ptr<mpvx::app::SettingsController>>();
-    mpvx::app::CloudControllerDeps cloud_deps{
-        .pick_json_file =
-            [library](std::function<void(mpvx::DialogResult)> done) {
-                mpvx::DialogRequest req{.title = "Import client_secret.json",
-                                        .directory = false,
-                                        .start_dir = {},
-                                        .filters = {{"OAuth client (JSON)", {"*.json"}}}};
-                library->open_media_file_dialog(std::move(req), [done = std::move(done)](mpvx::DialogResult r) {
-                    slint::invoke_from_event_loop([done, r = std::move(r)]() { done(r); });
-                });
-            },
-#if MPVX_HAS_CLOUD
-        .open_url = [](const std::string& url) { mpvx::cloud::open_external(url); },
-#else
-        .open_url = [library](const std::string& url) { library->open_path(url); },
-#endif
-        .play = {},  // set below, once the play path exists
-        .current_media_url =
-            [active_media_path]() {
-                const std::string& p = *active_media_path;
-                return p.starts_with("http://") || p.starts_with("https://") ? p : std::string();
-            },
-        .current_ytdl_json = [player]() { return player->ytdl_json(); },
-        .current_ytdl_format = [player]() { return player->ytdl_format(); },
-        .notify =
-            [settings_holder](std::string text) {
-                if (auto s = settings_holder->lock()) s->show_notice(std::move(text));
-            },
-        .desktop_notify = [](const std::string& t, const std::string& b) { mpvx::platform::desktop_notify("mpvx-transfer", t, b); },
-        .window_unfocused =
-            [ui_weak]() {
-                auto ui = ui_weak.lock();
-                return ui && (*ui)->window().is_minimized();
-            },
-        .roots_needing_sign_in = [library]() { return library->roots_needing_sign_in(); },
-        .library_changed = [library]() { library->request_refresh(); },
-        .default_library_root = []() { return mpvx::resolve_xdg_videos_dir(); },
-    };
     auto play_uri = std::make_shared<std::function<void(const std::string&)>>();
-    cloud_deps.play = [play_uri](const std::string& uri) {
-        if (*play_uri) (*play_uri)(uri);
-    };
-#if MPVX_HAS_CLOUD
-    auto cloud_controller = mpvx::app::CloudController::install(main_window, cloud, config_store, std::move(cloud_deps));
-#else
-    auto cloud_controller = mpvx::app::CloudController::install(main_window, config_store, std::move(cloud_deps));
-#endif
-    cloud_controller->apply_config(cfg);
 
     // Settings view (spec §3, §5): every side effect that needs the player, library or
     // renderer goes through this runtime table.
@@ -372,32 +296,6 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
 #endif
             },
         .default_library_root = []() { return mpvx::resolve_xdg_videos_dir(); },
-#if MPVX_HAS_CLOUD
-        .pick_drive_folder = [cloud_controller](std::function<void(std::string)> done) {
-            cloud_controller->pick_drive_folder(std::move(done));
-        },
-        .drive_folder_available =
-            [cloud, cloud_enabled]() {
-                if (!cloud_enabled->load()) return false;
-                const auto accts = cloud->accounts();
-                return std::ranges::any_of(accts, [](const mpvx::cloud::Account& a) {
-                    return a.state == mpvx::cloud::AccountState::Connected && (a.can_read || a.can_write);
-                });
-            },
-        .describe_drive_root = [cloud_controller](std::string_view uri) { return cloud_controller->describe_root(uri); },
-        .set_cloud_config =
-            [cloud_controller, cloud_enabled, library, config_store](const mpvx::CloudConfig& c) {
-                cloud_controller->apply_config(config_store->config());
-                if (cloud_enabled->exchange(c.enabled) != c.enabled) library->set_roots(config_store->config().library.roots);
-            },
-        .cloud_summary = [cloud_controller]() { return cloud_controller->settings_summary(); },
-#else
-        .pick_drive_folder = {},
-        .drive_folder_available = {},
-        .describe_drive_root = {},
-        .set_cloud_config = {},
-        .cloud_summary = {},
-#endif
 #if MPVX_HAS_PLUGINS
         .describe_plugin_root = [plugins](std::string_view uri) {
             std::optional<mpvx::app::RootDescription> out;
@@ -868,51 +766,22 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
 
     // Subtitles next to a video that isn't a local file.
     std::function<void()> load_remote_subtitles = []() {};
-#if MPVX_HAS_CLOUD
-    // Google Drive (docs/google-drive-spec.md §5.8).
-    load_remote_subtitles = [cloud, player, active_media_path, config_store]() {
-        slint::invoke_from_event_loop([cloud, player, active_media_path, config_store]() {
-            const std::string path = *active_media_path;
-            if (!path.starts_with("gdrive://") || config_store->config().subtitles.auto_load == mpvx::SubAuto::No) return;
-            cloud->find_sidecar_subtitles(path, [player](mpvx::cloud::Result<std::vector<std::string>> r) {
-                if (!r) return;
-                for (const auto& uri : *r) (void)player->add_subtitle_file(uri, /*select=*/false);
-            });
-        });
-    };
-#endif
 #if MPVX_HAS_PLUGINS
     if (plugins) {
-        load_remote_subtitles = [plugins, active_media_path, player_weak = std::weak_ptr(player), others = load_remote_subtitles]() {
-            others();
+        load_remote_subtitles = [plugins, active_media_path, player_weak = std::weak_ptr(player)]() {
             slint::invoke_from_event_loop([plugins, active_media_path, player_weak]() {
                 plugins->sources().load_subtitles(*active_media_path, player_weak, [active_media_path]() { return *active_media_path; });
             });
         };
     }
 #endif
-    // Tells the user why the current file can't be played: `msg`, unless Drive or the plugin knows
-    // the precise reason (§5.6). GUI thread.
+    // Tells the user why the current file can't be played: `msg`, unless the plugin knows the precise
+    // reason. GUI thread.
     const auto explain_error = [settings_weak, active_media_path
-#if MPVX_HAS_CLOUD
-                                , cloud
-#endif
 #if MPVX_HAS_PLUGINS
                                 , plugins
 #endif
     ](std::string msg) {
-#if MPVX_HAS_CLOUD
-        const std::string path = *active_media_path;
-        if (path.starts_with("gdrive://")) {
-            if (auto e = cloud->last_stream_error(path)) {
-                msg = e->message;
-                if (e->code == mpvx::cloud::ErrorCode::AbusiveFile) {
-                    if (auto u = mpvx::parse_cloud_uri(path)) cloud->acknowledge_abuse(u->id);
-                    msg += " Open it again to play it anyway.";
-                }
-            }
-        }
-#endif
         bool explained = false;
 #if MPVX_HAS_PLUGINS
         explained = plugins && plugins->sources().explain_error(*active_media_path);
@@ -1013,22 +882,13 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
 
     // Whether the download of this remote file broke off. Any thread.
     const auto stream_broke = [
-#if MPVX_HAS_CLOUD
-                                  cloud
-#endif
-#if MPVX_HAS_CLOUD && MPVX_HAS_PLUGINS
-                                  ,
-#endif
 #if MPVX_HAS_PLUGINS
-                                  plugins
+        plugins
 #endif
     ]([[maybe_unused]] const std::string& path) {
         bool broke = false;
-#if MPVX_HAS_CLOUD
-        broke = path.starts_with("gdrive://") && cloud->last_stream_error(path).has_value();
-#endif
 #if MPVX_HAS_PLUGINS
-        broke = broke || (plugins && plugins->stream_broke(path));
+        broke = plugins && plugins->stream_broke(path);
 #endif
         return broke;
     };
@@ -1495,13 +1355,11 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         if (auto c = weak.lock()) c->on_store_changed();
     });
 
-    // Plays a gdrive:// file (transfers popover, Drive links).
-    // Its folder follows it in the queue when the Drive index knows the folder (§3.1).
     *play_uri = [start_playback](const std::string& target) {
         start_playback(target, StartOptions{.resume = true, .queue = mpvx::app::sibling_queue(target, {})});
     };
 
-    main_window->on_open_url_submitted([start_playback, cloud_controller, settings_weak
+    main_window->on_open_url_submitted([start_playback
 #if MPVX_HAS_PLUGINS
                                         , plugins
 #endif
@@ -1510,12 +1368,6 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         while (!target.empty() && (target.back() == ' ' || target.back() == '\n')) target.pop_back();
         while (!target.empty() && target.front() == ' ') target.erase(0, 1);
         if (target.empty()) return;
-        // Drive share links resolve to gdrive:// through a connected account (§5.7).
-        if (cloud_controller->open_drive_link(target, [settings_weak](std::string message) {
-                if (auto s = settings_weak.lock()) s->show_notice(std::move(message));
-            })) {
-            return;
-        }
         auto play = [start_playback, target]() {
             start_playback(target, StartOptions{.resume = true, .queue = mpvx::app::lone_queue(target, {})});
         };
@@ -1904,17 +1756,11 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     }
     library->write_file(state_path, mpvx::serialize_state(final_state));
     library->shutdown();
-#if MPVX_HAS_CLOUD
-    // After the thumbnail extractors (which use gdrive://) and before the player (below).
-#endif
     const auto render_stats = renderer->stats();
     std::println("[mpvx] Renderer: {} frames rendered, {} pixel-buffer allocations",
                  render_stats.frames_rendered, render_stats.buffer_allocations);
     renderer->shutdown();
     player->shutdown();
-#if MPVX_HAS_CLOUD
-    cloud->shutdown();  // every mpv handle that registered gdrive:// is gone now
-#endif
 
 #if MPVX_HAS_PLUGINS
     if (plugins) plugins->shutdown();

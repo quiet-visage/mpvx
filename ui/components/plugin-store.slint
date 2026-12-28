@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { PluginUi, AvailablePlugin, PluginDialogKind } from "../plugins.slint";
-import { ModalCard, PrimaryButton, CloudTextField, Avatar } from "cloud-widgets.slint";
+import { ModalCard, PrimaryButton, DialogTextField, Avatar } from "dialog-widgets.slint";
 import { SecondaryButton } from "settings/buttons.slint";
 
 // "Get plugins…" in Settings › Plugins (docs/plugin-system-spec.md §12.1): a repository on GitHub,
@@ -253,7 +253,7 @@ export component PluginStoreDialog inherits ModalCard {
                     color: Theme.text-primary;
                     vertical-alignment: center;
                 }
-                repo := CloudTextField {
+                repo := DialogTextField {
                     horizontal-stretch: 1;
                     placeholder: "owner/repository";
                     label: "Repository on GitHub";

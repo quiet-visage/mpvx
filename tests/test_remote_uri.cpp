@@ -1,5 +1,4 @@
 // Address schemes (docs/plugin-system-spec.md §3.4, §19.1, E-36…E-38).
-#include "mpvx/cloud_uri.hpp"
 #include "mpvx/remote_uri.hpp"
 
 #include <catch2/catch_test_macros.hpp>
@@ -29,39 +28,29 @@ SchemeError add_error(SchemeRule r) {
 
 } // namespace
 
-TEST_CASE("SchemeTable reads gdrive:// addresses as parse_cloud_uri does", "[plugin][scheme]") {
+TEST_CASE("SchemeTable knows Google Drive's addresses without its plugin", "[plugin][scheme]") {
+    // They are in histories, playlists and library folders from when Google Drive was a part of mpvx.
     const SchemeTable t = SchemeTable::builtin();
     REQUIRE(t.rules().size() == 1);
     REQUIRE(t.rules()[0].owner == "gdrive");
 
-    // The inputs of "gdrive:// URIs parse and format" in tests/test_config.cpp.
-    for (const char* text : {"gdrive://0123/file/1AbC_d-E", "gdrive://0123/root", "gdrive://0123/folder/F1",
-                             "gdrive://0123/drive/0AbC", "gdrive://0123/shared-with-me", "gdrive://", "gdrive://0123",
-                             "gdrive://0123/", "gdrive://0123/file/", "gdrive://0123/file/a/b", "gdrive://0123/file/a?b",
-                             "gdrive://01 23/root", "gdrive://0123/folder/../x", "gdrive://0123/other/x",
-                             "http://0123/root", "gdrive://0123/root/"}) {
-        INFO(text);
-        const auto want = mpvx::parse_cloud_uri(text);
-        const auto got = t.parse(text);
-        REQUIRE(got.has_value() == want.has_value());
-        REQUIRE(t.is_library_root(text) == (want && want->is_library_root()));
-        if (!want) {
-            REQUIRE_FALSE(t.history_key(text));
-            continue;
-        }
-        REQUIRE(got->scheme == "gdrive");
-        REQUIRE(got->space == want->account);
-        REQUIRE(got->id == want->id);
-        REQUIRE((got->kind == RemoteUriKind::File) == (want->kind == mpvx::CloudUriKind::File));
-        REQUIRE((got->kind == RemoteUriKind::Folder) == (want->kind == mpvx::CloudUriKind::Folder));
-        const auto key = t.history_key(text);
-        REQUIRE(key.has_value() == (want->kind == mpvx::CloudUriKind::File));
-        if (key) REQUIRE(*key == mpvx::drive_history_key(want->id));
+    REQUIRE(t.parse("gdrive://0123/file/1AbC_d-E") == RemoteUri{RemoteUriKind::File, "gdrive", "0123", "1AbC_d-E"});
+    REQUIRE(t.parse("gdrive://0123/folder/F1") == RemoteUri{RemoteUriKind::Folder, "gdrive", "0123", "F1"});
+    REQUIRE(t.history_key("gdrive://0123/file/1AbC_d-E") == "gdrive:1AbC_d-E");  // without the account
+    REQUIRE_FALSE(t.is_library_root("gdrive://0123/file/1AbC_d-E"));
+    for (const char* folder : {"gdrive://0123/root", "gdrive://0123/folder/F1", "gdrive://0123/drive/0AbC", "gdrive://0123/shared-with-me"}) {
+        INFO(folder);
+        REQUIRE(t.is_library_root(folder));
+        REQUIRE_FALSE(t.history_key(folder));
     }
-
-    // Decided difference: '.' and '~' are allowed here; the Drive plugin refuses them itself.
-    REQUIRE(t.parse("gdrive://a/file/x.y~z") == RemoteUri{RemoteUriKind::File, "gdrive", "a", "x.y~z"});
-    REQUIRE_FALSE(mpvx::parse_cloud_uri("gdrive://a/file/x.y~z"));
+    for (const char* bad : {"gdrive://", "gdrive://0123", "gdrive://0123/", "gdrive://0123/file/", "gdrive://0123/file/a/b",
+                            "gdrive://0123/file/a?b", "gdrive://01 23/root", "gdrive://0123/folder/../x", "gdrive://0123/other/x",
+                            "http://0123/root", "gdrive://0123/root/"}) {
+        INFO(bad);
+        REQUIRE_FALSE(t.parse(bad));
+        REQUIRE_FALSE(t.is_library_root(bad));
+        REQUIRE_FALSE(t.history_key(bad));
+    }
 }
 
 TEST_CASE("SchemeTable: IDs", "[plugin][scheme]") {

@@ -1,7 +1,7 @@
-// Secret stores (docs/google-drive-spec.md §4.6, §12.1 "Secret store").
-#include "cloud/secret_store.hpp"
+// Where passwords are kept: the keyring, or a file (docs/plugin-system-spec.md §10.1).
 #include "fs_util.hpp"
-#include "support/cloud_test_util.hpp"
+#include "plugin/secret_store.hpp"
+#include "support/test_util.hpp"
 
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -19,9 +19,16 @@
 #include <thread>
 
 using namespace mpvx;
-using namespace mpvx::cloud;
+using namespace mpvx::plugin;
+using mpvx::sdk::ErrorCode;
 
-TEST_CASE("FileSecretStore: 0600, atomic replace, CRUD", "[cloud][secret]") {
+namespace {
+// Two of the kinds that mpvx's own Google Drive used (src/plugin/legacy_drive.cpp).
+constexpr std::string_view kSecretRefresh = "gdrive-refresh";
+constexpr std::string_view kSecretClient = "gdrive-client-secret";
+} // namespace
+
+TEST_CASE("FileSecretStore: 0600, atomic replace, CRUD", "[plugin][secrets]") {
     test::TempDir tmp("secrets");
     const auto path = tmp.path / "state" / "cloud-secrets.json";
     FileSecretStore s(path);
@@ -49,7 +56,7 @@ TEST_CASE("FileSecretStore: 0600, atomic replace, CRUD", "[cloud][secret]") {
     REQUIRE((st.st_mode & 0777) == 0600);
 }
 
-TEST_CASE("FileSecretStore: two stores on one file, large entries, and a damaged file", "[cloud][secret]") {
+TEST_CASE("FileSecretStore: two stores on one file, large entries, and a damaged file", "[plugin][secrets]") {
     test::TempDir tmp("secrets-shared");
     const auto path = tmp.path / "s.json";
     FileSecretStore a(path), b(path);  // as in two windows
@@ -74,7 +81,7 @@ TEST_CASE("FileSecretStore: two stores on one file, large entries, and a damaged
     REQUIRE(test::read_text(path).ends_with("[{"));
 }
 
-TEST_CASE("write_private_file_atomic creates 0600 files", "[cloud][secret]") {
+TEST_CASE("write_private_file_atomic creates 0600 files", "[plugin][secrets]") {
     test::TempDir tmp("private");
     const auto p = tmp.path / "x.json";
     REQUIRE(write_private_file_atomic(p, "{}"));
@@ -256,7 +263,7 @@ struct FakeSecretService {
 
 } // namespace
 
-TEST_CASE("DbusSecretStore against a fake Secret Service", "[cloud][secret]") {
+TEST_CASE("DbusSecretStore against a fake Secret Service", "[plugin][secrets]") {
     FakeSecretService fake;
     DbusSecretStore store([&] { return fake.connect(); });
     store.prompt_timeout_s = 5;
@@ -308,7 +315,7 @@ TEST_CASE("DbusSecretStore against a fake Secret Service", "[cloud][secret]") {
     REQUIRE(store.get(kSecretRefresh, "acct").error().code == ErrorCode::NotFound);
 }
 
-TEST_CASE("DbusSecretStore: a call that waits can be cancelled", "[cloud][secret]") {
+TEST_CASE("DbusSecretStore: a call that waits can be cancelled", "[plugin][secrets]") {
     // A keyring that never answers.
     int fds[2];
     REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, fds) == 0);

@@ -53,8 +53,8 @@ struct PlayerOptions {
     std::string log_level;      // non-empty: mpv_request_log_messages(level), printed as "[mpv/<module>] ..."
     // Extra mpv options set before mpv_initialize, in order (platform defaults such as ao, cache sizes).
     std::vector<std::pair<std::string, std::string>> extra_options;
-    // Called right after mpv_initialize with the new handle (registers gdrive://,
-    // docs/google-drive-spec.md §5.1). Keeps the core free of a cloud dependency.
+    // Called right after mpv_initialize with the new handle (registers the addresses of plugins,
+    // docs/plugin-system-spec.md §8). Keeps the core free of a plugin dependency.
     std::function<void(mpv_handle*)> on_handle_created;
 };
 

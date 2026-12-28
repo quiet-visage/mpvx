@@ -27,7 +27,7 @@ namespace mpvx {
 inline constexpr int64_t kConfigSchemaVersion = 1;
 
 // Settings categories that hold fields (the rail also has Overview, Keybinds and About).
-enum class Category : uint8_t { General, Playback, Video, Audio, Subtitles, Library, Cloud, Plugins, MiniPlayer };
+enum class Category : uint8_t { General, Playback, Video, Audio, Subtitles, Library, Plugins, MiniPlayer };
 
 enum class SettingKind : uint8_t { Toggle, Segmented, Dropdown, Slider, LanguageList, Folder, Button, Text, RootList };
 
@@ -104,27 +104,6 @@ enum class LightTheme : uint8_t {
     SolarizedLight  [[=cfg::name("solarized-light"),  =cfg::label("Solarized Light")]],
     RosePineDawn    [[=cfg::name("rose-pine-dawn"),   =cfg::label("Rosé Pine Dawn")]],
 };
-
-// Google Drive save options (docs/google-drive-spec.md §8.1).
-enum class SaveContainer : uint8_t {
-    Mkv [[=cfg::name("mkv"), =cfg::label("MKV")]],
-    Mp4 [[=cfg::name("mp4"), =cfg::label("MP4")]],
-};
-
-// yt-dlp --cookies-from-browser values.
-enum class CookieBrowser : uint8_t {
-    None     [[=cfg::name("none"),     =cfg::label("None")]],
-    Firefox  [[=cfg::name("firefox"),  =cfg::label("Firefox")]],
-    Chromium [[=cfg::name("chromium"), =cfg::label("Chromium")]],
-    Chrome   [[=cfg::name("chrome"),   =cfg::label("Chrome")]],
-    Brave    [[=cfg::name("brave"),    =cfg::label("Brave")]],
-    Edge     [[=cfg::name("edge"),     =cfg::label("Edge")]],
-    Vivaldi  [[=cfg::name("vivaldi"),  =cfg::label("Vivaldi")]],
-    Opera    [[=cfg::name("opera"),    =cfg::label("Opera")]],
-};
-
-// cfg::validate checks for Text fields.
-bool validate_ytdlp_path(std::string_view value, std::string& msg);
 
 // --- config.toml sections ------------------------------------------------------------------
 
@@ -304,45 +283,6 @@ struct LibraryConfig {
     friend bool operator==(const LibraryConfig&, const LibraryConfig&) = default;
 };
 
-struct CloudConfig {
-    [[=cfg::label("Google Drive"), =cfg::help("Show Drive folders, play Drive videos and save to Drive.")]]
-    bool enabled = true;
-
-    [[=cfg::label("Save format"), =cfg::help("yt-dlp format for saving. Empty follows what mpv plays (bv*+ba/b)."),
-      =cfg::placeholder("bv*+ba/b"), =cfg::group("Saving")]]
-    std::string save_format;
-
-    [[=cfg::label("Container"), =cfg::help("Used when video and audio are merged."), =cfg::group("Saving")]]
-    SaveContainer save_container = SaveContainer::Mkv;
-
-    [[=cfg::label("Save subtitles"), =cfg::help("Embed subtitles in your preferred languages in the saved video."), =cfg::group("Saving")]]
-    bool save_subtitles = true;
-
-    [[=cfg::label("Simultaneous transfers"), =cfg::range{1, 3, 1}, =cfg::group("Saving")]]
-    int max_active_transfers = 1;
-
-    [[=cfg::label("Resume transfers at startup"), =cfg::group("Saving")]]
-    bool resume_transfers_on_start = true;
-
-    [[=cfg::label("Staging folder"), =cfg::help("Where videos are prepared before upload. Empty uses the cache folder."),
-      =cfg::group("Saving")]]
-    std::filesystem::path staging_dir;  // empty = $XDG_CACHE_HOME/mpvx/staging
-
-    [[=cfg::label("yt-dlp"), =cfg::help("Path to yt-dlp. Empty searches PATH."), =cfg::placeholder("yt-dlp"),
-      =cfg::validate{&validate_ytdlp_path}, =cfg::group("yt-dlp")]]
-    std::string ytdlp_path;
-
-    [[=cfg::label("Browser cookies"), =cfg::help("Let yt-dlp use a browser's sign-ins for videos that require them."),
-      =cfg::group("yt-dlp")]]
-    CookieBrowser cookies_from_browser = CookieBrowser::None;
-
-    [[=cfg::label("Drive thumbnails from video frames"),
-      =cfg::help("When Drive has no preview image, grab a frame. Uses some bandwidth."), =cfg::group("Library")]]
-    bool frame_thumbnails = true;
-
-    friend bool operator==(const CloudConfig&, const CloudConfig&) = default;
-};
-
 struct PluginsConfig {
     [[=cfg::label("Check for updates"), =cfg::help("Once a day, and when you open this page. Updates are only installed when you click them.")]]
     bool check_updates = true;
@@ -395,7 +335,6 @@ struct Config {
     [[=cfg::label("Audio"), =Category::Audio]]           AudioConfig audio;
     [[=cfg::label("Subtitles"), =Category::Subtitles]]   SubtitlesConfig subtitles;
     [[=cfg::label("Library"), =Category::Library]]       LibraryConfig library;
-    [[=cfg::label("Cloud"), =Category::Cloud]]           CloudConfig cloud;
     [[=cfg::label("Plugins"), =Category::Plugins]]       PluginsConfig plugins;
     [[=cfg::label("Browser sign-ins"), =Category::Plugins]] BrowserSignInConfig browser_sign_in;
     [[=cfg::label("Mini Player"), =Category::MiniPlayer]] MiniConfig mini;
@@ -407,7 +346,7 @@ struct Config {
 // --- state.toml: remembered UI state, never shown in Settings (spec §7.1) ------------------
 
 enum class SettingsPage : uint8_t {
-    Overview, General, Playback, Video, Audio, Subtitles, Library, Cloud, Plugins, MiniPlayer, Keybinds, About,
+    Overview, General, Playback, Video, Audio, Subtitles, Library, Plugins, MiniPlayer, Keybinds, About,
 };
 
 struct PlayerState {
@@ -592,6 +531,10 @@ public:
     using PluginValues = std::map<std::string, PluginValue>;
     [[nodiscard]] std::map<std::string, PluginValues> plugin_values() const;
     void set_plugin_value(std::string_view id, std::string_view key, const std::optional<PluginValue>& value);  // nullopt removes it
+    // mpvx's own Google Drive had its settings in [cloud]. Copies them for the plugin that took its place, once
+    // (docs/plugin-system-spec.md §13.3). The table stays, so that an older mpvx still works.
+    // `in_use`: there are accounts, though the table is missing because nothing was changed.
+    void take_over_cloud_settings(bool in_use);
     // Shortcuts of plugins' commands, in [keybinds] as "plugin-<id>_<command>". nullopt = not set.
     [[nodiscard]] std::optional<Bindings> plugin_keybind(std::string_view key) const;
     void set_plugin_keybind(std::string_view key, const std::optional<Bindings>& chords);

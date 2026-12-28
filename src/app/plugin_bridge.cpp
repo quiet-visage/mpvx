@@ -52,7 +52,6 @@ plugin::BrowserSignIn browser_sign_in(const ConfigStore& config) {
     b.name = other ? "your browser" : format_field_value(config.config(), find_config_field("browser_sign_in", "browser").value());
     b.profile = c.profile;
     b.needs_profile = other;
-    b.ytdlp = config.config().cloud.ytdlp_path;
     return b;
 }
 

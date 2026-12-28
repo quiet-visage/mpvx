@@ -7,6 +7,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <filesystem>
+#include <fstream>
+#include <regex>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -51,4 +55,32 @@ TEST_CASE("Wire: absent and null", "[plugin][wire]") {
     REQUIRE(encode(PlayerStatus{}).contains(R"("clock":null)"));
     REQUIRE(encode(CommandRunParams{.command = "a", .context = {.source = "player"}}) ==
             R"({"command":"a","args":{},"context":{"source":"player"}})");
+}
+
+TEST_CASE("Every JSON read goes through the SDK's json functions", "[gdrive][plugin][json]") {
+    // §9.2: glaze's default options reject unknown keys, so a direct read would break on new API
+    // fields. Only sdk/json.hpp may call glz::read.
+    const std::filesystem::path source(MPVX_SOURCE_DIR);
+    const std::regex direct(R"(glz::read(_json)?\s*[<(])");
+    int checked = 0;
+    for (const auto& dir : {source / "src", source / "sdk", source / "plugins"}) {
+        for (const auto& e : std::filesystem::recursive_directory_iterator(dir)) {
+            if (!e.is_regular_file() || e.path() == source / "sdk/cpp/include/sdk/json.hpp") continue;
+            std::ifstream in(e.path());
+            std::stringstream ss;
+            ss << in.rdbuf();
+            INFO(e.path().string());
+            REQUIRE_FALSE(std::regex_search(ss.str(), direct));
+            ++checked;
+        }
+    }
+    REQUIRE(checked > 100);
+    // glaze is included only from json.hpp (the compile-cost rule, §2.1).
+    for (const auto& e : std::filesystem::recursive_directory_iterator(std::filesystem::path(MPVX_SOURCE_DIR) / "include")) {
+        if (!e.is_regular_file()) continue;
+        std::ifstream in(e.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        REQUIRE(ss.str().find("glaze/") == std::string::npos);
+    }
 }

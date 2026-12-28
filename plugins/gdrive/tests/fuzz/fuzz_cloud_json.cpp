@@ -1,8 +1,8 @@
 // Fuzz target: Google Drive / OAuth / yt-dlp wire DTO decoding (docs/google-drive-spec.md §10.7,
 // §12.4). One binary per DTO, chosen by MPVX_FUZZ_DTO at compile time: fuzz_cloud_json_<dto>.
 #include "cloud/accounts.hpp"
-#include "cloud/drive_index.hpp"
 #include "cloud/json.hpp"
+#include "cloud/listing.hpp"
 #include "cloud/wire/drive.hpp"
 #include "cloud/wire/oauth.hpp"
 #include "cloud/wire/ytdlp.hpp"

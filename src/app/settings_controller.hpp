@@ -35,16 +35,6 @@ struct SettingsRuntime {
     std::function<void(LoopModeSetting)> set_loop_mode;
     std::function<void(const std::vector<std::string>&)> set_library_roots;
     std::function<std::filesystem::path()> default_library_root;  // XDG Videos
-    // RootList "Add Google Drive folder…" (docs/google-drive-spec.md §6.7). Unset hides the button.
-    // Calls back on the GUI thread with the chosen gdrive:// root URI ("" when cancelled).
-    std::function<void(std::function<void(std::string)>)> pick_drive_folder;
-    std::function<bool()> drive_folder_available;  // an account can read Drive (button shown)
-    // Display name and detail line for a gdrive:// root ("My Drive", "me@example.com").
-    std::function<std::pair<std::string, std::string>(std::string_view uri)> describe_drive_root;
-    // Settings › Cloud changed (docs/google-drive-spec.md §8.1).
-    std::function<void(const CloudConfig&)> set_cloud_config;
-    // Overview card line for Cloud ("2 accounts · 1 transfer"); unset = generic summary.
-    std::function<std::string()> cloud_summary;
     // The name and state of a plugin's folder; nullopt = no plugin is known for it.
     std::function<std::optional<RootDescription>(std::string_view uri)> describe_plugin_root;
     // Overview card line for Plugins ("2 plugins"); unset = built without plugins, no card.

@@ -3,15 +3,13 @@
 // tests are in plugins/gdrive/tests.
 #include "cloud/json.hpp"
 #include "gdrive/plugin.hpp"
-#include "mpvx/cloud.hpp"
 #include "mpvx/library.hpp"
 #include "mpvx/player.hpp"
 #include "mpvx/plugin.hpp"
 #include "plugin/manifest.hpp"
 #include "sdk/http.hpp"
 #include "sdk/transport.hpp"
-#include "support/cloud_test_util.hpp"
-#include "support/fake_google.hpp"
+#include "fake_google.hpp"
 #include "support/media_util.hpp"
 #include "support/test_util.hpp"
 
@@ -438,8 +436,9 @@ TEST_CASE("Drive plugin in mpvx: its manifest", "[plugin][gdrive]") {
     }
 }
 
-// Compares the plugin with the built-in Drive (§19.5). It takes a minute, so it only runs when it
-// is asked for: mpvx_tests "[.speed]"
+// How fast it is (§19.5). It takes a minute, so it only runs when it is asked for:
+// mpvx_tests "[.speed]". The limits come from the comparison with mpvx's own Google Drive, which was
+// about as fast.
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -479,38 +478,13 @@ TEST_CASE("Drive plugin in mpvx: speed", "[.speed]") {
     film.content = read_text(write_wav(w.tmp.path / "long.wav", 3600));  // 27 MiB
     w.google.add_file(film);
 
-    cloud::CloudOptions o;
-    o.state_dir = w.tmp.path / "built-in/state";
-    o.cache_dir = w.tmp.path / "built-in/cache";
-    o.endpoints = w.google.endpoints();
-    o.force_file_secrets = true;
-    o.open_browser = fake_browser(w.google);
-    const auto built_in = cloud::CloudService::create(o);
-    std::promise<void> ready;
-    built_in->import_client(read_fixture("client_secret_installed.json"), [&](const cloud::Result<std::string>& client) {
-        REQUIRE(client);
-        built_in->sign_in(*client, std::nullopt, cloud::ScopeSet::ReadAndAppFiles, [&](const cloud::Result<cloud::Account>& a) {
-            REQUIRE(a);
-            ready.set_value();
-        });
-    });
-    ready.get_future().get();
-    mpvx::PlayerOptions options = silent_options();
-    options.extra_options.emplace_back("cache", "no");  // or a seek would find everything in memory
-    options.on_handle_created = [&](mpv_handle* m) { built_in->register_gdrive(m, true); };
-    mpvx::Player other;
-    REQUIRE(other.initialize(options));
-
     w.use(std::getenv("MPVX_TEST_INSIDE") != nullptr);  // for a debugger
     w.start();
     w.connect();
     REQUIRE(mpv_set_property_string(w.player->handle(), "cache", "no") >= 0);
 
-    std::vector<double> old_starts, old_seeks, starts, seeks, cold, unused;
-    for (int i = 0; i < 40; ++i) {  // in turns, so that both get the same conditions
-        open_and_seek(other, old_starts, old_seeks);
-        open_and_seek(*w.player, starts, seeks);
-    }
+    std::vector<double> starts, seeks, cold, unused;
+    for (int i = 0; i < 40; ++i) open_and_seek(*w.player, starts, seeks);
     {
         std::lock_guard lock(w.mu);
         w.user.clear();  // or it would start for its folder
@@ -526,8 +500,8 @@ TEST_CASE("Drive plugin in mpvx: speed", "[.speed]") {
         REQUIRE(w.player->stop());
         REQUIRE(wait_until([&] { return w.player->media_state().load == 0; }));
     }
-    WARN(std::format("first picture: built in {:.1f} ms, plugin {:.1f} ms, plugin that must start {:.1f} ms ({} runs)", middle(old_starts), middle(starts), middle(cold), cold.size()));
-    WARN(std::format("seek: built in {:.1f} ms, plugin {:.1f} ms", middle(old_seeks), middle(seeks)));
+    WARN(std::format("first picture: {:.1f} ms, with a plugin that must start {:.1f} ms ({} runs)", middle(starts), middle(cold), cold.size()));
+    WARN(std::format("seek: {:.1f} ms", middle(seeks)));
 
     // A library of 100 000 videos: how long the window's thread waits in the calls it makes.
     const auto window = [&] {
@@ -615,11 +589,7 @@ TEST_CASE("Drive plugin in mpvx: speed", "[.speed]") {
     }
     WARN(std::format("start of the host: {:.2f} ms with the unused plugin, {:.2f} ms without", middle(with), middle(without)));
 
-    REQUIRE(middle(starts) - middle(old_starts) <= 10);
     REQUIRE_FALSE(cold.empty());
-    REQUIRE(middle(cold) - middle(old_starts) <= 50);
-    REQUIRE(middle(seeks) - middle(old_seeks) <= 2);
+    REQUIRE(middle(cold) - middle(starts) <= 50);
     REQUIRE(worst(busy) <= 1);
-    other.shutdown();
-    built_in->shutdown();
 }

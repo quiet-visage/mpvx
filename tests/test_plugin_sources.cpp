@@ -187,7 +187,6 @@ TEST_CASE("Library folders of plugins: described in Settings", "[ui][plugin][sou
     d = h.sources->describe("vid://a/folder/films");
     REQUIRE_FALSE(d->usable);
     REQUIRE(d->detail == "Films isn't there any more.");
-    REQUIRE_FALSE(h.sources->describe("gdrive://a/root"));  // Drive describes its own
     REQUIRE_FALSE(h.sources->describe("/home/me/Videos"));
 }
 

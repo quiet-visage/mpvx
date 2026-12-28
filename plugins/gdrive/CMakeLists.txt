@@ -3,8 +3,7 @@
 # The including project provides mpvx::plugin_sdk, OpenSSL::Crypto, and the folder
 # MPVX_GDRIVE_OUTPUT_DIR, in which the package is put together.
 
-# Google's API, sign-in and accounts, yt-dlp and the transfers. mpvx's built-in Google Drive uses it
-# as well, until the plugin replaces it.
+# Google's API, sign-in and accounts, yt-dlp and the transfers
 add_library(mpvx_gdrive_core STATIC
     src/cloud/accounts.cpp
     src/cloud/drive_api.cpp

@@ -382,7 +382,6 @@ struct HostOptions {
     std::function<void(std::string_view line)> trace;  // gets the messages of `dev`, without secrets; on T9
     double time_scale{1.0};                            // for tests: multiplies every deadline and delay
     bool allow_loopback_http{false};                   // for tests: http://127.0.0.1:<port> can be a video (§8.2)
-    std::vector<std::string> app_schemes;              // the app itself serves these
     bool secrets_in_file{false};                       // for tests: never use the keyring
 };
 

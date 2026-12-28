@@ -1430,6 +1430,7 @@ public:
     std::atomic<bool> ready{true};
     std::atomic<uint32_t> last_thumb_max_dim{0};
     std::optional<std::string> thumb_payload;
+    std::vector<std::pair<std::string, std::string>> more;  // ID and name of its other files
 
     const std::string& root_uri() const noexcept override { return root; }
     std::string display_name() const override { return "My Drive"; }
@@ -1444,7 +1445,12 @@ public:
         e.name = file_name;
         e.is_file = true;
         e.video = true;
-        (void)visit(e);
+        if (!visit(e)) return;
+        for (const auto& [id, name] : more) {
+            e.id = id;
+            e.name = name;
+            if (!visit(e)) return;
+        }
     }
     void walk(std::string_view f, std::size_t, mpvx::EntryVisitor visit) override { list(f, visit); }
     void fill_details(mpvx::SourceEntry& e) override {
@@ -1463,9 +1469,14 @@ public:
         return true;
     }
     bool visit_history_key(std::string_view key, mpvx::EntryVisitor visit) override {
-        if (key != "gdrive:" + file_id) return false;
-        list(root, visit);
-        return true;
+        bool found = false;
+        list(root, [&](mpvx::SourceEntry& e) {
+            if (history_key(e) != key) return true;
+            found = true;
+            (void)visit(e);
+            return false;
+        });
+        return found;
     }
     bool remote_ready() const override { return ready.load(); }
     bool allow_frame_grab() const override { return false; }
@@ -1540,6 +1551,47 @@ TEST_CASE("save_playback_frame writes .mpxt and .mpxh and notifies UI for Drive 
     REQUIRE(mpxt->begin()[0].b == 165);
     REQUIRE(std::filesystem::exists(tmp.path / "cache" / "thumbnails" / (drive_hex + ".mpxh")));
 
+    svc.shutdown();
+}
+
+TEST_CASE("Local and remote folders in one library, and the remote video watched last", "[library][roots][history][regression]") {
+    TempDir tmp("mixed_roots");
+    write_dummy_file(tmp.path / "Videos" / "Films" / "Arrival.mkv");
+    auto remote = std::make_shared<FakeRemoteSource>();
+    remote->file_id = "e01";
+    remote->file_name = "Show.S01E01.mkv";
+    for (int i = 2; i <= 30; ++i) remote->more.emplace_back(std::format("e{:02}", i), std::format("Show.S01E{:02}.mkv", i));
+    std::filesystem::create_directories(tmp.path / "state");
+    std::ofstream(tmp.path / "state" / "watch-history.tsv") << "gdrive:e01\t300\t1000\t1000\t0\n"
+                                                            << "gdrive:e28\t300\t1000\t2000\t0\n"
+                                                            << "gdrive:gone\t300\t1000\t3000\t0\n";
+    mpvx::LibraryService svc;
+    svc.set_source_factory([&](std::string_view uri) -> std::shared_ptr<mpvx::LibrarySource> { return uri == remote->root ? remote : nullptr; });
+    std::mutex mu;
+    std::condition_variable cv;
+    std::shared_ptr<const mpvx::LibraryViewSnapshot> last;
+    mpvx::LibraryServiceCallbacks cbs;
+    cbs.on_snapshot = [&](std::shared_ptr<const mpvx::LibraryViewSnapshot> s) {
+        std::lock_guard lock(mu);
+        last = std::move(s);
+        cv.notify_all();
+    };
+    cbs.on_schedule_ui_flush = [&] { svc.flush_pending_updates_on_gui_thread(); };
+    svc.initialize(std::move(cbs), {(tmp.path / "Videos").string(), remote->root}, tmp.path / "state", tmp.path / "cache", false);
+    {
+        std::unique_lock lock(mu);
+        REQUIRE(cv.wait_for(lock, std::chrono::seconds(5), [&] { return last && last->shelves_complete; }));
+        REQUIRE(last->shelves.size() == 2);
+        REQUIRE(last->arena.view(last->shelves[1].title) == "My Drive");
+        REQUIRE(last->sidebar_folders[1].icon == mpvx::SourceIcon::Cloud);
+        REQUIRE(last->shelves[1].items.size() == mpvx::kShelfPreviewCap);  // e28 isn't among them
+        REQUIRE(last->continue_watching.size() == 2);
+        REQUIRE(last->arena.view(last->continue_watching[0].path) == "gdrive://acct1/file/e28");
+        REQUIRE(last->arena.view(last->continue_watching[1].path) == "gdrive://acct1/file/e01");
+    }
+    // The history belongs to the video, whichever account shows it.
+    svc.record_playback_progress("gdrive://acct1/file/e05", 30, 100, true);
+    REQUIRE(svc.get_watch_entry("gdrive://acct2/file/e05")->position_sec == Catch::Approx(30.0));
     svc.shutdown();
 }
 

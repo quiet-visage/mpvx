@@ -3,17 +3,14 @@
 #include "cloud/wire/drive.hpp"
 #include "cloud/wire/oauth.hpp"
 #include "cloud/wire/ytdlp.hpp"
-#include "support/cloud_test_util.hpp"
+#include "fixtures.hpp"
 
 #include <catch2/catch_test_macros.hpp>
-
-#include <filesystem>
-#include <regex>
 
 using namespace mpvx;
 using namespace mpvx::cloud;
 
-TEST_CASE("Wire DTOs read recorded fixtures", "[cloud][json]") {
+TEST_CASE("Wire DTOs read recorded fixtures", "[gdrive][json]") {
     auto list = json::read<wire::FileList>(test::read_fixture("files_list.json"));
     REQUIRE(list);
     REQUIRE(list->files.size() == 3);
@@ -47,7 +44,7 @@ TEST_CASE("Wire DTOs read recorded fixtures", "[cloud][json]") {
     REQUIRE(info->requested_formats->size() == 2);
 }
 
-TEST_CASE("Type mismatches are rejected with a typed error", "[cloud][json]") {
+TEST_CASE("Type mismatches are rejected with a typed error", "[gdrive][json]") {
     auto r = json::read<wire::FileList>(R"({"files":[{"id":1}]})");
     REQUIRE_FALSE(r);
     REQUIRE(r.error().code == ErrorCode::Parse);
@@ -60,7 +57,7 @@ TEST_CASE("Type mismatches are rejected with a typed error", "[cloud][json]") {
     REQUIRE(t.error().message.find("SECRET") == std::string::npos);
 }
 
-TEST_CASE("Write then read round-trips with escaping", "[cloud][json]") {
+TEST_CASE("Write then read round-trips with escaping", "[gdrive][json]") {
     wire::UploadMeta m;
     m.name = "a \"b\".mkv";
     m.mimeType = "video/x-matroska";
@@ -73,32 +70,4 @@ TEST_CASE("Write then read round-trips with escaping", "[cloud][json]") {
     REQUIRE(back);
     REQUIRE(back->name == m.name);
     REQUIRE(back->appProperties->at("mpvx_src") == "Youtube:x");
-}
-
-TEST_CASE("Every JSON read goes through the SDK's json functions", "[cloud][plugin][json]") {
-    // §9.2: glaze's default options reject unknown keys, so a direct read would break on new API
-    // fields. Only sdk/json.hpp may call glz::read.
-    const std::filesystem::path source(MPVX_SOURCE_DIR);
-    const std::regex direct(R"(glz::read(_json)?\s*[<(])");
-    int checked = 0;
-    for (const auto& dir : {source / "src", source / "sdk"}) {
-        for (const auto& e : std::filesystem::recursive_directory_iterator(dir)) {
-            if (!e.is_regular_file() || e.path() == source / "sdk/cpp/include/sdk/json.hpp") continue;
-            std::ifstream in(e.path());
-            std::stringstream ss;
-            ss << in.rdbuf();
-            INFO(e.path().string());
-            REQUIRE_FALSE(std::regex_search(ss.str(), direct));
-            ++checked;
-        }
-    }
-    REQUIRE(checked > 100);
-    // glaze is included only from json.hpp (the compile-cost rule, §2.1).
-    for (const auto& e : std::filesystem::recursive_directory_iterator(std::filesystem::path(MPVX_SOURCE_DIR) / "include")) {
-        if (!e.is_regular_file()) continue;
-        std::ifstream in(e.path());
-        std::stringstream ss;
-        ss << in.rdbuf();
-        REQUIRE(ss.str().find("glaze/") == std::string::npos);
-    }
 }

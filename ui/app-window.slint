@@ -43,16 +43,12 @@ import { MiniPill } from "components/mini-pill.slint";
 import { MiniCornerGuides } from "components/mini-corner-guides.slint";
 import { GlassSurface } from "components/glass-surface.slint";
 import { PopoverOrigin } from "components/popover-surface.slint";
-import { CloudUi, CloudAccountRow, CloudClientRow, BrowserFolderRow, BrowserPlaceRow, TransferRow, PlaylistEntryRow, LibraryFolderRow } from "cloud.slint";
 import { PluginUi, PluginRow, PluginDialogKind } from "plugins.slint";
-import { DriveBrowser } from "components/drive-browser.slint";
-import { SaveDialog } from "components/save-dialog.slint";
 import { PluginConsentDialog } from "components/plugin-consent.slint";
 import { PluginStoreDialog } from "components/plugin-store.slint";
 import { PluginDialogView } from "components/plugin-dialogs.slint";
 import { RemoteBrowser } from "components/remote-browser.slint";
 import { JobsPopover } from "components/jobs-popover.slint";
-import { TransfersPopover } from "components/transfers-popover.slint";
 import { SecondaryButton } from "components/settings/buttons.slint";
 import { EndOfVideoHud } from "components/end-hud.slint";
 import { AddToPlaylistPopover, PlaylistPopoverMode } from "components/playlist-popover.slint";
@@ -66,14 +62,6 @@ export {
     ThemePresets,
     PluginUi,
     PluginRow,
-    CloudUi,
-    CloudAccountRow,
-    CloudClientRow,
-    BrowserFolderRow,
-    BrowserPlaceRow,
-    TransferRow,
-    PlaylistEntryRow,
-    LibraryFolderRow,
     MiniState,
     MiniCorner,
     LoopMode,
@@ -483,7 +471,7 @@ export component MainWindow inherits Window {
     callback setting-reset(int);
     callback setting-action(int);
     callback setting-reveal(int);                    // search result -> its category
-    callback setting-item-action(int /* id */, string /* verb */, int /* index */);  // RootList remove / add-secondary
+    callback setting-item-action(int /* id */, string /* verb */, int /* index */);  // RootList remove
     callback settings-command(string);               // About: open-file, reload, reset-all-settings
     callback toast-action-clicked();
     callback settings-group-scrolled(string);        // scroll-spy group ("" at the top)
@@ -620,10 +608,8 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Text-entry popovers, Settings, and Cloud modals own focus while open.
+    // Text-entry popovers, Settings, and the dialogs of plugins own focus while open.
     property <bool> modal-owns-focus: root.settings-open
-        || CloudUi.save-open
-        || CloudUi.browser-open
         || PluginUi.store-open
         || PluginUi.consent.open
         || PluginUi.dialog.kind != PluginDialogKind.None
@@ -637,12 +623,12 @@ export component MainWindow inherits Window {
         }
     }
 
-    property <bool> cloud-modal-open: CloudUi.save-open || CloudUi.browser-open || PluginUi.store-open || PluginUi.consent.open
+    property <bool> plugin-modal-open: PluginUi.store-open || PluginUi.consent.open
         || PluginUi.dialog.kind != PluginDialogKind.None;
-    changed cloud-modal-open => {
+    changed plugin-modal-open => {
         if (!root.modal-owns-focus) {
             key-scope.focus();
-        } else if (!root.cloud-modal-open && root.settings-open) {
+        } else if (!root.plugin-modal-open && root.settings-open) {
             root.settings-focus-serial += 1;
         }
     }
@@ -1449,37 +1435,8 @@ export component MainWindow inherits Window {
             }
         }
 
-        // --- Google Drive (docs/google-drive-spec.md §6.7, §7.12) ---
-        // Reconnect banner over the library when a Drive root's account needs to sign in again.
-        if CloudUi.reconnect-email != "" && root.view-mode == AppViewMode.Picker && !root.settings-open : GlassSurface {
-            x: (parent.width - self.width) / 2;
-            y: Theme.rail-bottom + 8px;
-            width: reconnect-row.preferred-width;
-            height: 40px;
-            radius: 20px;
-            accessible-role: AccessibleRole.groupbox;
-            accessible-label: CloudUi.reconnect-email + " needs to sign in again";
-            TouchArea {}
-            reconnect-row := HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 6px;
-                spacing: 10px;
-                Text {
-                    text: CloudUi.reconnect-email + " needs to sign in again";
-                    font-size: 12px;
-                    color: Theme.text-primary;
-                    vertical-alignment: center;
-                }
-                SecondaryButton {
-                    y: (parent.height - self.height) / 2;
-                    text: "Reconnect";
-                    clicked => { CloudUi.reconnect(CloudUi.reconnect-account); }
-                }
-            }
-        }
-
         // A folder of a plugin needs something (docs/plugin-system-spec.md §12.3).
-        if PluginUi.banner-text != "" && CloudUi.reconnect-email == "" && root.view-mode == AppViewMode.Picker && !root.settings-open : GlassSurface {
+        if PluginUi.banner-text != "" && root.view-mode == AppViewMode.Picker && !root.settings-open : GlassSurface {
             x: (parent.width - self.width) / 2;
             y: Theme.rail-bottom + 8px;
             width: min(plugin-banner.preferred-width, parent.width - 32px);
@@ -1513,16 +1470,6 @@ export component MainWindow inherits Window {
             }
         }
 
-        if CloudUi.transfers-open : Rectangle {
-            // Click-away layer
-            TouchArea {
-                clicked => { CloudUi.transfers-open = false; }
-            }
-        }
-        if CloudUi.transfers-open : TransfersPopover {
-            x: max(16px, parent.width - self.width - 160px);
-            y: Theme.rail-bottom + 6px;
-        }
         if PluginUi.jobs-open : Rectangle {
             // Click-away layer
             TouchArea {
@@ -1532,12 +1479,6 @@ export component MainWindow inherits Window {
         if PluginUi.jobs-open : JobsPopover {
             x: max(16px, parent.width - self.width - 160px);
             y: Theme.rail-bottom + 6px;
-        }
-        if CloudUi.browser-open : DriveBrowser {
-            x: 0px;
-            y: 0px;
-            width: parent.width;
-            height: parent.height;
         }
         if PluginUi.store-open : PluginStoreDialog {
             x: 0px;
@@ -1558,12 +1499,6 @@ export component MainWindow inherits Window {
             height: parent.height;
         }
         if PluginUi.dialog.kind != PluginDialogKind.None && PluginUi.dialog.kind != PluginDialogKind.PickFolder : PluginDialogView {
-            x: 0px;
-            y: 0px;
-            width: parent.width;
-            height: parent.height;
-        }
-        if CloudUi.save-open : SaveDialog {
             x: 0px;
             y: 0px;
             width: parent.width;

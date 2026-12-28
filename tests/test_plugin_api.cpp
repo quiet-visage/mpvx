@@ -79,7 +79,7 @@ struct FakeApp {
         posted.push_back(std::move(f));
     };
     MediaAccess access{[this](const std::string& path) { return bridge.open_media(path); }, [this]() -> std::expected<std::filesystem::path, std::string> { return tmp.path; }, post, post};
-    RemoteHub hub{{tmp.path, {}, false, 1.0},
+    RemoteHub hub{{tmp.path, false, 1.0},
                   [](const std::string&, const std::string&, const Json&, std::chrono::milliseconds, const std::atomic<bool>*) {
                       return RemoteProvider::Reply{fail(ErrorCode::Unavailable, "not in this test"), true};
                   },

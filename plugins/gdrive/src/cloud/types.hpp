@@ -1,7 +1,6 @@
 #pragma once
 
-// Google accounts, transfers and settings (docs/google-drive-spec.md). Used by mpvx's built-in
-// Google Drive and by the plugin, until the plugin replaces it (docs/plugin-system-spec.md §13).
+// Google accounts, transfers and settings (docs/google-drive-spec.md).
 
 #include "sdk/error.hpp"
 

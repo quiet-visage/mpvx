@@ -1,7 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, SettingKind } from "../theme.slint";
 import { PluginUi, PluginField, PluginDialogKind } from "../plugins.slint";
-import { ModalCard, PrimaryButton, CloudTextField } from "cloud-widgets.slint";
+import { ModalCard, PrimaryButton, DialogTextField } from "dialog-widgets.slint";
 import { SecondaryButton } from "settings/buttons.slint";
 import { SettingRowView } from "settings/setting-row.slint";
 
@@ -138,7 +138,7 @@ component FieldView inherits VerticalLayout {
             color: Theme.text-primary;
             wrap: word-wrap;
         }
-        CloudTextField {
+        DialogTextField {
             text: root.field.row.value-text;
             label: root.field.row.label;
             placeholder: root.field.row.placeholder;

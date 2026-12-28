@@ -1,7 +1,7 @@
 #pragma once
 
 // Saved playlists (docs/playlists-queue-spec.md §5, §7.2): one TSV file per playlist under
-// $XDG_DATA_HOME/mpvx/playlists/. No JSON, so it builds without the cloud module.
+// $XDG_DATA_HOME/mpvx/playlists/. No JSON, so the core builds without a JSON library.
 //
 // Guardrails: every file is size- and shape-checked before it is trusted (limits below). A file
 // that fails is renamed to `<id>.tsv.broken` and reported; it is never truncated or deleted.

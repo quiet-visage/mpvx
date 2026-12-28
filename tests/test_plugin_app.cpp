@@ -110,7 +110,7 @@ TEST_CASE("Settings: Plugins is in the rail and on the overview only with plugin
     REQUIRE(h.ui->get_settings_category() == SettingsCategory::Plugins);
     h.press("Plugins", slint::language::AccessibleRole::Tab);
     h.settings->open(SettingsPage::Overview);
-    REQUIRE(h.ui->get_settings_cards()->row_count() == 11);
+    REQUIRE(h.ui->get_settings_cards()->row_count() == 10);
     h.settings->open(SettingsPage::Library);
 
     const auto without = MainWindow::create();

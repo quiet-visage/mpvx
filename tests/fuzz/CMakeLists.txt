@@ -87,18 +87,17 @@ if(Python3_FOUND)
     set_tests_properties(fuzz_toml_differential PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}")
 endif()
 
-# Google Drive parsers (docs/google-drive-spec.md §12.4): one target per wire DTO, plus links,
-# gdrive:// URIs, yt-dlp progress lines and the OAuth loopback request.
-if(MPVX_ENABLE_CLOUD)
-    function(mpvx_cloud_fuzz name)
-        mpvx_fuzz_executable(${name} ${ARGN} $<TARGET_OBJECTS:mpvx_fuzz_driver>)
-        target_link_libraries(${name} PRIVATE mpvx_cloud mpvx_glaze)
-    endfunction()
-    function(mpvx_cloud_fuzz_test name corpus iterations)
+# The Google Drive plugin's parsers (docs/google-drive-spec.md §12.4): one target per DTO, plus links,
+# addresses and yt-dlp's progress lines. They move to its repository with it.
+if(TARGET mpvx_gdrive)
+    set(_GDRIVE_FUZZ ${CMAKE_SOURCE_DIR}/plugins/gdrive/tests/fuzz)
+    function(mpvx_gdrive_fuzz name source corpus iterations)
+        mpvx_fuzz_executable(${name} ${_GDRIVE_FUZZ}/${source} $<TARGET_OBJECTS:mpvx_fuzz_driver>)
+        target_link_libraries(${name} PRIVATE mpvx_gdrive mpvx_glaze)
         add_test(NAME ${name}_smoke
             COMMAND ${name}
-                --corpus ${MPVX_FUZZ_CORPUS}/${corpus}
-                --regressions ${MPVX_FUZZ_REGRESSIONS}/${corpus}
+                --corpus ${_GDRIVE_FUZZ}/corpus/${corpus}
+                --regressions ${_GDRIVE_FUZZ}/regressions/${corpus}
                 --iterations ${iterations} --seed 1 --max-len 4096)
         set_tests_properties(${name}_smoke PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}" TIMEOUT 300)
     endfunction()
@@ -115,23 +114,17 @@ if(MPVX_ENABLE_CLOUD)
         string(REPLACE "=" ";" parts "${entry}")
         list(GET parts 0 dto)
         list(GET parts 1 type)
-        mpvx_cloud_fuzz(mpvx_fuzz_cloud_json_${dto} fuzz_cloud_json.cpp)
+        mpvx_gdrive_fuzz(mpvx_fuzz_cloud_json_${dto} fuzz_cloud_json.cpp cloud_json 5000)
         target_compile_definitions(mpvx_fuzz_cloud_json_${dto} PRIVATE "MPVX_FUZZ_DTO=${type}")
-        mpvx_cloud_fuzz_test(mpvx_fuzz_cloud_json_${dto} cloud_json 5000)
     endforeach()
-    mpvx_cloud_fuzz(mpvx_fuzz_drive_link fuzz_drive_link.cpp)
-    mpvx_cloud_fuzz_test(mpvx_fuzz_drive_link drive_link 100000)
-    mpvx_cloud_fuzz(mpvx_fuzz_cloud_uri fuzz_cloud_uri.cpp)
-    mpvx_cloud_fuzz_test(mpvx_fuzz_cloud_uri cloud_uri 100000)
-    mpvx_cloud_fuzz(mpvx_fuzz_ytdlp_progress fuzz_ytdlp_progress.cpp)
-    mpvx_cloud_fuzz_test(mpvx_fuzz_ytdlp_progress ytdlp_progress 100000)
-    mpvx_cloud_fuzz(mpvx_fuzz_oauth_callback fuzz_oauth_callback.cpp)
-    mpvx_cloud_fuzz_test(mpvx_fuzz_oauth_callback oauth_callback 100000)
+    mpvx_gdrive_fuzz(mpvx_fuzz_drive_link fuzz_drive_link.cpp drive_link 100000)
+    mpvx_gdrive_fuzz(mpvx_fuzz_drive_address fuzz_drive_address.cpp drive_address 100000)
+    mpvx_gdrive_fuzz(mpvx_fuzz_ytdlp_progress fuzz_ytdlp_progress.cpp ytdlp_progress 100000)
 endif()
 
 # Plugins (docs/plugin-system-spec.md §19.4, §28.1).
 if(MPVX_ENABLE_PLUGINS)
-    foreach(name IN ITEMS cookie_filter http_source plugin_envelope plugin_index plugin_manifest plugin_page scheme_template supervisor)
+    foreach(name IN ITEMS cookie_filter http_source plugin_envelope plugin_index plugin_manifest plugin_page plugin_redirect scheme_template supervisor)
         mpvx_fuzz_executable(mpvx_fuzz_${name} fuzz_${name}.cpp $<TARGET_OBJECTS:mpvx_fuzz_driver>)
         target_link_libraries(mpvx_fuzz_${name} PRIVATE mpvx_plugin mpvx_glaze)
         foreach(seed IN ITEMS 1 2)  # two halves, which can run at the same time

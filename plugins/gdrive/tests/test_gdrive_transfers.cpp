@@ -3,8 +3,8 @@
 #include "cloud/json.hpp"
 #include "cloud/oauth.hpp"
 #include "cloud/transfer_queue.hpp"
-#include "support/cloud_test_util.hpp"
-#include "support/fake_google.hpp"
+#include "fixtures.hpp"
+#include "fake_google.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -117,7 +117,7 @@ std::filesystem::path write_prepared_video(const std::filesystem::path& staging,
 
 } // namespace
 
-TEST_CASE("Resumable upload: chunk alignment, server-confirmed offsets, status query", "[cloud][upload]") {
+TEST_CASE("Resumable upload: chunk alignment, server-confirmed offsets, status query", "[gdrive][upload]") {
     test::FakeGoogle g;
     auto api = api_for(g);
     wire::UploadMeta meta;
@@ -171,7 +171,7 @@ TEST_CASE("Resumable upload: chunk alignment, server-confirmed offsets, status q
     REQUIRE(expired.error().reason == "sessionExpired");
 }
 
-TEST_CASE("Transfer queue: direct save streams the source into Drive", "[cloud][transfer]") {
+TEST_CASE("Transfer queue: direct save streams the source into Drive", "[gdrive][transfer]") {
     test::TempDir tmp("tq_direct");
     test::FakeGoogle g;
     const std::string media(700 * 1024, 'm');
@@ -207,10 +207,10 @@ TEST_CASE("Transfer queue: direct save streams the source into Drive", "[cloud][
     REQUIRE(ss.str().find(id) == std::string::npos);
 }
 
-TEST_CASE("Transfer queue: staged save runs yt-dlp and uploads one video with embedded subtitles", "[cloud][transfer]") {
+TEST_CASE("Transfer queue: staged save runs yt-dlp and uploads one video with embedded subtitles", "[gdrive][transfer]") {
     test::TempDir tmp("tq_staged");
     test::FakeGoogle g;
-    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
+    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_GDRIVE_TEST_DATA) + "/ytdlp_merged.json").c_str(), 1);
     ::setenv("FAKE_YTDLP_CONTENT", "merged-video-bytes", 1);
     QueueHarness h(g, tmp.path);
     wire::TransferRecord rec;
@@ -250,10 +250,10 @@ TEST_CASE("Transfer queue: staged save runs yt-dlp and uploads one video with em
     ::unsetenv("FAKE_YTDLP_CONTENT");
 }
 
-TEST_CASE("Transfer queue: a cover too large for Drive's encoded thumbnail limit is not sent", "[cloud][transfer]") {
+TEST_CASE("Transfer queue: a cover too large for Drive's encoded thumbnail limit is not sent", "[gdrive][transfer]") {
     test::TempDir tmp("tq_bigthumb");
     test::FakeGoogle g;
-    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
+    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_GDRIVE_TEST_DATA) + "/ytdlp_merged.json").c_str(), 1);
     // 1.6 MB raw is under 2 MB but about 2.1 MB once base64url-encoded: Drive would refuse the
     // metadata, failing the upload. The video is still saved, just without the hint.
     ::setenv("FAKE_YTDLP_THUMB_PAD", "1600000", 1);
@@ -269,7 +269,7 @@ TEST_CASE("Transfer queue: a cover too large for Drive's encoded thumbnail limit
     ::unsetenv("FAKE_YTDLP_THUMB_PAD");
 }
 
-TEST_CASE("Transfer queue: Drive link copies server-side", "[cloud][transfer]") {
+TEST_CASE("Transfer queue: Drive link copies server-side", "[gdrive][transfer]") {
     test::TempDir tmp("tq_copy");
     test::FakeGoogle g;
     g.add_file({.id = "SRC1", .name = "Shared.mkv", .mime = "video/x-matroska", .parents = {"X"}, .content = "abc"});
@@ -286,7 +286,7 @@ TEST_CASE("Transfer queue: Drive link copies server-side", "[cloud][transfer]") 
     REQUIRE(g.count("PUT", "/upload") == 0);  // no bytes through mpvx
 }
 
-TEST_CASE("Transfer queue: failures, crash recovery, read-only second instance, pruning", "[cloud][transfer]") {
+TEST_CASE("Transfer queue: failures, crash recovery, read-only second instance, pruning", "[gdrive][transfer]") {
     test::TempDir tmp("tq_recover");
     test::FakeGoogle g;
     {
@@ -322,7 +322,7 @@ TEST_CASE("Transfer queue: failures, crash recovery, read-only second instance, 
     REQUIRE(second.q->add(wire::TransferRecord{}).empty());
 }
 
-TEST_CASE("Transfer queue: stopping before start leaves the saved transfers alone", "[cloud][transfer][regression]") {
+TEST_CASE("Transfer queue: stopping before start leaves the saved transfers alone", "[gdrive][transfer][regression]") {
     test::TempDir tmp("tq_unstarted");
     test::FakeGoogle g;
     write_staged_record(tmp.path, "queued");
@@ -335,7 +335,7 @@ TEST_CASE("Transfer queue: stopping before start leaves the saved transfers alon
     REQUIRE(slurp(tmp.path / "state" / "transfers.json") == before);
 }
 
-TEST_CASE("Transfer queue: a save made before start keeps the transfers already on disk", "[cloud][transfer][regression]") {
+TEST_CASE("Transfer queue: a save made before start keeps the transfers already on disk", "[gdrive][transfer][regression]") {
     test::TempDir tmp("tq_early_add");
     test::FakeGoogle g;
     write_staged_record(tmp.path, "queued");
@@ -353,10 +353,10 @@ TEST_CASE("Transfer queue: a save made before start keeps the transfers already 
     REQUIRE(saved.find(id) != std::string::npos);
 }
 
-TEST_CASE("Transfer queue: a transfer interrupted by a normal quit resumes at the next start", "[cloud][transfer][regression]") {
+TEST_CASE("Transfer queue: a transfer interrupted by a normal quit resumes at the next start", "[gdrive][transfer][regression]") {
     test::TempDir tmp("tq_quit");
     test::FakeGoogle g;
-    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
+    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_GDRIVE_TEST_DATA) + "/ytdlp_merged.json").c_str(), 1);
     ::setenv("FAKE_YTDLP_SLEEP", "30", 1);
     std::string running;
     std::string paused;
@@ -378,10 +378,10 @@ TEST_CASE("Transfer queue: a transfer interrupted by a normal quit resumes at th
     REQUIRE(next.view(paused)->state == TransferState::Paused);  // the user's own pause stays
 }
 
-TEST_CASE("Transfer queue: resuming a transfer before its pause has taken effect", "[cloud][transfer][regression]") {
+TEST_CASE("Transfer queue: resuming a transfer before its pause has taken effect", "[gdrive][transfer][regression]") {
     test::TempDir tmp("tq_resume");
     test::FakeGoogle g;
-    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
+    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_GDRIVE_TEST_DATA) + "/ytdlp_merged.json").c_str(), 1);
     ::setenv("FAKE_YTDLP_SLEEP", "30", 1);
     QueueHarness h(g, tmp.path);
     wire::TransferRecord rec;
@@ -414,11 +414,11 @@ TEST_CASE("Transfer queue: resuming a transfer before its pause has taken effect
     ::unsetenv("FAKE_YTDLP_SLEEP");
 }
 
-TEST_CASE("Transfer queue: an unreadable prepared video fails instead of uploading wrong bytes", "[cloud][transfer][regression]") {
+TEST_CASE("Transfer queue: an unreadable prepared video fails instead of uploading wrong bytes", "[gdrive][transfer][regression]") {
     if (::geteuid() == 0) SKIP("root can read any file");
     test::TempDir tmp("tq_short_read");
     test::FakeGoogle g;
-    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
+    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_GDRIVE_TEST_DATA) + "/ytdlp_merged.json").c_str(), 1);
     write_staged_record(tmp.path, "queued");
     const auto media = write_prepared_video(tmp.path / "staging", "prepared-video");
     std::filesystem::permissions(media, std::filesystem::perms::none);
@@ -431,10 +431,10 @@ TEST_CASE("Transfer queue: an unreadable prepared video fails instead of uploadi
     REQUIRE(std::filesystem::exists(media));  // kept, so Retry can upload it
 }
 
-TEST_CASE("Transfer queue: the staging folder setting is used for new transfers", "[cloud][transfer][regression]") {
+TEST_CASE("Transfer queue: the staging folder setting is used for new transfers", "[gdrive][transfer][regression]") {
     test::TempDir tmp("tq_staging_dir");
     test::FakeGoogle g;
-    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_TEST_DATA_DIR) + "/cloud/ytdlp_merged.json").c_str(), 1);
+    ::setenv("FAKE_YTDLP_JSON", (std::string(MPVX_GDRIVE_TEST_DATA) + "/ytdlp_merged.json").c_str(), 1);
     const auto chosen = tmp.path / "big-disk";
     SECTION("downloads there and cleans up") {
         ::setenv("FAKE_YTDLP_SLEEP", "1", 1);
