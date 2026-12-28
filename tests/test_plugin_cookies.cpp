@@ -109,7 +109,7 @@ struct World {
         options.bundled_dir = tmp / "bundled";
         options.launcher = MPVX_PLUGIN_LAUNCH;
         options.browser = ytdlp.browser;
-        add(options.bundled_dir, "gdrive");
+        add(options.bundled_dir, "saver");
     }
     ~World() {
         if (host) host->shutdown();
@@ -119,7 +119,7 @@ struct World {
         fs::create_directories(folder);
         std::ofstream(folder / "main.py") << kPlugin;
         std::ofstream(folder / "mpvx-plugin.json") << std::format(
-            R"({{"id":"{}","name":"Drive","version":"1.0.0","protocol":1,"run":{{"runtime":"python3","entry":"main.py"}},"permissions":["browser_cookies"],
+            R"({{"id":"{}","name":"Saver","version":"1.0.0","protocol":1,"run":{{"runtime":"python3","entry":"main.py"}},"permissions":["browser_cookies"],
                 "activation":["startup","command"],"commands":[{{"id":"ask","label":"Ask"}},{{"id":"later","label":"Later"}}]}})", id);
         return folder;
     }
@@ -139,11 +139,11 @@ struct World {
     void run(std::string command, std::string_view url) {
         CommandContext c;
         c.args = std::format(R"({{"url":"{}"}})", url);
-        host->run_command("gdrive", std::move(command), std::move(c), [this](Result<void>) { ++answered; });
+        host->run_command("saver", std::move(command), std::move(c), [this](Result<void>) { ++answered; });
     }
     [[nodiscard]] std::vector<std::string> answers() const {
         std::vector<std::string> out;
-        std::ifstream in(options.state_dir / "plugins/gdrive/answers");
+        std::ifstream in(options.state_dir / "plugins/saver/answers");
         for (std::string line; std::getline(in, line) && !in.eof();) out.push_back(line);
         return out;
     }
@@ -249,7 +249,7 @@ TEST_CASE("Cookies: a plugin gets them after the user agrees", "[plugin][host][c
 
     w.run("ask", "https://youtu.be/x");
     const Prompt p = w.prompt();
-    REQUIRE(p.title == "Let Drive use your youtube.com sign-in from Firefox?");
+    REQUIRE(p.title == "Let Saver use your youtube.com sign-in from Firefox?");
     REQUIRE(p.text == "It can then do anything you can do on that site.");
     w.reply(false);
     REQUIRE(w.answer(2).contains("-32003"));
@@ -284,7 +284,7 @@ TEST_CASE("Cookies: a plugin gets them after the user agrees", "[plugin][host][c
     w.reply(true);
     REQUIRE(w.answer(6).contains("accounts.youtube.com"));
 
-    w.host->forget_site("gdrive", "youtube.com");  // E-90
+    w.host->forget_site("saver", "youtube.com");  // E-90
     REQUIRE(wait_until([&] { return w.view().sites.empty(); }));
     w.run("later", "https://youtu.be/x");
     REQUIRE(w.answer(7).contains("-32004"));

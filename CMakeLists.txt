@@ -32,9 +32,6 @@ else()
     set(_mpvx_debug_switches_default OFF)
 endif()
 option(MPVX_DEBUG_SWITCHES "Compile in the debug switches (settings page, snapshot, return timer)" ${_mpvx_debug_switches_default})
-# It isn't a part of mpvx and isn't installed with it. It is here until it has a repository of its own
-# (docs/plugin-system-spec.md §20, Phase 5). To try it: mpvx --plugin-dev <build folder>/gdrive-plugin
-option(MPVX_BUILD_GDRIVE_PLUGIN "Build the Google Drive plugin and its tests" ${MPVX_BUILD_TESTS})
 # For people who write plugins: their tests can use mpvx's real plugin host. Never installed.
 set(MPVX_PLUGIN_SOURCE "" CACHE PATH "Folder of a plugin written in C++, to build and test it with mpvx")
 option(MPVX_BUILD_FUZZERS "Build the config/chord fuzz targets (built-in driver; AFL++ variants with afl-g++-fast)" ${MPVX_BUILD_TESTS})
@@ -293,15 +290,6 @@ if(MPVX_ENABLE_PLUGINS)
 endif()
 
 # ==============================================================================
-# The Google Drive plugin
-# ==============================================================================
-if(MPVX_ENABLE_PLUGINS AND MPVX_BUILD_GDRIVE_PLUGIN)
-    # Not in <build>/plugins: mpvx would load it from there as a bundled one.
-    set(MPVX_GDRIVE_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/gdrive-plugin")
-    add_subdirectory(plugins/gdrive ${CMAKE_BINARY_DIR}/plugin-build/gdrive)
-endif()
-
-# ==============================================================================
 # mpvx_plugin Library (docs/plugin-system-spec.md §16)
 # ==============================================================================
 # The app talks to it through include/mpvx/plugin.hpp.
@@ -551,8 +539,6 @@ find_program(CLANG_FORMAT_EXE NAMES clang-format)
 if(CLANG_FORMAT_EXE)
     file(GLOB_RECURSE ALL_SOURCE_FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/plugins/*.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/plugins/*.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/sdk/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/sdk/*.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp

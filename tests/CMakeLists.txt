@@ -91,36 +91,6 @@ if(MPVX_ENABLE_PLUGINS)
         MPVX_INDEX_TOOL="${CMAKE_SOURCE_DIR}/scripts/plugin-index/plugin-index.py"
         MPVX_EXAMPLES="${CMAKE_SOURCE_DIR}/examples")
 endif()
-if(TARGET mpvx_gdrive)
-    # The plugin's own tests, which move to its repository with it.
-    set(_GDRIVE_TESTS ${CMAKE_SOURCE_DIR}/plugins/gdrive/tests)
-    # Like mpvx-gdrive, but it talks to a server of the test.
-    add_executable(mpvx-gdrive-test ${_GDRIVE_TESTS}/gdrive_test_main.cpp)
-    target_link_libraries(mpvx-gdrive-test PRIVATE mpvx_gdrive mpvx_glaze mpvx_warnings)
-    set_target_properties(mpvx-gdrive-test PROPERTIES SKIP_BUILD_RPATH ON)
-    target_sources(mpvx_tests PRIVATE
-        ${_GDRIVE_TESTS}/fake_google.cpp
-        ${_GDRIVE_TESTS}/test_gdrive_accounts.cpp
-        ${_GDRIVE_TESTS}/test_gdrive_json.cpp
-        ${_GDRIVE_TESTS}/test_gdrive_library.cpp
-        ${_GDRIVE_TESTS}/test_gdrive_links.cpp
-        ${_GDRIVE_TESTS}/test_gdrive_listing.cpp
-        ${_GDRIVE_TESTS}/test_gdrive_oauth.cpp
-        ${_GDRIVE_TESTS}/test_gdrive_registry.cpp
-        ${_GDRIVE_TESTS}/test_gdrive_saving.cpp
-        ${_GDRIVE_TESTS}/test_gdrive_streams.cpp
-        ${_GDRIVE_TESTS}/test_gdrive_token.cpp
-        ${_GDRIVE_TESTS}/test_gdrive_transfers.cpp
-        ${_GDRIVE_TESTS}/test_gdrive_ytdlp.cpp
-        test_plugin_gdrive.cpp
-    )
-    target_include_directories(mpvx_tests PRIVATE ${_GDRIVE_TESTS})
-    target_link_libraries(mpvx_tests PRIVATE mpvx_gdrive)
-    add_dependencies(mpvx_tests mpvx-gdrive-test)
-    target_compile_definitions(mpvx_tests PRIVATE
-        MPVX_GDRIVE_TEST_DATA="${_GDRIVE_TESTS}/data"
-        MPVX_GDRIVE_TEST_PROGRAM="$<TARGET_FILE:mpvx-gdrive-test>")
-endif()
 target_link_libraries(mpvx_tests
     PRIVATE
         Catch2::Catch2WithMain

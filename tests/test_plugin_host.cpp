@@ -243,48 +243,48 @@ TEST_CASE("Host: nothing works before the plugin is initialized", "[plugin][host
 
 TEST_CASE("Host: a plugin starts with the first file, or when mpvx does", "[plugin][host]") {
     Fixture f;
-    make_fake(f.options.bundled_dir, "gdrive", "", kAll, R"(,"activation":["player"])");
+    make_fake(f.options.bundled_dir, "bundled", "", kAll, R"(,"activation":["player"])");
     f.options.bwrap = "/nonexistent";
-    f.allow("gdrive");
+    f.allow("bundled");
     f.start();
     REQUIRE(wait_until([&] { return f.host->plugins().size() == 1; }));
     std::this_thread::sleep_for(200ms);
-    REQUIRE(f.view("gdrive").state == PluginState::Stopped);
+    REQUIRE(f.view("bundled").state == PluginState::Stopped);
     f.open_file(1);
-    REQUIRE(f.wait_state(PluginState::Ready, "gdrive"));
+    REQUIRE(f.wait_state(PluginState::Ready, "bundled"));
     f.host->shutdown();
 
-    make_fake(f.options.bundled_dir, "gdrive", R"("send":[{"id":1,"method":"plugin.set_autostart","params":{"enabled":true}}])", kAll, R"(,"activation":["player"])");
+    make_fake(f.options.bundled_dir, "bundled", R"("send":[{"id":1,"method":"plugin.set_autostart","params":{"enabled":true}}])", kAll, R"(,"activation":["player"])");
     f.start();
     f.open_file(2);
-    REQUIRE(wait_until([&] { return f.received("gdrive").contains(R"("id":1,"result":null)"); }));
+    REQUIRE(wait_until([&] { return f.received("bundled").contains(R"("id":1,"result":null)"); }));
     f.host->shutdown();
     f.media = {};
     f.start();  // no file this time
-    REQUIRE(f.wait_state(PluginState::Ready, "gdrive"));
+    REQUIRE(f.wait_state(PluginState::Ready, "bundled"));
 }
 
 TEST_CASE("Host: turned off means not started; turned on starts what is wanted", "[plugin][host]") {
     Fixture f;
-    make_fake(f.options.bundled_dir, "gdrive", "", kAll, R"(,"activation":["startup"])");
+    make_fake(f.options.bundled_dir, "bundled", "", kAll, R"(,"activation":["startup"])");
     f.options.bwrap = "/nonexistent";
-    f.allow("gdrive");
-    f.options.enabled["gdrive"] = false;
+    f.allow("bundled");
+    f.options.enabled["bundled"] = false;
     f.start();
     REQUIRE(wait_until([&] { return f.host->plugins().size() == 1; }));
-    f.host->restart("gdrive");
+    f.host->restart("bundled");
     std::this_thread::sleep_for(200ms);
-    REQUIRE_FALSE(f.view("gdrive").enabled);
-    REQUIRE(f.starts("gdrive") == 0);
-    f.host->set_enabled("gdrive", true);
-    REQUIRE(f.wait_state(PluginState::Ready, "gdrive"));
-    f.host->set_enabled("gdrive", false);
-    REQUIRE(f.wait_state(PluginState::Stopped, "gdrive"));
-    REQUIRE(f.received("gdrive").contains("shutdown"));
-    f.host->set_enabled("gdrive", true);
-    f.host->set_enabled("gdrive", false);
-    f.host->set_enabled("gdrive", true);
-    REQUIRE(f.wait_state(PluginState::Ready, "gdrive"));
+    REQUIRE_FALSE(f.view("bundled").enabled);
+    REQUIRE(f.starts("bundled") == 0);
+    f.host->set_enabled("bundled", true);
+    REQUIRE(f.wait_state(PluginState::Ready, "bundled"));
+    f.host->set_enabled("bundled", false);
+    REQUIRE(f.wait_state(PluginState::Stopped, "bundled"));
+    REQUIRE(f.received("bundled").contains("shutdown"));
+    f.host->set_enabled("bundled", true);
+    f.host->set_enabled("bundled", false);
+    f.host->set_enabled("bundled", true);
+    REQUIRE(f.wait_state(PluginState::Ready, "bundled"));
 }
 
 TEST_CASE("Host: a crash is followed by a fresh start", "[plugin][host]") {
@@ -299,28 +299,28 @@ TEST_CASE("Host: five failures in a row, then Restart", "[plugin][host]") {
     INFO(mode);
     Fixture f(0.02);
     f.options.time_scale = 0.02;  // delays of 20, 40, 80 and 160 ms
-    make_fake(f.options.bundled_dir, "gdrive", std::format(R"("mode":"{}")", mode), kAll, R"(,"activation":["startup"])");
+    make_fake(f.options.bundled_dir, "bundled", std::format(R"("mode":"{}")", mode), kAll, R"(,"activation":["startup"])");
     f.options.bwrap = "/nonexistent";
-    f.allow("gdrive");
+    f.allow("bundled");
     f.options.time_scale = 0.1;
     f.start();
-    REQUIRE(f.wait_state(PluginState::Failed, "gdrive"));
-    REQUIRE(f.starts("gdrive") == 5);
+    REQUIRE(f.wait_state(PluginState::Failed, "bundled"));
+    REQUIRE(f.starts("bundled") == 5);
     REQUIRE(wait_until([&] { std::lock_guard lock(f.mu); return f.notices.size() == 1; }));
     REQUIRE(f.notices[0].text.starts_with("Fake "));
     REQUIRE(f.notices[0].can_restart);
     f.host->shutdown();
 
     f.start();  // remembered for this version
-    REQUIRE(f.wait_state(PluginState::Failed, "gdrive"));
+    REQUIRE(f.wait_state(PluginState::Failed, "bundled"));
     std::this_thread::sleep_for(100ms);
-    REQUIRE(f.starts("gdrive") == 5);
-    make_fake(f.options.bundled_dir, "gdrive", R"("mode":"good")", kAll, R"(,"activation":["startup"])");
-    f.host->restart("gdrive");
-    REQUIRE(f.wait_state(PluginState::Ready, "gdrive"));
+    REQUIRE(f.starts("bundled") == 5);
+    make_fake(f.options.bundled_dir, "bundled", R"("mode":"good")", kAll, R"(,"activation":["startup"])");
+    f.host->restart("bundled");
+    REQUIRE(f.wait_state(PluginState::Ready, "bundled"));
     f.host->shutdown();
     f.start();  // and forgotten
-    REQUIRE(f.wait_state(PluginState::Ready, "gdrive"));
+    REQUIRE(f.wait_state(PluginState::Ready, "bundled"));
 }
 
 TEST_CASE("Host: plugins that hang are stopped", "[plugin][host]") {
@@ -583,23 +583,23 @@ TEST_CASE("Host: Google Drive folders from before it was a plugin", "[plugin][ho
 TEST_CASE("Host: without a sandbox (E-84, E-85, E-86)", "[plugin][host]") {
     Fixture f;
     f.options.bwrap = "/nonexistent";
-    make_fake(f.options.bundled_dir, "gdrive", "", kAll, R"(,"activation":["startup"])");
+    make_fake(f.options.bundled_dir, "bundled", "", kAll, R"(,"activation":["startup"])");
     f.options.dev = DevPlugin{make_fake(f.tmp.path / "dev", "fake", "", kAll, R"(,"activation":["startup"])"), true};
     f.start();
-    for (const char* id : {"fake", "gdrive"}) {  // no plugin is an exception
+    for (const char* id : {"fake", "bundled"}) {  // no plugin is an exception
         REQUIRE(f.wait_state(PluginState::Blocked, id));
         REQUIRE(f.view(id).reason == BlockReason::NoSandbox);
         REQUIRE(f.view(id).message.contains("Install the package \"bubblewrap\""));
         REQUIRE(f.starts(id) == 0);
     }
-    REQUIRE(f.view("gdrive").can_allow);
+    REQUIRE(f.view("bundled").can_allow);
     f.host->shutdown();
 
-    f.allow("gdrive");
+    f.allow("bundled");
     f.start();
-    REQUIRE(f.wait_state(PluginState::Ready, "gdrive"));
-    REQUIRE_FALSE(f.view("gdrive").isolated);
-    REQUIRE(f.view("gdrive").message.starts_with("Not isolated on this system."));
+    REQUIRE(f.wait_state(PluginState::Ready, "bundled"));
+    REQUIRE_FALSE(f.view("bundled").isolated);
+    REQUIRE(f.view("bundled").message.starts_with("Not isolated on this system."));
 }
 
 TEST_CASE("Host: Python missing or too old", "[plugin][host]") {

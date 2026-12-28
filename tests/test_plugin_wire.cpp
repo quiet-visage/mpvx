@@ -57,13 +57,13 @@ TEST_CASE("Wire: absent and null", "[plugin][wire]") {
             R"({"command":"a","args":{},"context":{"source":"player"}})");
 }
 
-TEST_CASE("Every JSON read goes through the SDK's json functions", "[gdrive][plugin][json]") {
+TEST_CASE("Every JSON read goes through the SDK's json functions", "[plugin][json]") {
     // §9.2: glaze's default options reject unknown keys, so a direct read would break on new API
     // fields. Only sdk/json.hpp may call glz::read.
     const std::filesystem::path source(MPVX_SOURCE_DIR);
     const std::regex direct(R"(glz::read(_json)?\s*[<(])");
     int checked = 0;
-    for (const auto& dir : {source / "src", source / "sdk", source / "plugins"}) {
+    for (const auto& dir : {source / "src", source / "sdk"}) {
         for (const auto& e : std::filesystem::recursive_directory_iterator(dir)) {
             if (!e.is_regular_file() || e.path() == source / "sdk/cpp/include/sdk/json.hpp") continue;
             std::ifstream in(e.path());

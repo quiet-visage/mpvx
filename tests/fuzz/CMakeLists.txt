@@ -87,41 +87,6 @@ if(Python3_FOUND)
     set_tests_properties(fuzz_toml_differential PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}")
 endif()
 
-# The Google Drive plugin's parsers (docs/google-drive-spec.md §12.4): one target per DTO, plus links,
-# addresses and yt-dlp's progress lines. They move to its repository with it.
-if(TARGET mpvx_gdrive)
-    set(_GDRIVE_FUZZ ${CMAKE_SOURCE_DIR}/plugins/gdrive/tests/fuzz)
-    function(mpvx_gdrive_fuzz name source corpus iterations)
-        mpvx_fuzz_executable(${name} ${_GDRIVE_FUZZ}/${source} $<TARGET_OBJECTS:mpvx_fuzz_driver>)
-        target_link_libraries(${name} PRIVATE mpvx_gdrive mpvx_glaze)
-        add_test(NAME ${name}_smoke
-            COMMAND ${name}
-                --corpus ${_GDRIVE_FUZZ}/corpus/${corpus}
-                --regressions ${_GDRIVE_FUZZ}/regressions/${corpus}
-                --iterations ${iterations} --seed 1 --max-len 4096)
-        set_tests_properties(${name}_smoke PROPERTIES ENVIRONMENT "${MPVX_FUZZ_ENV}" TIMEOUT 300)
-    endfunction()
-    set(MPVX_CLOUD_DTOS
-        "file_list=mpvx::cloud::wire::FileList"
-        "about=mpvx::cloud::wire::About"
-        "change_list=mpvx::cloud::wire::ChangeList"
-        "token=mpvx::cloud::wire::TokenResponse"
-        "client_secret=mpvx::cloud::wire::ClientSecretFile"
-        "api_error=mpvx::cloud::wire::ApiError"
-        "ytdlp_info=mpvx::cloud::wire::ytdlp::InfoDict"
-        "ytdlp_playlist=mpvx::cloud::wire::ytdlp::Playlist")
-    foreach(entry IN LISTS MPVX_CLOUD_DTOS)
-        string(REPLACE "=" ";" parts "${entry}")
-        list(GET parts 0 dto)
-        list(GET parts 1 type)
-        mpvx_gdrive_fuzz(mpvx_fuzz_cloud_json_${dto} fuzz_cloud_json.cpp cloud_json 5000)
-        target_compile_definitions(mpvx_fuzz_cloud_json_${dto} PRIVATE "MPVX_FUZZ_DTO=${type}")
-    endforeach()
-    mpvx_gdrive_fuzz(mpvx_fuzz_drive_link fuzz_drive_link.cpp drive_link 100000)
-    mpvx_gdrive_fuzz(mpvx_fuzz_drive_address fuzz_drive_address.cpp drive_address 100000)
-    mpvx_gdrive_fuzz(mpvx_fuzz_ytdlp_progress fuzz_ytdlp_progress.cpp ytdlp_progress 100000)
-endif()
-
 # Plugins (docs/plugin-system-spec.md §19.4, §28.1).
 if(MPVX_ENABLE_PLUGINS)
     foreach(name IN ITEMS cookie_filter http_source plugin_envelope plugin_index plugin_manifest plugin_page plugin_redirect scheme_template supervisor)
