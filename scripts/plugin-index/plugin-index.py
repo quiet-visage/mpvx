@@ -23,11 +23,12 @@ import tempfile
 import urllib.request
 
 PLATFORMS = ("linux-x86_64", "linux-aarch64", "any")
-# The same names as in src/plugin/manifest.cpp; browser_cookies is only for bundled plugins.
+# The same names as in src/plugin/manifest.cpp.
 PERMISSIONS = {
     "player.observe", "player.paths", "player.control", "player.open_uri", "player.ytdl", "player.read_file",
     "player.add_subtitles", "library.read", "library.provide", "network", "secrets", "sign_in", "notifications",
 }
+OFFICIAL_PERMISSIONS = PERMISSIONS | {"browser_cookies"}
 ID = re.compile(r"(?!mpvx)[a-z][a-z0-9-]{1,31}")
 REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.\.?$)[A-Za-z0-9._-]{1,100}")
 # SemVer, without build metadata. mpvx leaves out what doesn't match.
@@ -169,7 +170,7 @@ def check_plugin(plugin, where, errors):
         if not is_count(v["protocol"]):
             errors.append(f"{at}: protocol must be 1 or more")
         for p in v["permissions"] if isinstance(v["permissions"], list) else ["(not a list)"]:
-            if p not in PERMISSIONS:
+            if p not in (OFFICIAL_PERMISSIONS if plugin["official"] is True else PERMISSIONS):
                 errors.append(f"{at}: {p} isn't a permission that a listed plugin can have")
         if not isinstance(v["assets"], dict) or not v["assets"]:
             errors.append(f"{at}: needs at least one asset")

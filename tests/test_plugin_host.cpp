@@ -70,6 +70,10 @@ struct Fixture {
     ~Fixture() {
         if (host) host->shutdown();
     }
+    // The user lets it run without isolation.
+    void allow(const std::string& id) const {
+        (void)Registry(options.state_dir).update([&](PluginsFile& f) { f.plugins[id].no_isolation = true; });
+    }
     // The fake plugin through --plugin-dev, not isolated.
     void start_fake(std::string_view fake, std::string_view permissions = kAll, std::string_view more = "") {
         options.dev = DevPlugin{make_fake(tmp.path / "dev", "fake", fake, permissions, more), false};
@@ -241,6 +245,7 @@ TEST_CASE("Host: a plugin starts with the first file, or when mpvx does", "[plug
     Fixture f;
     make_fake(f.options.bundled_dir, "gdrive", "", kAll, R"(,"activation":["player"])");
     f.options.bwrap = "/nonexistent";
+    f.allow("gdrive");
     f.start();
     REQUIRE(wait_until([&] { return f.host->plugins().size() == 1; }));
     std::this_thread::sleep_for(200ms);
@@ -263,6 +268,7 @@ TEST_CASE("Host: turned off means not started; turned on starts what is wanted",
     Fixture f;
     make_fake(f.options.bundled_dir, "gdrive", "", kAll, R"(,"activation":["startup"])");
     f.options.bwrap = "/nonexistent";
+    f.allow("gdrive");
     f.options.enabled["gdrive"] = false;
     f.start();
     REQUIRE(wait_until([&] { return f.host->plugins().size() == 1; }));
@@ -295,6 +301,7 @@ TEST_CASE("Host: five failures in a row, then Restart", "[plugin][host]") {
     f.options.time_scale = 0.02;  // delays of 20, 40, 80 and 160 ms
     make_fake(f.options.bundled_dir, "gdrive", std::format(R"("mode":"{}")", mode), kAll, R"(,"activation":["startup"])");
     f.options.bwrap = "/nonexistent";
+    f.allow("gdrive");
     f.options.time_scale = 0.1;
     f.start();
     REQUIRE(f.wait_state(PluginState::Failed, "gdrive"));
@@ -561,25 +568,38 @@ TEST_CASE("Host: an address scheme belongs to one plugin (E-37)", "[plugin][host
     mpvx::install_scheme_table(mpvx::SchemeTable::builtin());
 }
 
+TEST_CASE("Host: Google Drive folders from before it was a plugin", "[plugin][host][legacy]") {
+    Fixture f;
+    f.roots = {"gdrive://0123456789/root"};
+    f.start();
+    const auto folder = [&] { return f.host->library_folder("gdrive://0123456789/root"); };
+    REQUIRE(wait_until([&] { return folder().fix == LibraryFolderView::Fix::Install; }));
+    REQUIRE(folder().state == LibraryFolderView::State::Missing);
+    REQUIRE(folder().plugin == "gdrive");
+    REQUIRE(folder().message == "The plugin \"Google Drive\" isn't installed.");
+    REQUIRE(f.host->plugins().empty());
+}
+
 TEST_CASE("Host: without a sandbox (E-84, E-85, E-86)", "[plugin][host]") {
     Fixture f;
     f.options.bwrap = "/nonexistent";
     make_fake(f.options.bundled_dir, "gdrive", "", kAll, R"(,"activation":["startup"])");
     f.options.dev = DevPlugin{make_fake(f.tmp.path / "dev", "fake", "", kAll, R"(,"activation":["startup"])"), true};
     f.start();
-    REQUIRE(f.wait_state(PluginState::Blocked));
-    REQUIRE(f.view().reason == BlockReason::NoSandbox);
-    REQUIRE(f.view().message.contains("Install the package \"bubblewrap\""));
-    REQUIRE(f.starts() == 0);
-    REQUIRE(f.wait_state(PluginState::Ready, "gdrive"));  // ships with mpvx
-    REQUIRE_FALSE(f.view("gdrive").isolated);
-    REQUIRE(f.view("gdrive").message.starts_with("Not isolated on this system."));
+    for (const char* id : {"fake", "gdrive"}) {  // no plugin is an exception
+        REQUIRE(f.wait_state(PluginState::Blocked, id));
+        REQUIRE(f.view(id).reason == BlockReason::NoSandbox);
+        REQUIRE(f.view(id).message.contains("Install the package \"bubblewrap\""));
+        REQUIRE(f.starts(id) == 0);
+    }
+    REQUIRE(f.view("gdrive").can_allow);
     f.host->shutdown();
 
-    // The same ID, but not from mpvx.
-    f.options.dev = DevPlugin{make_fake(f.tmp.path / "dev", "gdrive", "", kAll, R"(,"activation":["startup"])"), true};
+    f.allow("gdrive");
     f.start();
-    REQUIRE(f.wait_state(PluginState::Blocked, "gdrive"));
+    REQUIRE(f.wait_state(PluginState::Ready, "gdrive"));
+    REQUIRE_FALSE(f.view("gdrive").isolated);
+    REQUIRE(f.view("gdrive").message.starts_with("Not isolated on this system."));
 }
 
 TEST_CASE("Host: Python missing or too old", "[plugin][host]") {
@@ -633,10 +653,9 @@ TEST_CASE("Host: plugins.json is damaged (E-75)", "[plugin][host]") {
     Fixture f;
     fs::create_directories(f.options.state_dir);
     std::ofstream(f.options.state_dir / "plugins.json") << "{\"salt\": 5";
-    make_fake(f.options.bundled_dir, "gdrive", "", kAll, R"(,"activation":["startup"])");
-    f.options.bwrap = "/nonexistent";
+    f.options.dev = DevPlugin{make_fake(f.tmp.path / "dev", "fake", "", kAll, R"(,"activation":["startup"])"), false};
     f.start();
-    REQUIRE(f.wait_state(PluginState::Ready, "gdrive"));
+    REQUIRE(f.wait_state(PluginState::Ready));
     f.host->shutdown();
     REQUIRE(read_text(f.options.state_dir / "plugins.json.bad") == "{\"salt\": 5");
     const auto file = Registry(f.options.state_dir).load();

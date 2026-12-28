@@ -299,11 +299,25 @@ TEST_CASE("Cookies: a plugin gets them after the user agrees", "[plugin][host][c
     REQUIRE(wait_until([&] { return w.answered == 10; }));
 }
 
-TEST_CASE("Cookies: only for plugins that come with mpvx", "[plugin][host][cookies]") {
+TEST_CASE("Cookies: not for plugins that nobody has reviewed", "[plugin][host][cookies]") {
     World w;  // E-93
-    fs::remove_all(w.options.bundled_dir);
+    const fs::path bundled = w.options.bundled_dir;
+    fs::remove_all(bundled);
+    // The user runs this one from their own folder.
     w.options.dev = DevPlugin{World::add(w.ytdlp.tmp.path / "dev", "foo"), false};
     w.start();
+    REQUIRE(w.view().state == PluginState::Ready);
+    w.stop();
+
+    w.options.dev.reset();
+    World::add(w.options.data_dir / "plugins/foo", "1.0.0");
+    std::ofstream(w.options.data_dir / "plugins/foo/1.0.0/mpvx-plugin.json")
+        << R"({"id":"foo","name":"Foo","version":"1.0.0","protocol":1,"run":{"runtime":"python3","entry":"main.py"},"permissions":["browser_cookies"],"activation":["startup"]})";
+    (void)Registry(w.options.state_dir).update([](PluginsFile& f) {
+        f.plugins["foo"].active = "1.0.0";
+        f.plugins["foo"].repo = "someone/foo";
+    });
+    w.start();
     REQUIRE(w.view().state == PluginState::Blocked);
-    REQUIRE(w.view().message == "Only plugins that come with mpvx can use your browser's sign-ins.");
+    REQUIRE(w.view().message == "Only plugins from mpvx's list can use your browser's sign-ins.");
 }

@@ -6,8 +6,6 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#include <algorithm>
-#include <array>
 #include <format>
 #include <fstream>
 #include <system_error>
@@ -23,8 +21,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr std::array<std::string_view, 1> kShippedIds{"gdrive"};
-
 [[nodiscard]] AppArmorState apparmor_state() {
     AppArmorState s;
     std::ifstream in("/proc/sys/kernel/apparmor_restrict_unprivileged_userns");
@@ -37,16 +33,12 @@ constexpr std::array<std::string_view, 1> kShippedIds{"gdrive"};
 
 } // namespace
 
-bool is_shipped(PluginOrigin origin, std::string_view id) noexcept {
-    return (origin == PluginOrigin::Bundled || origin == PluginOrigin::Index) && std::ranges::contains(kShippedIds, id);
-}
-
-Isolation isolation_for(PluginOrigin origin, std::string_view id, bool allowed_without, bool works) noexcept {
+Isolation isolation_for(PluginOrigin origin, bool allowed_without, bool works) noexcept {
     const bool reviewed = origin == PluginOrigin::Bundled || origin == PluginOrigin::Index;
     Isolation out = Isolation::Blocked;
     if (works && (reviewed || !allowed_without)) {
         out = Isolation::Isolated;
-    } else if (allowed_without || is_shipped(origin, id)) {
+    } else if (allowed_without) {
         out = Isolation::Open;
     }
     return out;

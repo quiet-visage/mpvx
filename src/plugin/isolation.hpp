@@ -17,9 +17,7 @@ enum class Isolation : uint8_t { Isolated, Open, Blocked };
 
 // The table in §7.4. `works`: the check passed. `allowed_without`: the user lets this plugin run
 // without isolation.
-[[nodiscard]] Isolation isolation_for(PluginOrigin origin, std::string_view id, bool allowed_without, bool works) noexcept;
-// Ships with mpvx: its code ran inside mpvx before.
-[[nodiscard]] bool is_shipped(PluginOrigin origin, std::string_view id) noexcept;
+[[nodiscard]] Isolation isolation_for(PluginOrigin origin, bool allowed_without, bool works) noexcept;
 
 struct IsolationProblem {
     std::string reason;    // for the plugin's page

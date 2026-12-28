@@ -11,23 +11,19 @@ using namespace mpvx::plugin;
 
 TEST_CASE("Isolation: every cell of the table", "[plugin][isolation]") {
     using enum PluginOrigin;
-    const auto cell = [](PluginOrigin origin, std::string_view id, bool allowed, bool works) { return isolation_for(origin, id, allowed, works); };
     // It works here: reviewed plugins are always isolated, others unless the user said otherwise.
     for (const PluginOrigin origin : {Bundled, Index}) {
-        for (const bool allowed : {false, true}) REQUIRE(cell(origin, "foo", allowed, true) == Isolation::Isolated);
-        REQUIRE(cell(origin, "gdrive", false, true) == Isolation::Isolated);
+        for (const bool allowed : {false, true}) REQUIRE(isolation_for(origin, allowed, true) == Isolation::Isolated);
     }
     for (const PluginOrigin origin : {Unlisted, Development}) {
-        REQUIRE(cell(origin, "foo", false, true) == Isolation::Isolated);
-        REQUIRE(cell(origin, "foo", true, true) == Isolation::Open);
+        REQUIRE(isolation_for(origin, false, true) == Isolation::Isolated);
+        REQUIRE(isolation_for(origin, true, true) == Isolation::Open);
     }
     // It doesn't.
     for (const PluginOrigin origin : {Bundled, Index, Unlisted, Development}) {
-        REQUIRE(cell(origin, "foo", false, false) == Isolation::Blocked);
-        REQUIRE(cell(origin, "foo", true, false) == Isolation::Open);
+        REQUIRE(isolation_for(origin, false, false) == Isolation::Blocked);
+        REQUIRE(isolation_for(origin, true, false) == Isolation::Open);
     }
-    for (const PluginOrigin origin : {Bundled, Index}) REQUIRE(cell(origin, "gdrive", false, false) == Isolation::Open);  // E-85
-    for (const PluginOrigin origin : {Unlisted, Development}) REQUIRE(cell(origin, "gdrive", false, false) == Isolation::Blocked);  // E-86
 }
 
 TEST_CASE("Isolation: the reason and the fix", "[plugin][isolation]") {

@@ -434,7 +434,9 @@ void Host::load() {
     // The user's folders of plugins that are gone (§12.3).
     for (const SchemeRule& rule : scheme_table().rules()) {
         if (sessions_.contains(rule.owner) || std::ranges::contains(options_.app_schemes, rule.scheme)) continue;
-        (void)hub_->provider(rule.owner)->set_presence(RemotePresence::NotInstalled);
+        const auto provider = hub_->provider(rule.owner);
+        (void)provider->set_presence(RemotePresence::NotInstalled);
+        if (rule.owner == "gdrive") provider->use_manifest("Google Drive", {});  // its folders are from before it was a plugin
     }
     with_app([this] { app_.sources_changed(); });
     activate_wanted();
@@ -492,8 +494,8 @@ void Host::use_manifest(Session& s, const std::expected<Manifest, ManifestError>
     }
     s.manifest = *m;
     evaluate(s);
-    if (m->has(Permission::BrowserCookies) && !is_shipped(s.origin, s.id)) {  // E-93
-        return broken(BlockReason::BadPackage, "Only plugins that come with mpvx can use your browser's sign-ins.");
+    if (m->has(Permission::BrowserCookies) && s.origin == PluginOrigin::Unlisted) {  // E-93
+        return broken(BlockReason::BadPackage, "Only plugins from mpvx's list can use your browser's sign-ins.");
     }
     SchemeTable table = scheme_table();
     for (const SchemeRule& rule : m->schemes) {
@@ -569,7 +571,7 @@ void Host::check(Session& s, Event then) {
         return;
     }
     const bool python = m.runtime == Manifest::Runtime::Python3;
-    const bool sandbox = isolation_for(s.origin, s.id, s.allowed_without, true) == Isolation::Isolated;
+    const bool sandbox = isolation_for(s.origin, s.allowed_without, true) == Isolation::Isolated;
     worker_.post([this, id = s.id, generation = s.generation, then, python, needed = m.min_version, sandbox, spec = *spec] {
         begin_check();
         CheckResult r;
@@ -678,7 +680,7 @@ void Host::checked(Session& s, Event then, const CheckResult& r) {
     if (quitting_ || !s.supervisor.enabled() || !s.manifest) return;
     if (revoked(s)) return block(s, BlockReason::Revoked, revoked_text(s));  // since the check began
     if (!r.runtime_problem.empty()) return block(s, BlockReason::MissingRuntime, r.runtime_problem);
-    const Isolation how = s.linked ? Isolation::Open : isolation_for(s.origin, s.id, s.allowed_without, !r.isolation);
+    const Isolation how = s.linked ? Isolation::Open : isolation_for(s.origin, s.allowed_without, !r.isolation);
     if (how == Isolation::Blocked) return block(s, BlockReason::NoSandbox, blocked_text(*s.manifest, *r.isolation), r.isolation->commands);
 
     s.isolated = how == Isolation::Isolated;
@@ -1226,7 +1228,7 @@ void Host::publish(const Session& s) {
     v.update = s.offer;
     v.removable = s.origin == PluginOrigin::Index || s.origin == PluginOrigin::Unlisted;
     // §7.4: a reviewed plugin runs without isolation only where there is none.
-    v.can_allow = s.origin == PluginOrigin::Unlisted || (s.reason == BlockReason::NoSandbox && !is_shipped(s.origin, s.id)) ||
+    v.can_allow = s.origin == PluginOrigin::Unlisted || s.reason == BlockReason::NoSandbox ||
                   (s.allowed_without && s.origin != PluginOrigin::Development);
     v.allowed_without = s.allowed_without;
     v.enabled = s.supervisor.enabled();
