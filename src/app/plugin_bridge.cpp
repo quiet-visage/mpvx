@@ -19,6 +19,8 @@ void bridge_player(plugin::AppBridge& bridge, const std::shared_ptr<Player>& pla
     bridge.set_volume = [player](double volume) { (void)player->set_volume(volume); };
     bridge.set_muted = [player](bool muted) { (void)player->set_mute(muted); };
     bridge.set_speed = [player](double speed) { (void)player->set_speed(speed); };
+    bridge.loop = [player] { return player->loop_mode(); };
+    bridge.set_loop = [player](LoopMode mode) { (void)player->set_loop_mode(mode); };
     bridge.set_track = [player](std::string_view type, std::optional<int> id) {
         const std::string_view property = type == "video" ? "vid" : type == "audio" ? "aid" : "sid";
         (void)player->set_property_async(property, id ? std::to_string(*id) : "no");
@@ -189,6 +191,12 @@ void bridge_queue(plugin::AppBridge& bridge, std::shared_ptr<PlaybackQueue> queu
         post([act, by, answer = std::move(answer)] {
             if (act->step(by)) return answer({});
             answer(plugin::fail(ErrorCode::NotNow, by > 0 ? "There is no next video in the queue." : "There is no previous video in the queue."));
+        });
+    };
+    bridge.set_fullscreen = [post, act](bool on, Answer answer) {
+        post([act, on, answer = std::move(answer)] {
+            if (act->fullscreen(on)) return answer({});
+            answer(plugin::fail(ErrorCode::NotNow, "Nothing is open."));
         });
     };
     bridge.open = [post, act](std::string path, std::string title) {

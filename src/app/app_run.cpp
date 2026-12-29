@@ -1522,13 +1522,14 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         }
     });
 
-    main_window->on_fullscreen_toggled([ui_weak]() {
+    const auto set_fullscreen = [ui_weak](bool on) {
         if (auto ui_opt = ui_weak.lock()) {
-            auto ui = *ui_opt;
-            bool next = !ui->window().is_fullscreen();
-            ui->window().set_fullscreen(next);
-            ui->set_is_fullscreen(next);
+            (*ui_opt)->window().set_fullscreen(on);
+            (*ui_opt)->set_is_fullscreen(on);
         }
+    };
+    main_window->on_fullscreen_toggled([ui_weak, set_fullscreen]() {
+        if (auto ui_opt = ui_weak.lock()) set_fullscreen(!(*ui_opt)->window().is_fullscreen());
     });
 
     main_window->on_close_clicked([]() {
@@ -1600,7 +1601,14 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
                       [start_playback](const std::string& path) {
                           start_playback(path, StartOptions{.resume = true, .queue = std::nullopt, .keep_surface = false});
                       },
-                  .queue_edited = [sync_queue_ui]() { (*sync_queue_ui)(); }},
+                  .queue_edited = [sync_queue_ui]() { (*sync_queue_ui)(); },
+                  .fullscreen =
+                      [ui_weak, mini, set_fullscreen, has_surface](bool on) {
+                          if (on && !has_surface()) return false;
+                          if (auto ui = ui_weak.lock(); on && ui && (*ui)->get_view_mode() != AppViewMode::Player) mini->expand();
+                          set_fullscreen(on);
+                          return true;
+                      }},
              .notice =
                  [settings_weak](const std::string& text) {
                      if (auto s = settings_weak.lock()) s->show_notice(text);

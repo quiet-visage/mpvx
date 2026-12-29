@@ -3,6 +3,7 @@
 // Plugins (docs/plugin-system-spec.md): separate, sandboxed programs that talk JSON-RPC 2.0 with
 // mpvx over stdin and stdout. This is all the app sees of them: no glaze or curl types.
 
+#include "mpvx/core.hpp"
 #include "mpvx/library_query.hpp"
 #include "mpvx/media_state.hpp"
 #include "mpvx/remote_uri.hpp"
@@ -326,6 +327,9 @@ struct AppBridge {
     std::function<void(double volume)> set_volume;
     std::function<void(bool muted)> set_muted;
     std::function<void(double speed)> set_speed;
+    std::function<LoopMode()> loop;
+    std::function<void(LoopMode mode)> set_loop;
+    std::function<void(bool on, Answer answer)> set_fullscreen;  // on: the player comes to the front too
     std::function<void(std::string_view type, std::optional<int> id)> set_track;  // MediaTrack::type; nullopt = off
     std::function<void(std::string path, std::string title)> open;  // the title may be ""
     std::function<YtdlData()> ytdl;

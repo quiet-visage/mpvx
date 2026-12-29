@@ -42,6 +42,7 @@ struct PluginActions {
     std::function<void(const std::string& path)> play_entry;  // the queue has moved to it; like Next
     std::function<void(const std::string& path)> show;        // the same, and the player comes to the front; goes on if it is open
     std::function<void()> queue_edited;
+    std::function<bool(bool on)> fullscreen;  // on: shows the player first; false: nothing is open
 };
 
 // `post` runs a function on the GUI thread.

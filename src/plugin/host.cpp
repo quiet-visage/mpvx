@@ -49,6 +49,9 @@ constexpr std::size_t kMaxLogLine = 2000;  // characters
     fill(app.set_volume, [](double) {});
     fill(app.set_muted, [](bool) {});
     fill(app.set_speed, [](double) {});
+    fill(app.loop, [] { return LoopMode::Off; });
+    fill(app.set_loop, [](LoopMode) {});
+    fill(app.set_fullscreen, [](bool, AppBridge::Answer answer) { answer(fail(ErrorCode::NotNow, "There is no window.")); });
     fill(app.set_track, [](std::string_view, std::optional<int>) {});
     fill(app.open, [](std::string, std::string) {});
     fill(app.ytdl, [] { return YtdlData{}; });

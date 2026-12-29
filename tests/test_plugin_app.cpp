@@ -161,7 +161,8 @@ struct Queued {
                            .open = [this](const std::string& p, const std::string& t) { done.push_back("open " + p + " " + t); },
                            .play_entry = [this](const std::string& p) { done.push_back("entry " + p); },
                            .show = [this](const std::string& p) { done.push_back("show " + p); },
-                           .queue_edited = [this] { done.push_back("edited"); }},
+                           .queue_edited = [this] { done.push_back("edited"); },
+                           .fullscreen = [this](bool on) { done.push_back(on ? "fullscreen" : "window"); return !on || !queue->empty(); }},
                           [](const std::function<void()>& fn) { fn(); });
     }
     std::string paths() const {
@@ -172,6 +173,16 @@ struct Queued {
 };
 
 } // namespace
+
+TEST_CASE("Fullscreen: a plugin hears if nothing is open", "[plugin][queue]") {
+    Queued q({"a"}), nothing({});
+    q.bridge.set_fullscreen(true, q.keep);
+    REQUIRE(q.answer->has_value());
+    nothing.bridge.set_fullscreen(true, nothing.keep);
+    REQUIRE(nothing.answer->error().code == ErrorCode::NotNow);
+    nothing.bridge.set_fullscreen(false, nothing.keep);
+    REQUIRE(nothing.answer->has_value());
+}
 
 TEST_CASE("Queue: a plugin adds, removes and clears like the user", "[plugin][queue]") {
     Queued q({"a", "b", "c"});  // b is current

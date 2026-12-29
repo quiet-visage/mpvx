@@ -426,7 +426,8 @@ A plugin can add `data.user_message` (plain text, up to 300 characters; **[H-13]
 | ← | `player.play`, `player.pause`, `player.stop`, `player.next`, `player.previous` |
 | ← | `player.seek {to \| by, load?, exact?}` |
 | ← | `player.set_volume`, `player.set_mute`, `player.set_speed`, `player.set_track {kind, id}` |
-| ← | `player.status` → everything above in one reply. Needs only `player.observe`. |
+| ← | **[I-91]** `player.set_loop {mode}` with `off`, `video` or `queue`; `player.set_fullscreen {fullscreen}` |
+| ← | `player.status` → everything above in one reply, and **[I-91]** the `loop` mode. Needs only `player.observe`. |
 | ← | **[I-86]** `player.chapters {load?}` → all chapters. Needs only `player.observe`. |
 | ← | `player.open {item}`. With `player.open_uri`, also `{uri}`. |
 | ← | `player.ytdl` → yt-dlp's data for the current video. Needs `player.ytdl`. |
@@ -1247,7 +1248,7 @@ The client is configured with a command that doesn't change between versions:
 | Tool | Uses |
 | :--- | :--- |
 | `get_status`, `list_chapters` | `player.status`, `player.chapters` |
-| `play`, `pause`, `stop`, `seek`, `next`, `previous`, `set_volume`, `set_mute`, `set_speed`, `select_track` | `player.*` |
+| `play`, `pause`, `stop`, `seek`, `next`, `previous`, `set_volume`, `set_mute`, `set_speed`, `set_loop`, `set_fullscreen`, `select_track` | `player.*` |
 | `search_library`, `list_folder`, `continue_watching` | `library.*` |
 | `play_item`, `queue_item`, `queue_items`, `get_queue`, `play_queue_item`, `remove_from_queue`, `clear_queue` | `player.open {item}`, `queue.*` |
 | `list_playlists`, `get_playlist`, `play_playlist` | `playlists.*` |
@@ -1831,6 +1832,7 @@ These add to §18. "Source" names the section that decides, or *new* if the beha
 | E-102 | Playlists | `playlists.restore` after the user's **Undo**; of an unknown or purged playlist | Nothing happens; `not_found` | I-89 |
 | E-103 | History | `library.set_watched` with the open video, unless it is marked so already | `not_now`. None of the videos is marked. | I-90 |
 | E-104 | History | `library.set_watched` with an unknown item or a folder; with a video that is marked so already | `not_found`, and none is marked; that video is skipped | I-90 |
+| E-105 | Player | `player.set_fullscreen` while nothing is open; while a file is still opening; from the library or the mini player | Turning it on is `not_now`, turning it off works; it works; the player comes to the front first | I-91 |
 
 ---
 
@@ -2216,13 +2218,15 @@ struct PlayerVolume { double volume; bool muted; };
 struct Chapter { Str title; double start; Opt<double> end; };
 struct ChaptersResult { std::uint64_t load; List<Chapter> chapters; };
 struct PlayerEnded { std::uint64_t load; Str reason; };              // eof|stopped|replaced|error
-struct PlayerStatus { PlayerFile file; Opt<PlayerClock> clock; Opt<PlayerChapter> chapter; Opt<PlayerTracks> tracks; PlayerVolume volume; };
+struct PlayerStatus { PlayerFile file; Opt<PlayerClock> clock; Opt<PlayerChapter> chapter; Opt<PlayerTracks> tracks; PlayerVolume volume; Str loop; };
 
 // Player control
 struct SeekParams { Opt<double> to, by; Opt<std::uint64_t> load; Opt<bool> exact; };  // exactly one of to, by
 struct SetVolumeParams { double volume; };
 struct SetMuteParams { bool muted; };
 struct SetSpeedParams { double speed; };
+struct SetLoopParams { Str mode; };                      // off, video or queue
+struct SetFullscreenParams { bool fullscreen; };
 struct SetTrackParams { Str kind; Opt<int> id; Opt<std::uint64_t> load; };             // id null = off
 struct OpenParams { Opt<Str> item, uri; };                                             // exactly one
 struct YtdlResult { std::uint64_t load; Str webpage_url, format; Json info; };
@@ -2499,5 +2503,6 @@ Where the code differs from the text above, this section is right.
 | I-88 | §5.6 | `queue.clear` ends a provisional queue, also if it has only the current entry. `player.open` gives the queue the title of the item. | The list of the folder arrived a moment later and filled the queue again. Without that list, the entry had no title. |
 | I-89 | §5.6, §7.2 | Changing playlists has its own permission, `playlists.write`. A plugin names an entry by position and item, so a change by the user in between is noticed. When a plugin deletes a playlist, mpvx shows a message with **Undo**, as for the user's own; the plugin can restore it as well. | Playlists are kept, unlike the queue, so "Control playback" and "See your library" don't cover it. An older mpvx blocks a plugin with this permission (§4.2), so the list must give the right `min_mpvx`. |
 | I-90 | §5.6, §7.2 | Marking videos as watched or not has its own permission, `history.write`. It does what the user's own menu does, also while the history isn't recorded. The open video is refused. | Both marks forget the position where the user stopped. The progress of an open video would replace the mark a moment later. |
+| I-91 | §5.6 | `player.set_loop` and `player.set_fullscreen` belong to `player.control`. Both set a state instead of toggling it. The loop mode is in `player.status`; whether the window is fullscreen isn't. | They are controls of the player, and nothing is lost. A repeated command must not undo itself. `player.status` is answered without the GUI thread, which alone knows the window. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.

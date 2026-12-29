@@ -9,6 +9,7 @@
 #include <cmath>
 #include <format>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace mpvx::plugin {
@@ -117,6 +118,24 @@ void set_speed(ApiContext& c, Call call) {
     });
 }
 
+constexpr std::array<std::pair<std::string_view, LoopMode>, 3> kLoopModes{{{"off", LoopMode::Off}, {"video", LoopMode::File}, {"queue", LoopMode::Playlist}}};
+
+// Also when nothing is open: the mode is the player's, not the file's.
+void set_loop(ApiContext& c, Call call) {
+    answer<wire::SetLoopParams>(call, [&](const wire::SetLoopParams& p) -> Result<void> {
+        const auto mode = std::ranges::find(kLoopModes, std::string_view(p.mode), &std::pair<std::string_view, LoopMode>::first);
+        if (mode == kLoopModes.end()) return fail(ErrorCode::InvalidParams, "\"mode\" is off, video or queue.");
+        c.app.set_loop(mode->second);
+        return {};
+    });
+}
+
+void set_fullscreen(ApiContext& c, Call call) {
+    const auto p = wire::decode<wire::SetFullscreenParams>(call.params);
+    if (!p) return call.reply(std::unexpected(p.error()));
+    c.app.set_fullscreen(p->fullscreen, answer_on_loop(c, call));
+}
+
 void set_track(ApiContext& c, Call call) {
     answer<wire::SetTrackParams>(call, [&](const wire::SetTrackParams& p) -> Result<void> {
         if (p.kind != "video" && p.kind != "audio" && p.kind != "subtitle") return fail(ErrorCode::InvalidParams, "\"kind\" is video, audio or subtitle.");
@@ -137,8 +156,9 @@ void status(ApiContext& c, Call call) {
         if (!out) return Json("null");
         return call.may(Permission::PlayerPaths) && !out->params_with_path.empty() ? out->params_with_path : out->params;
     };
+    const auto loop = std::ranges::find(kLoopModes, c.app.loop(), &std::pair<std::string_view, LoopMode>::second);
     call.reply(wire::encode(wire::PlayerStatus{{value(PlayerEvent::File)}, {value(PlayerEvent::Clock)}, {value(PlayerEvent::Chapter)},
-                                               {value(PlayerEvent::Tracks)}, {value(PlayerEvent::Volume)}}));
+                                               {value(PlayerEvent::Tracks)}, {value(PlayerEvent::Volume)}, std::string(loop->first)}));
 }
 
 void chapters(ApiContext& c, Call call) {
@@ -273,6 +293,8 @@ std::span<const Method> player_methods() {
         Method{"player.set_volume", {PlayerControl}, set_volume},
         Method{"player.set_mute", {PlayerControl}, set_mute},
         Method{"player.set_speed", {PlayerControl}, set_speed},
+        Method{"player.set_loop", {PlayerControl}, set_loop},
+        Method{"player.set_fullscreen", {PlayerControl}, set_fullscreen},
         Method{"player.set_track", {PlayerControl}, set_track},
         Method{"player.status", {PlayerObserve}, status},
         Method{"player.chapters", {PlayerObserve}, chapters},

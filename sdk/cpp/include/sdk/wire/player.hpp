@@ -69,6 +69,7 @@ struct PlayerEnded {
 };
 struct PlayerStatus {  // the events' contents, null where there is none
     glz::raw_json file{"null"}, clock{"null"}, chapter{"null"}, tracks{"null"}, volume{"null"};
+    std::string loop{"off"};  // off, video or queue
 };
 
 // Control
@@ -88,6 +89,12 @@ struct SetMuteParams {
 };
 struct SetSpeedParams {
     double speed{1};
+};
+struct SetLoopParams {
+    std::string mode;  // off, video or queue
+};
+struct SetFullscreenParams {
+    bool fullscreen{false};
 };
 struct SetTrackParams {
     std::string kind;

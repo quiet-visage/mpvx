@@ -71,6 +71,7 @@ struct FakeApp {
     YtdlData ytdl;
     std::map<std::string, WatchInfo> watched;
     Result<void> queue_answer, edit_answer;
+    mpvx::LoopMode loop_mode{mpvx::LoopMode::Off};
     AppBridge bridge;
     PlayerWatch watch;
     ItemIds items{"salt"};
@@ -138,6 +139,9 @@ struct FakeApp {
         bridge.set_volume = [=](double v) { log(std::format("volume {}", v)); };
         bridge.set_muted = [=](bool m) { log(m ? "mute" : "unmute"); };
         bridge.set_speed = [=](double v) { log(std::format("speed {}", v)); };
+        bridge.loop = [this] { return loop_mode; };
+        bridge.set_loop = [this](mpvx::LoopMode m) { loop_mode = m; };
+        bridge.set_fullscreen = [this, log](bool on, AppBridge::Answer a) { log(on ? "fullscreen" : "window"); a(queue_answer); };
         bridge.set_track = [=](std::string_view t, std::optional<int> id) { log(std::format("track {} {}", t, id ? std::to_string(*id) : "off")); };
         bridge.open = [=](std::string p, std::string t) { log(std::format("open {} {}", p, t)); };
         bridge.ytdl = [this] { return ytdl; };
@@ -276,8 +280,8 @@ TEST_CASE("API: every method is refused without each of its permissions", "[plug
             REQUIRE((with || with.error().code != ErrorCode::PermissionDenied));
         }
     }
-    REQUIRE(names.size() == 54);
-    REQUIRE(checked == 58);
+    REQUIRE(names.size() == 56);
+    REQUIRE(checked == 60);
     REQUIRE(app.error("player.fly", "{}", std::vector<Permission>{}) == ErrorCode::MethodNotFound);  // E-19
 }
 
@@ -372,9 +376,26 @@ TEST_CASE("API: volume, speed and tracks", "[plugin][api]") {
     REQUIRE(app.done == std::vector<std::string>{"volume 130", "speed 0.25", "speed 4", "track audio 2", "track sub 1", "track sub off"});
 }
 
+TEST_CASE("API: loop modes and fullscreen", "[plugin][api]") {
+    FakeApp app;  // nothing is open
+    for (const auto& [name, mode] : {std::pair("video", mpvx::LoopMode::File), std::pair("queue", mpvx::LoopMode::Playlist), std::pair("off", mpvx::LoopMode::Off)}) {
+        REQUIRE(app.ask("player.set_loop", std::format(R"({{"mode":"{}"}})", name)) == Json("null"));
+        REQUIRE(app.loop_mode == mode);
+        REQUIRE(app.ask("player.status")->contains(std::format(R"("loop":"{}")", name)));
+    }
+    for (const char* bad : {R"({"mode":"file"})", R"({"mode":""})", "{}"}) REQUIRE(app.error("player.set_loop", bad) == ErrorCode::InvalidParams);
+
+    REQUIRE(app.ask("player.set_fullscreen", R"({"fullscreen":true})") == Json("null"));
+    REQUIRE(app.ask("player.set_fullscreen", R"({"fullscreen":false})"));
+    REQUIRE(app.done == std::vector<std::string>{"fullscreen", "window"});
+    REQUIRE(app.error("player.set_fullscreen", "{}") == ErrorCode::InvalidParams);
+    app.queue_answer = fail(ErrorCode::NotNow, "Nothing is open.");
+    REQUIRE(app.error("player.set_fullscreen", R"({"fullscreen":true})") == ErrorCode::NotNow);
+}
+
 TEST_CASE("API: status, with the address only for those who may see it", "[plugin][api]") {
     FakeApp app;
-    REQUIRE(*app.ask("player.status") == R"({"file":{"load":null},"clock":null,"chapter":null,"tracks":null,"volume":{"volume":100,"muted":false}})");
+    REQUIRE(*app.ask("player.status") == R"({"file":{"load":null},"clock":null,"chapter":null,"tracks":null,"volume":{"volume":100,"muted":false},"loop":"off"})");
     app.open_file(1);
     const auto with = app.ask("player.status");
     REQUIRE(with->contains(R"("uri":"/videos/a.mkv")"));

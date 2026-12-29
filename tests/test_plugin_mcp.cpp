@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -197,6 +198,12 @@ TEST_CASE("MCP: an assistant searches, plays, seeks and queues", "[.mcp]") {
         (void)player->load_file(path);
     };
     actions.queue_edited = [] {};
+    std::atomic<bool> fullscreen{false};
+    actions.fullscreen = [player, &fullscreen](bool on) {
+        if (on && !player->is_file_loaded() && !player->is_opening()) return false;
+        fullscreen = on;
+        return true;
+    };
     app::bridge_queue(bridge, queue, std::move(actions), [](std::function<void()> f) { f(); });
     bridge.notice = [&](plugin::PluginNotice n) { std::lock_guard lock(mu); notices.push_back(std::move(n.text)); };
     const auto host = plugin::PluginHost::create(options, std::move(bridge));
@@ -219,6 +226,7 @@ TEST_CASE("MCP: an assistant searches, plays, seeks and queues", "[.mcp]") {
     {
         McpClient client(mpvx, tmp.path, newest);
         REQUIRE(client.tool("get_status").contains(R"("open":false)"));
+        REQUIRE(client.tool("set_fullscreen", R"({"fullscreen":true})").contains("Nothing is open."));
         const std::string found = client.tool("search_library", R"({"query":"beta"})");
         INFO(found);
         REQUIRE(text_of(found, "title") == "Beta");
@@ -299,6 +307,18 @@ TEST_CASE("MCP: an assistant searches, plays, seeks and queues", "[.mcp]") {
         REQUIRE_FALSE(playlists->get(copy));
         REQUIRE(client.tool("restore_playlist", std::format(R"({{"playlist":"{}"}})", copy)).contains("Done."));
         REQUIRE(titles() == "Beta Alpha ");
+
+        // Loop modes and fullscreen.
+        for (const auto& [name, mode] : {std::pair("queue", LoopMode::Playlist), std::pair("video", LoopMode::File), std::pair("off", LoopMode::Off)}) {
+            REQUIRE(client.tool("set_loop", std::format(R"({{"mode":"{}"}})", name)).contains("Done."));
+            REQUIRE(player->loop_mode() == mode);
+            REQUIRE(client.tool("get_status").contains(std::format(R"("loop":"{}")", name)));
+        }
+        REQUIRE(client.tool("set_loop", R"({"mode":"all"})").contains(R"("isError":true)"));
+        REQUIRE(client.tool("set_fullscreen", R"({"fullscreen":true})").contains("Done."));
+        REQUIRE(fullscreen);
+        REQUIRE(client.tool("set_fullscreen", R"({"fullscreen":false})").contains("Done."));
+        REQUIRE_FALSE(fullscreen);
 
         // Watched or not. Alpha is open, so its progress would replace the mark.
         const auto beta_entry = [&] { return library->get_watch_entry((videos / "Beta.mkv").string()); };
