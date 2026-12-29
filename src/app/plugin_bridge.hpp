@@ -7,6 +7,7 @@
 #include "mpvx/library.hpp"
 #include "mpvx/platform/paths.hpp"
 #include "mpvx/player.hpp"
+#include "mpvx/playlists.hpp"
 #include "mpvx/plugin.hpp"
 #include "mpvx/queue.hpp"
 
@@ -22,6 +23,8 @@ void bridge_player(plugin::AppBridge& bridge, const std::shared_ptr<Player>& pla
 // The library, the watch history, and reading the open file.
 void bridge_library(plugin::AppBridge& bridge, const std::shared_ptr<LibraryService>& library);
 
+void bridge_playlists(plugin::AppBridge& bridge, const std::shared_ptr<const PlaylistStore>& store);
+
 // Where the user's plugins are, and what config.toml says about them.
 void use_profile(plugin::HostOptions& options, const platform::AppDirs& dirs, const ConfigStore& config);
 
@@ -31,8 +34,10 @@ void use_profile(plugin::HostOptions& options, const platform::AppDirs& dirs, co
 // What a plugin's request does, on the GUI thread: the same as the user's own click.
 struct PluginActions {
     std::function<void()> stop;
-    std::function<void(int by)> step;
+    std::function<bool(int by)> step;  // false: there is no such entry
     std::function<void(const std::string& path, const std::string& title)> open;  // with a new queue
+    std::function<void(const std::string& path)> play_entry;  // the queue has moved to it; like Next
+    std::function<void(const std::string& path)> show;        // the same, and the player comes to the front; goes on if it is open
     std::function<void()> queue_edited;
 };
 

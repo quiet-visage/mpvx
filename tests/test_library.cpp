@@ -2060,6 +2060,9 @@ TEST_CASE("Query: search finds videos and folders, the best first", "[library][q
     for (const auto& e : found.entries) {
         REQUIRE(e.folder == (e.is_folder ? lib.root : lib.root / "Movies").string());
     }
+    const auto second = lib.svc.query({Kind::Search, "frieren", {}, 1, 1});
+    REQUIRE(titles_of(second) == std::vector<std::string>{titles_of(found)[1]});
+    REQUIRE_FALSE(second.more);
     const auto one = lib.svc.query({Kind::Search, "frieren", {}, 0, 1});
     REQUIRE(one.entries.size() == 1);
     REQUIRE(one.more);
@@ -2093,6 +2096,40 @@ TEST_CASE("Query: continue watching, newest first, without web addresses", "[lib
     const auto first = lib.svc.query({Kind::ContinueWatching, {}, {}, 0, 2});
     REQUIRE(titles_of(first) == std::vector<std::string>{"b", "outside"});
     REQUIRE(first.more);
+}
+
+TEST_CASE("Query: a playlist in its order, in pages, with what is gone", "[library][query][playlists]") {
+    QueueLib lib("query_playlist");
+    for (const char* f : {"Show S01E01.mkv", "Show S01E02.mkv"}) write_dummy_file(lib.root / f);
+    write_dummy_file(lib.tmp.path / "outside.mkv");
+    const std::string ep1 = (lib.root / "Show S01E01.mkv").string(), ep2 = (lib.root / "Show S01E02.mkv").string();
+    auto reader = std::make_shared<FakePlaylists>();
+    mpvx::Playlist p;
+    p.id = "p";
+    p.name = "Rewatch";
+    p.entries = {entry_of("1", ep2, "stored"), entry_of("2", (lib.root / "gone.mkv").string(), "Gone"), entry_of("3", ep1, "stored"),
+                 entry_of("4", "https://example.com/v", "Web"), entry_of("5", (lib.tmp.path / "outside.mkv").string(), "stored"), entry_of("6", ep2, "stored")};
+    reader->lists.push_back(p);
+    lib.svc.set_playlist_reader(reader);
+    lib.start();
+    const auto all = lib.svc.query({Kind::Playlist, {}, "p", 0, 50});
+    REQUIRE(titles_of(all) == std::vector<std::string>{"Show · S01E02", "Gone", "Show · S01E01", "Web", "outside", "Show · S01E02"});
+    REQUIRE_FALSE(all.more);
+    std::vector<bool> available;
+    for (const auto& e : all.entries) available.push_back(e.available);
+    REQUIRE(available == std::vector<bool>{true, false, true, true, true, true});
+    REQUIRE(all.entries[0].path == ep2);
+    REQUIRE(all.entries[0].folder == lib.root.string());
+    REQUIRE(all.entries[4].folder.empty());
+
+    const auto middle = lib.svc.query({Kind::Playlist, {}, "p", 1, 2});
+    REQUIRE(titles_of(middle) == std::vector<std::string>{"Gone", "Show · S01E01"});
+    REQUIRE(middle.more);
+    const auto last = lib.svc.query({Kind::Playlist, {}, "p", 4, 2});
+    REQUIRE(last.entries.size() == 2);
+    REQUIRE_FALSE(last.more);
+    REQUIRE(lib.svc.query({Kind::Playlist, {}, "p", 99, 2}).entries.empty());
+    REQUIRE(lib.svc.query({Kind::Playlist, {}, "nope", 0, 50}).entries.empty());
 }
 
 TEST_CASE("Query: the player's file as bytes, and changes of the library", "[library][query]") {

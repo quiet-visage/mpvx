@@ -109,6 +109,14 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     auto queue = std::make_shared<mpvx::PlaybackQueue>();
     picker_ui->set_library(library);
     picker_ui->set_active_media_path(active_media_path);
+    // Saved playlists (docs/playlists-queue-spec.md §5.2): user data under $XDG_DATA_HOME. The
+    // library reads them for playlist views (§7.6), so the store exists before its first scan.
+    auto playlist_store = std::make_shared<mpvx::PlaylistStore>(mpvx::PlaylistStore::Options{
+        .dir = dirs.data / "playlists",
+        .post = [](std::function<void()> fn) { slint::invoke_from_event_loop(std::move(fn)); },
+        .coalesce = std::chrono::milliseconds(500),
+        .now_ms = {},
+    });
 
 #if MPVX_HAS_PLUGINS
     // Before any mpv handle too, for the address types of plugins. No plugin runs yet.
@@ -120,6 +128,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
         plugins = mpvx::app::PluginApp::create({.player = player,
                                                 .library = library,
                                                 .queue = queue,
+                                                .playlists = playlist_store,
                                                 .config = config_store,
                                                 .options = std::move(options),
                                                 .default_root = []() { return mpvx::resolve_xdg_videos_dir(); }});
@@ -205,22 +214,15 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     // Before the first scan: thumbnails and watch-history policy must hold from the first frame.
     if (!cfg.library.thumbnails) library->set_thumbnails_enabled(false);
     library->set_watch_history_config(mpvx::app::watch_history_config(cfg));
-    // Saved playlists (docs/playlists-queue-spec.md §5.2): user data under $XDG_DATA_HOME. The
-    // library reads them for playlist views (§7.6), so the store exists before its first scan.
-    auto playlist_store = std::make_shared<mpvx::PlaylistStore>(mpvx::PlaylistStore::Options{
-        .dir = dirs.data / "playlists",
-        .post = [](std::function<void()> fn) { slint::invoke_from_event_loop(std::move(fn)); },
-        .coalesce = std::chrono::milliseconds(500),
-        .now_ms = {},
-    });
     library->set_playlist_reader(playlist_store);
     library->initialize(std::move(lib_callbacks), cfg.library.roots);
     (void)player->set_loop_mode(mpvx::enum_cast<mpvx::LoopMode>(cfg.playback.loop_mode));
 
     // Watch queue, End-of-video HUD and Autoplay (docs/playlists-queue-spec.md §3, §4). mpvx owns
     // the queue; mpv only ever holds the current file. GUI-thread only.
-    // Filled once start_playback exists: move through the queue (+1 Next, -1 Previous).
-    auto queue_step = std::make_shared<std::function<void(int)>>();
+    // Filled once start_playback exists: move through the queue (+1 Next, -1 Previous). Returns
+    // whether there was somewhere to go. `keep_surface`: see StartOptions.
+    auto queue_step = std::make_shared<std::function<bool(int, bool)>>();
     auto queue_wraps = [player]() { return player->loop_mode() == mpvx::LoopMode::Playlist; };
     auto end_hud = std::make_shared<mpvx::app::EndHudController>(
         ui_weak,
@@ -240,7 +242,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
                 },
             .play_next =
                 [queue_step]() {
-                    if (*queue_step) (*queue_step)(+1);
+                    if (*queue_step) (void)(*queue_step)(+1, true);
                 },
         });
     // Up Next (§3.9): filled once the play path exists.
@@ -1230,25 +1232,27 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     // Next / Previous through the queue (§3.2). A URL mpv expanded itself keeps mpv's playlist
     // (§3.6). At the first entry Previous restarts the video; at the end Next does nothing
     // unless the queue loops (§3.5).
-    *queue_step = [queue, player, queue_wraps, start_playback, end_hud](int dir) {
+    *queue_step = [queue, player, queue_wraps, start_playback, end_hud](int dir, bool keep_surface) {
         MPVX_ASSERT_GUI_THREAD();
         if (player->playlist_count() > 1) {
             (void)(dir > 0 ? player->playlist_next() : player->playlist_prev());
-            return;
+            return true;
         }
         const mpvx::QueueItem* item = dir > 0 ? queue->advance(queue_wraps()) : queue->back();
         if (item == nullptr) {
-            if (dir < 0 && player->is_file_loaded()) {
+            const bool restarts = dir < 0 && player->is_file_loaded();
+            if (restarts) {
                 end_hud->reset();
                 (void)player->seek(0.0, true);
             }
-            return;
+            return restarts;
         }
         const std::string target = item->path;  // start_playback must not see the queue move under it
-        start_playback(target, StartOptions{.resume = true, .queue = std::nullopt, .keep_surface = true});
+        start_playback(target, StartOptions{.resume = true, .queue = std::nullopt, .keep_surface = keep_surface});
+        return true;
     };
-    main_window->on_prev_clicked([queue_step]() { (*queue_step)(-1); });
-    main_window->on_next_clicked([queue_step]() { (*queue_step)(+1); });
+    main_window->on_prev_clicked([queue_step]() { (void)(*queue_step)(-1, true); });
+    main_window->on_next_clicked([queue_step]() { (void)(*queue_step)(+1, true); });
 
     // End-of-video HUD actions (§4.3).
     main_window->on_end_hud_library([mini]() { mini->enter_picker(); });  // the video stays loaded
@@ -1571,6 +1575,8 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
 #if MPVX_HAS_PLUGINS
     // What a plugin asks for takes the same way as the user's own click.
     if (plugins) {
+        // After Stop there is no surface to keep: the video would play unseen behind the library.
+        const auto has_surface = [player]() { return player->is_file_loaded() || player->is_opening(); };
         plugins->connect(
             main_window,
             {.actions =
@@ -1578,13 +1584,21 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
                       [ui_weak]() {
                           if (auto ui = ui_weak.lock()) (*ui)->invoke_stop_clicked();
                       },
-                  .step = [queue_step](int by) { (*queue_step)(by); },
+                  .step = [queue_step, has_surface](int by) { return (*queue_step)(by, has_surface()); },
                   .open =
                       [start_playback](const std::string& path, const std::string& title) {
                           const bool web = path.starts_with("https://") || path.starts_with("http://");
                           start_playback(path, StartOptions{.resume = true,
                                                             .queue = web ? mpvx::app::lone_queue(path, title)
                                                                          : mpvx::app::sibling_queue(path, title)});
+                      },
+                  .play_entry =
+                      [start_playback, has_surface](const std::string& path) {
+                          start_playback(path, StartOptions{.resume = true, .queue = std::nullopt, .keep_surface = has_surface()});
+                      },
+                  .show =
+                      [start_playback](const std::string& path) {
+                          start_playback(path, StartOptions{.resume = true, .queue = std::nullopt, .keep_surface = false});
                       },
                   .queue_edited = [sync_queue_ui]() { (*sync_queue_ui)(); }},
              .notice =
@@ -1772,7 +1786,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
     player->set_callbacks({});
     config_store->on_dirty = nullptr;
     config_store->on_keymap_changed = nullptr;
-    *queue_step = [](int) {};
+    *queue_step = [](int, bool) { return false; };
     *sync_queue_ui = []() {};
     *play_uri = [](const std::string&) {};
     queue_ui->reset();

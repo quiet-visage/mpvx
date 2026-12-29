@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace mpvx::app {
 
@@ -42,6 +43,14 @@ void bridge_library(plugin::AppBridge& bridge, const std::shared_ptr<LibraryServ
     };
 }
 
+void bridge_playlists(plugin::AppBridge& bridge, const std::shared_ptr<const PlaylistStore>& store) {
+    bridge.playlists = [store] {
+        std::vector<plugin::PlaylistInfo> out;
+        for (PlaylistSummary& p : store->list_by_changed()) out.push_back({std::move(p.id), std::move(p.name), p.count});
+        return out;
+    };
+}
+
 plugin::BrowserSignIn browser_sign_in(const ConfigStore& config) {
     const BrowserSignInConfig& c = config.config().browser_sign_in;
     plugin::BrowserSignIn b;
@@ -73,8 +82,15 @@ void bridge_queue(plugin::AppBridge& bridge, std::shared_ptr<PlaybackQueue> queu
     const auto act = std::make_shared<const PluginActions>(std::move(actions));
 
     bridge.stop = [post, act] { post([act] { act->stop(); }); };
-    bridge.step = [post, act](int by) { post([act, by] { act->step(by); }); };
-    bridge.open = [post, act](std::string path) { post([act, path = std::move(path)] { act->open(path, {}); }); };
+    bridge.step = [post, act](int by, Answer answer) {
+        post([act, by, answer = std::move(answer)] {
+            if (act->step(by)) return answer({});
+            answer(plugin::fail(ErrorCode::NotNow, by > 0 ? "There is no next video in the queue." : "There is no previous video in the queue."));
+        });
+    };
+    bridge.open = [post, act](std::string path, std::string title) {
+        post([act, path = std::move(path), title = std::move(title)] { act->open(path, title); });
+    };
     bridge.queue = [post, queue](std::function<void(plugin::QueueView)> answer) {
         post([queue, answer = std::move(answer)] {
             plugin::QueueView view;
@@ -114,7 +130,35 @@ void bridge_queue(plugin::AppBridge& bridge, std::shared_ptr<PlaybackQueue> queu
     // The current entry stays, as the user can't remove it either.
     bridge.queue_clear = [post, queue, act](Answer answer) {
         post([queue, act, answer = std::move(answer)] {
-            for (std::size_t i = queue->size(); i-- > 0;) (void)queue->remove_at(i);
+            queue->keep_current();
+            act->queue_edited();
+            answer({});
+        });
+    };
+    bridge.queue_play = [post, queue, act](std::optional<std::size_t> index, std::string path, Answer answer) {
+        post([queue, act, index, answer = std::move(answer), path = std::move(path)] {
+            const auto items = queue->items();
+            if (index && (*index >= items.size() || items[*index].path != path)) {
+                return answer(plugin::fail(ErrorCode::Stale, "The queue has changed."));
+            }
+            if (queue->empty()) return answer(plugin::fail(ErrorCode::NotNow, "Nothing is open."));
+            const bool moves = index && *index != queue->position();
+            if (moves) (void)queue->jump_to(*index);
+            const std::string target = queue->current()->path;
+            moves ? act->play_entry(target) : act->show(target);
+            act->queue_edited();
+            answer({});
+        });
+    };
+    bridge.play_playlist = [post, queue, act](plugin::PlaylistInfo playlist, std::vector<plugin::QueueEntry> entries, std::size_t start, Answer answer) {
+        post([queue, act, start, answer = std::move(answer), playlist = std::move(playlist), entries = std::move(entries)] {
+            std::vector<QueueItem> items;
+            items.reserve(entries.size());
+            for (const plugin::QueueEntry& e : entries) items.push_back({e.path, e.title});
+            queue->replace({QueueSourceKind::Playlist, playlist.id, playlist.name}, std::move(items), start);
+            if (queue->empty()) return answer(plugin::fail(ErrorCode::NotFound, "Nothing in this playlist can be played."));
+            const std::string target = queue->current()->path;
+            act->show(target);
             act->queue_edited();
             answer({});
         });

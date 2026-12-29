@@ -67,6 +67,7 @@ struct FakeApp {
     std::vector<std::string> done;
     std::deque<std::function<void()>> posted;
     QueueView queue;
+    std::vector<PlaylistInfo> playlists;
     YtdlData ytdl;
     std::map<std::string, WatchInfo> watched;
     Result<void> queue_answer;
@@ -132,13 +133,13 @@ struct FakeApp {
         bridge.media = [this] { return media; };
         bridge.set_paused = [=](bool p) { log(p ? "pause" : "play"); };
         bridge.stop = [=] { log("stop"); };
-        bridge.step = [=](int by) { log(by > 0 ? "next" : "previous"); };
+        bridge.step = [this, log](int by, AppBridge::Answer a) { log(by > 0 ? "next" : "previous"); a(queue_answer); };
         bridge.seek = [=](double to, bool exact) { log(std::format("seek {} {}", to, exact ? "exact" : "fast")); };
         bridge.set_volume = [=](double v) { log(std::format("volume {}", v)); };
         bridge.set_muted = [=](bool m) { log(m ? "mute" : "unmute"); };
         bridge.set_speed = [=](double v) { log(std::format("speed {}", v)); };
         bridge.set_track = [=](std::string_view t, std::optional<int> id) { log(std::format("track {} {}", t, id ? std::to_string(*id) : "off")); };
-        bridge.open = [=](std::string p) { log("open " + p); };
+        bridge.open = [=](std::string p, std::string t) { log(std::format("open {} {}", p, t)); };
         bridge.ytdl = [this] { return ytdl; };
         bridge.queue = [this](std::function<void(QueueView)> a) { a(queue); };
         bridge.queue_add = [this, log](std::string p, std::string t, bool next, AppBridge::Answer a) { log(std::format("add {} {} {}", p, t, next)); a(queue_answer); };
@@ -154,6 +155,14 @@ struct FakeApp {
         bridge.notice = [=](PluginNotice n) { log("notice " + n.text); };
         bridge.notify = [=](const std::string& title, const std::string& body) { log("notify " + title + " | " + body); };
         bridge.open_url = [=](std::string url) { log("browser " + url); };
+        bridge.queue_play = [this, log](std::optional<std::size_t> i, std::string p, AppBridge::Answer a) { log(std::format("play {} {}", i ? std::to_string(*i) : "current", p)); a(queue_answer); };
+        bridge.playlists = [this] { return playlists; };
+        bridge.play_playlist = [this, log](PlaylistInfo p, std::vector<QueueEntry> entries, std::size_t start, AppBridge::Answer a) {
+            std::string paths;
+            for (const auto& e : entries) paths += " " + e.path;
+            log(std::format("playlist {} {}{}", p.name, start, paths));
+            a(queue_answer);
+        };
         bridge.queue_clear = [this, log](AppBridge::Answer a) { log("clear"); a(queue_answer); };
     }
     ~FakeApp() { loop.stop(); }  // sign_in ends its timers without it
@@ -250,14 +259,14 @@ TEST_CASE("API: every method is refused without each of its permissions", "[plug
             REQUIRE((with || with.error().code != ErrorCode::PermissionDenied));
         }
     }
-    REQUIRE(names.size() == 41);
-    REQUIRE(checked == 35);
+    REQUIRE(names.size() == 46);
+    REQUIRE(checked == 42);
     REQUIRE(app.error("player.fly", "{}", std::vector<Permission>{}) == ErrorCode::MethodNotFound);  // E-19
 }
 
 TEST_CASE("API: playback commands", "[plugin][api]") {
     FakeApp app;
-    for (const auto m : {"player.play", "player.pause", "player.stop", "player.next", "player.previous", "player.set_mute", "player.ytdl"}) {
+    for (const auto m : {"player.pause", "player.stop", "player.set_mute", "player.ytdl", "player.chapters"}) {
         const Json p = std::string_view(m) == "player.set_mute" ? R"({"muted":true})" : "{}";
         REQUIRE(app.error(m, p) == ErrorCode::NotNow);  // E-24
     }
@@ -275,6 +284,41 @@ TEST_CASE("API: playback commands", "[plugin][api]") {
     app.open_file(8);
     REQUIRE(app.error("player.play", R"({"load":1})") == ErrorCode::Stale);
     REQUIRE(app.ask("player.play", R"({"load":2})"));
+}
+
+TEST_CASE("API: what was stopped can go on, because the queue is still there", "[plugin][api]") {
+    FakeApp app;
+    REQUIRE(app.ask("player.play") == Json("null"));
+    REQUIRE(app.ask("player.next") == Json("null"));
+    REQUIRE(app.ask("player.previous"));
+    REQUIRE(app.done == std::vector<std::string>{"play current ", "next", "previous"});
+    app.queue_answer = fail(ErrorCode::NotNow, "There is no next video in the queue.");
+    for (const auto m : {"player.play", "player.next", "player.previous"}) {
+        INFO(m);
+        REQUIRE(app.error(m) == ErrorCode::NotNow);  // decided by the app
+        REQUIRE(app.error(m, R"({"load":1})") == ErrorCode::Stale);
+        REQUIRE(app.error(m, R"({"load":"1"})") == ErrorCode::InvalidParams);
+    }
+    app.open_file(1);
+    REQUIRE(app.error("player.next") == ErrorCode::NotNow);  // the end of the queue isn't a success
+}
+
+TEST_CASE("API: chapters", "[plugin][api]") {
+    FakeApp app;
+    app.open_file(1);
+    REQUIRE(*app.ask("player.chapters") == R"({"load":1,"chapters":[]})");
+    const auto chapter = [](double at, const char* title, bool named) {
+        mpvx::Chapter c;
+        c.time = at;
+        c.title = title;
+        c.named = named;
+        return c;
+    };
+    app.media.chapters = {chapter(0, "Opening", true), chapter(60, "Chapter 2", false)};
+    REQUIRE(*app.ask("player.chapters") == R"({"load":1,"chapters":[{"title":"Opening","start":0,"end":60},{"title":"","start":60,"end":100}]})");
+    app.media.duration = 0;
+    REQUIRE(app.ask("player.chapters")->ends_with(R"({"title":"","start":60}]})"));
+    REQUIRE(app.error("player.chapters", R"({"load":2})") == ErrorCode::Stale);
 }
 
 TEST_CASE("API: seeking", "[plugin][api]") {
@@ -338,7 +382,7 @@ TEST_CASE("API: opening", "[plugin][api]") {
         REQUIRE(app.error("player.open", std::format(R"({{"uri":"{}"}})", bad)) == ErrorCode::InvalidParams);
     }
     for (const auto good : {"/a.mkv", "https://example.com/v", "gdrive://1/file/abc"}) REQUIRE(app.ask("player.open", std::format(R"({{"uri":"{}"}})", good)));
-    REQUIRE(app.done == std::vector<std::string>{"open /videos/b.mkv", "open /a.mkv", "open https://example.com/v", "open gdrive://1/file/abc"});
+    REQUIRE(app.done == std::vector<std::string>{"open /videos/b.mkv B", "open /a.mkv ", "open https://example.com/v ", "open gdrive://1/file/abc "});
 }
 
 TEST_CASE("API: yt-dlp's data", "[plugin][api]") {
@@ -366,14 +410,53 @@ TEST_CASE("API: the queue names its videos by ID", "[plugin][api]") {
     REQUIRE(app.ask("queue.add", std::format(R"({{"item":"{}"}})", x)) == Json("null"));
     REQUIRE(app.ask("queue.add", std::format(R"({{"item":"{}","next":true}})", a)));
     REQUIRE(app.ask("queue.remove", std::format(R"({{"index":1,"item":"{}"}})", x)));
+    REQUIRE(app.ask("queue.play", std::format(R"({{"index":1,"item":"{}"}})", x)));
     REQUIRE(app.ask("queue.clear"));
-    REQUIRE(app.done == std::vector<std::string>{"add gdrive://1/file/x X false", "add /v/a.mkv A true", "remove 1 gdrive://1/file/x", "clear"});
+    REQUIRE(app.done == std::vector<std::string>{"add gdrive://1/file/x X false", "add /v/a.mkv A true", "remove 1 gdrive://1/file/x", "play 1 gdrive://1/file/x", "clear"});
+    REQUIRE(app.error("queue.play", R"({"index":0,"item":"nope"})") == ErrorCode::Stale);
+    REQUIRE(app.error("queue.play", "{}") == ErrorCode::InvalidParams);
     REQUIRE(app.error("queue.add", R"({"item":"nope"})") == ErrorCode::NotFound);
     REQUIRE(app.error("queue.remove", R"({"index":0,"item":"nope"})") == ErrorCode::Stale);  // E-34
     REQUIRE(app.error("queue.remove", std::format(R"({{"index":-1,"item":"{}"}})", a)) == ErrorCode::InvalidParams);
     app.queue_answer = fail(ErrorCode::NotNow, "The queue is full.");  // E-35, decided by the app
     REQUIRE(app.error("queue.add", std::format(R"({{"item":"{}"}})", a)) == ErrorCode::NotNow);
     REQUIRE(app.error("queue.add", std::format(R"({{"item":"{}"}})", a), std::vector{Permission::LibraryRead}) == ErrorCode::PermissionDenied);
+}
+
+TEST_CASE("API: playlists are listed and played", "[plugin][api][library]") {
+    FakeApp app;
+    REQUIRE(*app.ask("playlists.list") == R"({"playlists":[]})");
+    app.playlists = {{"p1", "Rewatch", 4}, {"p2", "Empty", 0}};
+    REQUIRE(*app.ask("playlists.list") == R"({"playlists":[{"playlist":"p1","name":"Rewatch","count":4},{"playlist":"p2","name":"Empty","count":0}]})");
+
+    const std::string address = "https://user:secret@example.com/v";
+    app.library.entries = {{"/v/gone.mkv", "Gone", "", false, 0, 0, false, false}, {"/v/a.mkv", "A", "", false, 100, 0, false}, {"/v/b.mkv", "B", "", false, 0, 0, false}, {address, address, "", false, 0, 0, false}};
+    const std::string got = *app.ask("playlists.get", R"({"playlist":"p1","cursor":"2","limit":3})");
+    REQUIRE(app.queries.back().kind == mpvx::LibraryQuery::Kind::Playlist);
+    REQUIRE(app.queries.back().folder == "p1");
+    REQUIRE(app.queries.back().offset == 2);
+    REQUIRE(got.contains(R"("title":"Gone","kind":"video","watched":false,"index":2,"available":false})"));
+    REQUIRE(got.contains(R"("title":"A","kind":"video","duration":100,"watched":false,"index":3})"));
+    REQUIRE_FALSE(got.contains("secret"));
+    REQUIRE_FALSE(got.contains("/v/"));
+    REQUIRE(app.error("playlists.get", R"({"playlist":"nope"})") == ErrorCode::NotFound);
+
+    const auto play = [&](int index, const std::string& path) {
+        return std::format(R"({{"playlist":"p1","index":{},"item":"{}"}})", index, app.items.id_for({path, ""}));
+    };
+    REQUIRE(app.ask("playlists.play", R"({"playlist":"p1"})") == Json("null"));
+    REQUIRE(app.ask("playlists.play", play(2, "/v/b.mkv")));
+    // What is gone isn't in the queue, so the position there is another one.
+    REQUIRE(app.done == std::vector<std::string>{"playlist Rewatch 0 /v/a.mkv /v/b.mkv " + address, "playlist Rewatch 1 /v/a.mkv /v/b.mkv " + address});
+    REQUIRE(app.error("playlists.play", play(1, "/v/b.mkv")) == ErrorCode::Stale);
+    REQUIRE(app.error("playlists.play", play(9, "/v/b.mkv")) == ErrorCode::Stale);
+    REQUIRE(app.error("playlists.play", play(-1, "/v/b.mkv")) == ErrorCode::InvalidParams);
+    REQUIRE(app.error("playlists.play", play(0, "/v/gone.mkv")) == ErrorCode::NotFound);
+    REQUIRE(app.error("playlists.play", R"({"playlist":"p1","index":1})") == ErrorCode::InvalidParams);
+    REQUIRE(app.error("playlists.play", R"({"playlist":"nope"})") == ErrorCode::NotFound);
+    app.library.entries.resize(1);
+    REQUIRE(app.error("playlists.play", R"({"playlist":"p1"})") == ErrorCode::NotFound);
+    REQUIRE(app.done.size() == 2);
 }
 
 TEST_CASE("Item IDs: the same video has one ID, which depends on the installation", "[plugin][api]") {
@@ -423,6 +506,11 @@ TEST_CASE("API: the library, without a path in sight", "[plugin][api][library]")
     REQUIRE(app.queries.back().text == "show");
     REQUIRE(app.queries.back().limit == 3);
     REQUIRE(app.error("library.search", "{}") == ErrorCode::InvalidParams);
+    REQUIRE(app.ask("library.search", R"({"query":"show","cursor":"3","limit":3})")->ends_with(R"("cursor":"6"})"));
+    REQUIRE(app.queries.back().offset == 3);
+    REQUIRE(app.error("library.search", R"({"query":"show","cursor":"x"})") == ErrorCode::InvalidParams);
+    REQUIRE(app.ask("library.continue_watching", R"({"cursor":"50"})"));
+    REQUIRE(app.queries.back().offset == 50);
     REQUIRE(app.ask("library.continue_watching"));
     REQUIRE(app.queries.back().kind == mpvx::LibraryQuery::Kind::ContinueWatching);
     REQUIRE(app.error("library.continue_watching", R"({"limit":0})") == ErrorCode::InvalidParams);

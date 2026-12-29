@@ -54,6 +54,7 @@ public:
     bool insert_next(QueueItem item);            // right after the current entry
     bool append(QueueItem item);                 // at the end
     bool remove_at(std::size_t index);           // never the current entry
+    void keep_current();                         // removes all others
 
     [[nodiscard]] uint64_t generation() const noexcept { return generation_; }
     [[nodiscard]] bool provisional() const noexcept { return provisional_; }

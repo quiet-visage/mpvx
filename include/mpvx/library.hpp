@@ -524,6 +524,8 @@ private:
     // The source holding `folder` (deepest root wins), or a temporary LocalSource for a local
     // folder outside every root (Open Folder…), or nullptr.
     [[nodiscard]] std::shared_ptr<LibrarySource> source_for(const SourceList& sources, std::string_view folder) const;
+    // The source of a playlist's file, or nullptr: for a web address, or if no library folder has it.
+    [[nodiscard]] std::shared_ptr<LibrarySource> source_of_entry(const SourceList& sources, const std::string& path) const;
 
     SourceFactory source_factory_;
     std::function<void(mpv_handle*)> mpv_hook_;

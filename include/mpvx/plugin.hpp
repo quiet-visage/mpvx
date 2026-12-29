@@ -289,6 +289,10 @@ struct QueueView {
     std::vector<QueueEntry> entries;
     std::optional<std::size_t> current;
 };
+struct PlaylistInfo {
+    std::string id, name;
+    std::size_t count{0};
+};
 struct YtdlData {
     std::string json, format;  // "" if yt-dlp didn't open the current file
 };
@@ -309,18 +313,22 @@ struct AppBridge {
     std::function<MediaState()> media;
     std::function<void(bool paused)> set_paused;
     std::function<void()> stop;
-    std::function<void(int by)> step;  // 1 = next in the queue, -1 = previous
+    std::function<void(int by, Answer answer)> step;  // 1 = next in the queue, -1 = previous; also if nothing is open
     std::function<void(double seconds, bool exact)> seek;
     std::function<void(double volume)> set_volume;
     std::function<void(bool muted)> set_muted;
     std::function<void(double speed)> set_speed;
     std::function<void(std::string_view type, std::optional<int> id)> set_track;  // MediaTrack::type; nullopt = off
-    std::function<void(std::string path)> open;
+    std::function<void(std::string path, std::string title)> open;  // the title may be ""
     std::function<YtdlData()> ytdl;
     std::function<void(std::function<void(QueueView)> answer)> queue;
     std::function<void(std::string path, std::string title, bool next, Answer answer)> queue_add;
     std::function<void(std::size_t index, std::string path, Answer answer)> queue_remove;  // both must match
     std::function<void(Answer answer)> queue_clear;
+    // Plays an entry and keeps the queue. Both must match. No index: the current entry, whatever its path.
+    std::function<void(std::optional<std::size_t> index, std::string path, Answer answer)> queue_play;
+    std::function<std::vector<PlaylistInfo>()> playlists;  // the last changed first
+    std::function<void(PlaylistInfo playlist, std::vector<QueueEntry> entries, std::size_t start, Answer answer)> play_playlist;
     std::function<WatchInfo(const std::string& path)> watch_info;
     std::function<LibraryPage(const LibraryQuery&)> library;
     std::function<Result<std::shared_ptr<RangeReader>>(const std::string& path)> open_media;  // to read the open file

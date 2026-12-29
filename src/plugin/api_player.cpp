@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 #include <string>
 #include <utility>
@@ -41,8 +42,29 @@ void command(ApiContext& c, Call& call, F&& fn) {
     });
 }
 
+[[nodiscard]] AppBridge::Answer answer_on_loop(ApiContext& c, Call& call) {
+    return [reply = std::move(call.reply), post = c.post](Result<void> r) {
+        post([reply, r = std::move(r)] { r ? reply(kDone) : reply(std::unexpected(r.error())); });
+    };
+}
+
+// The commands that also work when nothing is open, because stop() keeps the queue. With `load`
+// they are about an open file.
+template <class F>
+void queue_command(ApiContext& c, Call& call, F&& fn) {
+    const auto p = wire::decode<wire::LoadParams>(call.params);
+    if (!p) return call.reply(std::unexpected(p.error()));
+    const auto open = check_open(c, p->load);
+    if (p->load && !open) return call.reply(std::unexpected(open.error()));
+    std::forward<F>(fn)(open.has_value());
+}
+
 void play(ApiContext& c, Call call) {
-    command(c, call, [&] { c.app.set_paused(false); });
+    queue_command(c, call, [&](bool open) {
+        if (!open) return c.app.queue_play({}, {}, answer_on_loop(c, call));
+        c.app.set_paused(false);
+        call.reply(kDone);
+    });
 }
 void pause(ApiContext& c, Call call) {
     command(c, call, [&] { c.app.set_paused(true); });
@@ -51,10 +73,10 @@ void stop(ApiContext& c, Call call) {
     command(c, call, [&] { c.app.stop(); });
 }
 void next(ApiContext& c, Call call) {
-    command(c, call, [&] { c.app.step(1); });
+    queue_command(c, call, [&](bool) { c.app.step(1, answer_on_loop(c, call)); });
 }
 void previous(ApiContext& c, Call call) {
-    command(c, call, [&] { c.app.step(-1); });
+    queue_command(c, call, [&](bool) { c.app.step(-1, answer_on_loop(c, call)); });
 }
 
 void seek(ApiContext& c, Call call) {
@@ -119,18 +141,38 @@ void status(ApiContext& c, Call call) {
                                                {value(PlayerEvent::Tracks)}, {value(PlayerEvent::Volume)}}));
 }
 
+void chapters(ApiContext& c, Call call) {
+    answer<wire::LoadParams>(call, [&](const wire::LoadParams& p) -> Result<Json> {
+        if (const auto r = check_open(c, p.load); !r) return std::unexpected(r.error());
+        const MediaState& s = c.watch.state();
+        const auto known = [](double v) { return std::isfinite(v) ? v : 0.0; };
+        wire::ChaptersResult out{c.watch.load(), {}};
+        for (std::size_t i = 0; i < s.chapters.size(); ++i) {
+            const Chapter& chapter = s.chapters[i];
+            wire::Chapter w{chapter.named ? chapter.title : std::string(), known(chapter.time), {}};
+            if (i + 1 < s.chapters.size()) {
+                w.end = known(s.chapters[i + 1].time);
+            } else if (known(s.duration) > 0) {
+                w.end = s.duration;
+            }
+            out.chapters.push_back(std::move(w));
+        }
+        return wire::encode(out);
+    });
+}
+
 void open(ApiContext& c, Call call) {
     answer<wire::OpenParams>(call, [&](const wire::OpenParams& p) -> Result<void> {
         if (p.item.has_value() == p.uri.has_value()) return fail(ErrorCode::InvalidParams, "Exactly one of \"item\" and \"uri\" is needed.");
         if (p.uri) {
             if (!call.may(Permission::PlayerOpenUri)) return permission_denied(Permission::PlayerOpenUri);
             if (!can_be_opened(*p.uri)) return fail(ErrorCode::InvalidParams, "\"uri\" is an absolute path, or an http(s) address.");
-            c.app.open(*p.uri);
+            c.app.open(*p.uri, {});
             return {};
         }
         const auto item = c.items.find(*p.item);
         if (!item || item->folder) return fail(ErrorCode::NotFound, "There is no such video.");
-        c.app.open(item->path);
+        c.app.open(item->path, item->title);
         return {};
     });
 }
@@ -172,12 +214,6 @@ void queue_get(ApiContext& c, Call call) {
     });
 }
 
-[[nodiscard]] AppBridge::Answer answer_on_loop(ApiContext& c, Call& call) {
-    return [reply = std::move(call.reply), post = c.post](Result<void> r) {
-        post([reply, r = std::move(r)] { r ? reply(kDone) : reply(std::unexpected(r.error())); });
-    };
-}
-
 void queue_add(ApiContext& c, Call call) {
     const auto p = wire::decode<wire::QueueAddParams>(call.params);
     if (!p) return call.reply(std::unexpected(p.error()));
@@ -186,13 +222,23 @@ void queue_add(ApiContext& c, Call call) {
     c.app.queue_add(std::move(item->path), std::move(item->title), p->next.value_or(false), answer_on_loop(c, call));
 }
 
-void queue_remove(ApiContext& c, Call call) {
+// Calls `fn` with the entry that a request names.
+template <class F>
+void with_entry(ApiContext& c, Call& call, F&& fn) {
     const auto p = wire::decode<wire::QueueRemoveParams>(call.params);
     if (!p) return call.reply(std::unexpected(p.error()));
     if (p->index < 0) return call.reply(fail(ErrorCode::InvalidParams, "\"index\" starts at 0."));
     auto item = c.items.find(p->item);
     if (!item) return call.reply(fail(ErrorCode::Stale, "The queue has changed."));
-    c.app.queue_remove(static_cast<std::size_t>(p->index), std::move(item->path), answer_on_loop(c, call));
+    std::forward<F>(fn)(static_cast<std::size_t>(p->index), std::move(item->path));
+}
+
+void queue_remove(ApiContext& c, Call call) {
+    with_entry(c, call, [&](std::size_t index, std::string path) { c.app.queue_remove(index, std::move(path), answer_on_loop(c, call)); });
+}
+
+void queue_play(ApiContext& c, Call call) {
+    with_entry(c, call, [&](std::size_t index, std::string path) { c.app.queue_play(index, std::move(path), answer_on_loop(c, call)); });
 }
 
 void queue_clear(ApiContext& c, Call call) { c.app.queue_clear(answer_on_loop(c, call)); }
@@ -229,12 +275,14 @@ std::span<const Method> player_methods() {
         Method{"player.set_speed", {PlayerControl}, set_speed},
         Method{"player.set_track", {PlayerControl}, set_track},
         Method{"player.status", {PlayerObserve}, status},
+        Method{"player.chapters", {PlayerObserve}, chapters},
         Method{"player.open", {PlayerControl}, open},
         Method{"player.ytdl", {PlayerYtdl}, ytdl},
         Method{"queue.get", {LibraryRead}, queue_get},
         Method{"queue.add", {LibraryRead, PlayerControl}, queue_add},
         Method{"queue.remove", {LibraryRead, PlayerControl}, queue_remove},
         Method{"queue.clear", {LibraryRead, PlayerControl}, queue_clear},
+        Method{"queue.play", {LibraryRead, PlayerControl}, queue_play},
     };
     return methods;
 }

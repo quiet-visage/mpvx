@@ -54,11 +54,14 @@ void PluginApp::start() {
     bridge_player(bridge, parts_.player);
     bridge_queue(bridge, parts_.queue,
                  PluginActions{.stop = [w] { if (w->actions.stop) w->actions.stop(); },
-                               .step = [w](int by) { if (w->actions.step) w->actions.step(by); },
+                               .step = [w](int by) { return w->actions.step && w->actions.step(by); },
                                .open = [w](const std::string& path, const std::string& title) { if (w->actions.open) w->actions.open(path, title); },
+                               .play_entry = [w](const std::string& path) { if (w->actions.play_entry) w->actions.play_entry(path); },
+                               .show = [w](const std::string& path) { if (w->actions.show) w->actions.show(path); },
                                .queue_edited = [w] { if (w->actions.queue_edited) w->actions.queue_edited(); }},
                  on_gui);
     bridge_library(bridge, parts_.library);
+    bridge_playlists(bridge, parts_.playlists);
     sources_->bridge(bridge);
     bridge.metered = [] { return platform::network_metered(); };
     // A folder whose plugin wasn't known until now, because config.toml came from another computer for example.

@@ -41,6 +41,15 @@ struct PlayerChapter {
     double start{0};
     std::optional<double> end;  // null if unknown
 };
+struct Chapter {
+    std::string title;  // "" if it has none
+    double start{0};
+    std::optional<double> end;  // absent if unknown
+};
+struct ChaptersResult {
+    std::uint64_t load{0};
+    std::vector<Chapter> chapters;
+};
 struct Track {
     int id{0};
     std::string kind, title, language, codec;  // kind: video, audio or subtitle

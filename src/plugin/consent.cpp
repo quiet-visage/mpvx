@@ -28,7 +28,7 @@ namespace {
         case Permission::PlayerYtdl: return "See the source address of online videos";
         case Permission::PlayerReadFile: return "Read the contents of the video that's playing";
         case Permission::PlayerAddSubtitles: return "Add subtitles to videos";
-        case Permission::LibraryRead: return "See your library and watch history";
+        case Permission::LibraryRead: return "See your library, playlists and watch history";
         case Permission::LibraryProvide:
             return m.stream_hosts.empty() ? "Add its own videos to your library"
                                           : std::format("Add its own videos to your library, loaded from {}", list_of(m.stream_hosts));

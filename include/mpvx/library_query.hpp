@@ -11,10 +11,10 @@
 namespace mpvx {
 
 struct LibraryQuery {
-    enum class Kind : uint8_t { List, Search, ContinueWatching };
+    enum class Kind : uint8_t { List, Search, ContinueWatching, Playlist };
     Kind kind{Kind::List};
     std::string text;    // Search
-    std::string folder;  // List: a LibraryEntry::path; "" = the top
+    std::string folder;  // List: a LibraryEntry::path; "" = the top. Playlist: its ID
     std::size_t offset{0}, limit{50};
 };
 
@@ -25,6 +25,7 @@ struct LibraryEntry {
     bool is_folder{false};
     double duration{0}, position{0};  // seconds; 0 = unknown, or not started
     bool watched{false};
+    bool available{true};  // false: the file of a playlist's entry is gone
 };
 
 struct LibraryPage {

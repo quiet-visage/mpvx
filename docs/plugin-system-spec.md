@@ -427,6 +427,7 @@ A plugin can add `data.user_message` (plain text, up to 300 characters; **[H-13]
 | ← | `player.seek {to \| by, load?, exact?}` |
 | ← | `player.set_volume`, `player.set_mute`, `player.set_speed`, `player.set_track {kind, id}` |
 | ← | `player.status` → everything above in one reply. Needs only `player.observe`. |
+| ← | **[I-86]** `player.chapters {load?}` → all chapters. Needs only `player.observe`. |
 | ← | `player.open {item}`. With `player.open_uri`, also `{uri}`. |
 | ← | `player.ytdl` → yt-dlp's data for the current video. Needs `player.ytdl`. |
 
@@ -441,8 +442,9 @@ A plugin can add `data.user_message` (plain text, up to 300 characters; **[H-13]
 
 | | Method |
 | :--- | :--- |
-| ← | `library.search {query, limit}`, `library.list {folder?, cursor?, limit}`, `library.continue_watching {limit}` |
-| ← | `queue.get`; with `player.control`, also `queue.add {item, next?}`, `queue.remove`, `queue.clear` |
+| ← | `library.search {query, cursor?, limit}`, `library.list {folder?, cursor?, limit}`, `library.continue_watching {cursor?, limit}` |
+| ← | `queue.get`; with `player.control`, also `queue.add {item, next?}`, `queue.remove`, `queue.clear`, **[I-86]** `queue.play {index, item}` |
+| ← | **[I-87]** `playlists.list`, `playlists.get {playlist, cursor?, limit}`; with `player.control`, also `playlists.play {playlist, index?, item?}` |
 | → | `library.changed` (event) |
 
 Items carry an opaque `item` ID: a hash of the history key with a random per-installation salt. It doesn't reveal the path, and it stays the same between sessions.
@@ -600,7 +602,7 @@ The consent dialog shows the text in the last column.
 | `player.read_file` | `player.read` (§10.6) | **Read the contents of the video that's playing** |
 | `player.add_subtitles` | `player.add_subtitles` (§10.7) | Add subtitles to videos |
 | ~~`discord`~~ | ~~The Discord relay (§10.8)~~ | ~~Talk to the Discord app on this computer~~ **[H-47]** Removed |
-| `library.read` | Search, lists, Continue Watching | See your library and watch history |
+| `library.read` | Search, lists, Continue Watching, **[I-87]** playlists | See your library, playlists and watch history |
 | `library.provide` | Its own library folders and streams | Add its own videos to your library, loaded from *host names* **[H-21]** |
 | `network` | Outgoing and local connections, including `127.0.0.1` | **Use the internet, your local network and services on this computer** |
 | `secrets` | Its own entries in the keyring | Store passwords for itself |
@@ -1240,10 +1242,11 @@ The client is configured with a command that doesn't change between versions:
 
 | Tool | Uses |
 | :--- | :--- |
-| `get_status` | `player.status` |
-| `play`, `pause`, `seek`, `next`, `previous`, `set_volume`, `set_speed`, `select_track` | `player.*` |
-| `search_library`, `continue_watching` | `library.*` |
-| `play_item`, `queue_item`, `get_queue` | `player.open {item}`, `queue.*` |
+| `get_status`, `list_chapters` | `player.status`, `player.chapters` |
+| `play`, `pause`, `stop`, `seek`, `next`, `previous`, `set_volume`, `set_mute`, `set_speed`, `select_track` | `player.*` |
+| `search_library`, `list_folder`, `continue_watching` | `library.*` |
+| `play_item`, `queue_item`, `queue_items`, `get_queue`, `play_queue_item`, `remove_from_queue`, `clear_queue` | `player.open {item}`, `queue.*` |
+| `list_playlists`, `get_playlist`, `play_playlist` | `playlists.*` |
 
 ### 14.3 Safety
 
@@ -1811,6 +1814,11 @@ These add to §18. "Source" names the section that decides, or *new* if the beha
 | E-91 | Cookies | Approved with Firefox, then the browser is changed to Brave | Asks again | H-50 |
 | E-92 | Cookies | `other_chromium` without `profile`, or with a folder that has no cookies | `unavailable` with the reason | H-50 |
 | E-93 | Cookies | ~~A plugin from the index~~ An unlisted plugin (I-83) asks for `browser_cookies` | `Blocked`, with a message | H-50 |
+| E-94 | Queue | `player.play` without `load` while nothing is open; also with an empty queue | The current entry is opened again; `not_now` | I-86 |
+| E-95 | Queue | `player.next` at the end, `player.previous` at the first entry with nothing open | `not_now` | I-86 |
+| E-96 | Queue | `queue.play` where `index` and `item` don't match; the current entry | `stale`; it goes on | I-86 |
+| E-97 | Queue | `queue.clear` while the list of the folder is still being made | The list is dropped | I-88 |
+| E-98 | Playlists | `playlists.play` of a video whose file is gone; nothing can be played; a playlist that was deleted | `not_found` | I-87 |
 
 ---
 
@@ -2193,6 +2201,8 @@ struct PlayerChapter { std::uint64_t load; int index; Str title; double start; O
 struct Track { int id; Str kind, title, language, codec; bool selected, external; };  // kind: video|audio|subtitle
 struct PlayerTracks { std::uint64_t load; List<Track> tracks; };
 struct PlayerVolume { double volume; bool muted; };
+struct Chapter { Str title; double start; Opt<double> end; };
+struct ChaptersResult { std::uint64_t load; List<Chapter> chapters; };
 struct PlayerEnded { std::uint64_t load; Str reason; };              // eof|stopped|replaced|error
 struct PlayerStatus { PlayerFile file; Opt<PlayerClock> clock; Opt<PlayerChapter> chapter; Opt<PlayerTracks> tracks; PlayerVolume volume; };
 
@@ -2209,13 +2219,18 @@ struct ReadResult { Str data; std::uint64_t size; };                 // data: ba
 struct AddSubtitlesParams { std::uint64_t load; Str title; Opt<Str> language; Str format, text; Opt<bool> select; };
 
 // Library and queue
-struct Item { Str item, title; Str kind; Opt<double> duration, position; Opt<bool> watched; Opt<Str> folder; };  // kind: video|folder
-struct SearchParams { Str query; Opt<int> limit; };
+struct Item { Str item, title; Str kind; Opt<double> duration, position; Opt<bool> watched; Opt<Str> folder; Opt<int> index; Opt<bool> available; };  // kind: video|folder; the last two only in playlists.get
+struct SearchParams { Str query; Opt<Str> cursor; Opt<int> limit; };
+struct ContinueWatchingParams { Opt<Str> cursor; Opt<int> limit; };
 struct ListParams { Opt<Str> folder, cursor; Opt<int> limit; };
 struct ItemsResult { List<Item> items; Opt<Str> cursor; };           // no cursor = last page
 struct QueueResult { List<Item> items; Opt<int> current; };
 struct QueueAddParams { Str item; Opt<bool> next; };
-struct QueueRemoveParams { int index; Str item; };                   // both must match
+struct QueueRemoveParams { int index; Str item; };                   // both must match; also of queue.play
+struct PlaylistInfo { Str playlist, name; std::uint64_t count; };
+struct PlaylistsResult { List<PlaylistInfo> playlists; };            // the last changed first
+struct PlaylistGetParams { Str playlist; Opt<Str> cursor; Opt<int> limit; };
+struct PlaylistPlayParams { Str playlist; Opt<int> index; Opt<Str> item; };  // both or neither; both must match
 
 // Providing a source
 struct HttpSource { Str url; std::map<Str, Str> headers; Opt<double> expires_in_s; };
@@ -2458,5 +2473,8 @@ Where the code differs from the text above, this section is right.
 | I-83 | §1.3, §7.4, §10.9, §11.2, §13, §16, §20 | Google Drive isn't bundled with mpvx. It is an optional plugin like any other, so it has no exceptions: without a sandbox it is `Blocked`, and `browser_cookies` is for official plugins on the signed list instead of bundled ones: mpvx refuses it to unlisted plugins, and `plugin-index.py` signs no list that gives it to any other. mpvx keeps the rule for `gdrive://` addresses, so libraries, histories and playlists stay valid without the plugin. | Owner's decision, 2026-12-28: an open-source player shouldn't ship a proprietary service, and mpvx is easier to test without it. |
 | I-84 | §13, §16, §20 | `mpvx-plugin-gdrive` takes the SDK from mpvx's source at a pinned commit. Its tests that need the real host are in its own repository and are built with mpvx's option `MPVX_PLUGIN_SOURCE`, which works for any plugin written in C++. `mpvx_secrets` is a part of `mpvx_plugin` again. | mpvx has no code for Google's service, apart from what old libraries and accounts need: the rule for `gdrive://` addresses, `legacy_drive.cpp`, and the copy of the old settings. |
 | I-85 | §10.2 | The sign-in dialog shows the page's link with **Copy link**. If `xdg-open` fails within 10 s, mpvx asks the desktop portal (`OpenURI`) to open a web address. | In a container such as Toolbx, `xdg-open` finds no browser, but the portal opens the host's. Nothing tells mpvx whether a page has really opened, so the link is always there. |
+| I-86 | §5.6 | After `player.stop`, `player.play`, `player.next` and `player.previous` go on with the queue. With `load` they still need an open file. `player.next` and `player.previous` say so if there is no such entry. `queue.play` goes to an entry and keeps the queue, and `player.chapters` lists all chapters. | Stop keeps the queue, but a plugin had no way back to it: only `player.open`, which replaces it. At the end of the queue, a plugin was told that all went well. |
+| I-87 | §5.6, §7.2 | Plugins with `library.read` see the playlists, and with `player.control` they can play one. IDs of playlists are random, so they are given as they are. Changing a playlist isn't possible: that needs a permission of its own. | Playing a playlist changes only the queue. Editing one changes what the user keeps, and "Control playback" doesn't say that. |
+| I-88 | §5.6 | `queue.clear` ends a provisional queue, also if it has only the current entry. `player.open` gives the queue the title of the item. | The list of the folder arrived a moment later and filled the queue again. Without that list, the entry had no title. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.

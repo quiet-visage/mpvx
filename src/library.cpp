@@ -2275,6 +2275,15 @@ std::shared_ptr<LibrarySource> LibraryService::source_for(const SourceList& sour
     return best;
 }
 
+std::shared_ptr<LibrarySource> LibraryService::source_of_entry(const SourceList& sources, const std::string& path) const {
+    if (is_remote_uri(path)) {
+        const auto it = std::ranges::find_if(sources, [&](const auto& s) { return s->serves(path); });
+        return it == sources.end() ? nullptr : *it;
+    }
+    if (!path.starts_with('/')) return nullptr;
+    return source_for(sources, std::filesystem::path(path).parent_path().string());
+}
+
 void LibraryService::set_source_factory(SourceFactory factory) {
     std::lock_guard lock(cmd_mutex_);
     source_factory_ = std::move(factory);
@@ -3436,17 +3445,7 @@ void LibraryService::run_scan(uint64_t epoch) {
             if (!fq.match({std::string_view(pe.title), std::string_view(fname)}, parent)) return item;
         }
         const bool local = !pe.path.empty() && pe.path.front() == '/';
-        std::shared_ptr<LibrarySource> src;
-        if (remote) {
-            for (const auto& s : sources) {
-                if (s->serves(pe.path)) {
-                    src = s;
-                    break;
-                }
-            }
-        } else if (local) {
-            src = source_for(sources, std::filesystem::path(pe.path).parent_path().string());
-        }
+        const std::shared_ptr<LibrarySource> src = source_of_entry(sources, pe.path);
         std::string_view reason;
         if (src) {
             const bool found = src->visit_file(pe.path, [&](SourceEntry& e) {
@@ -4026,6 +4025,37 @@ LibraryPage LibraryService::query(const LibraryQuery& q) const {
             return a.score != b.score ? a.score > b.score : natural_icase_less(a.entry.title, b.entry.title);
         });
         for (Hit& h : hits) page.entries.push_back(std::move(h.entry));
+    } else if (q.kind == Kind::Playlist) {
+        std::shared_ptr<const PlaylistReader> reader;
+        {
+            std::lock_guard lock(cmd_mutex_);
+            reader = playlist_reader_;
+        }
+        const auto playlist = reader ? reader->get(q.folder) : std::nullopt;
+        if (!playlist) return page;
+        // Only the files of this page are looked up.
+        const std::size_t first = std::min(q.offset, playlist->entries.size());
+        const std::size_t count = std::min(q.limit, playlist->entries.size() - first);
+        page.more = first + count < playlist->entries.size();
+        for (const PlaylistEntry& pe : std::span(playlist->entries).subspan(first, count)) {
+            LibraryEntry entry;
+            entry.path = pe.path;
+            entry.title = pe.title;
+            entry.duration = pe.duration_sec;
+            const auto src = source_of_entry(sources, pe.path);
+            entry.available = is_external_url(pe.path);
+            if (src) {
+                (void)src->visit_file(pe.path, [&](SourceEntry& e) {
+                    if (const auto item = build_video_item(inputs, *src, e, arena)) {
+                        entry = as_entry(*item, std::ranges::contains(sources, src) ? src->parent_of_file(pe.path).value_or("") : "");
+                        entry.path = pe.path;
+                    }
+                    return true;
+                });
+            }
+            page.entries.push_back(std::move(entry));
+        }
+        return page;
     } else {
         const std::size_t enough = q.offset + q.limit + 1;
         const auto in_progress = [&](const WatchHistoryEntry& w) { return w.is_in_progress(config.policy); };

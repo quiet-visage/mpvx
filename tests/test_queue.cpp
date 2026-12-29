@@ -112,6 +112,23 @@ TEST_CASE("resolve() is ignored after a replace or when the current video is mis
     REQUIRE(q.size() == 2);
 }
 
+TEST_CASE("keep_current() leaves one entry, and ends a provisional queue", "[queue][resolve]") {
+    mpvx::PlaybackQueue q;
+    q.keep_current();
+    REQUIRE(q.empty());
+    q.replace(folder(), items(5), 2);
+    q.keep_current();
+    REQUIRE(q.size() == 1);
+    REQUIRE(q.position() == 0);
+    REQUIRE(q.current()->path == "/v/ep3.mkv");
+
+    const auto gen = q.replace(folder(), {{"/v/ep3.mkv", "Episode 3"}}, 0, true);
+    q.keep_current();
+    REQUIRE_FALSE(q.provisional());
+    REQUIRE_FALSE(q.resolve(gen, items(5)));
+    REQUIRE(q.size() == 1);
+}
+
 TEST_CASE("Guardrail: a huge list is cut to a window around the start", "[queue][limits]") {
     std::vector<mpvx::QueueItem> big;
     big.reserve(mpvx::kMaxQueueItems + 5000);

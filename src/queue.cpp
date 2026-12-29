@@ -101,6 +101,16 @@ bool PlaybackQueue::remove_at(std::size_t index) {
     return true;
 }
 
+void PlaybackQueue::keep_current() {
+    MPVX_ASSERT_GUI_THREAD();
+    if (items_.empty()) return;
+    QueueItem kept = std::move(items_[pos_]);
+    items_.clear();
+    items_.push_back(std::move(kept));
+    pos_ = 0;
+    provisional_ = false;
+}
+
 const QueueItem* PlaybackQueue::current() const {
     return pos_ < items_.size() ? &items_[pos_] : nullptr;
 }

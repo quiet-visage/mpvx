@@ -156,8 +156,10 @@ struct Queued {
         if (!items.empty()) queue->replace({}, std::move(items), 1);
         app::bridge_queue(bridge, queue,
                           {.stop = [this] { done.push_back("stop"); },
-                           .step = [this](int by) { done.push_back("step " + std::to_string(by)); },
+                           .step = [this](int by) { done.push_back("step " + std::to_string(by)); return by < 0; },
                            .open = [this](const std::string& p, const std::string& t) { done.push_back("open " + p + " " + t); },
+                           .play_entry = [this](const std::string& p) { done.push_back("entry " + p); },
+                           .show = [this](const std::string& p) { done.push_back("show " + p); },
                            .queue_edited = [this] { done.push_back("edited"); }},
                           [](const std::function<void()>& fn) { fn(); });
     }
@@ -217,9 +219,75 @@ TEST_CASE("Queue: full, or nothing in it yet", "[plugin][queue]") {
 
     q.done.clear();
     q.bridge.stop();
-    q.bridge.step(-1);
-    q.bridge.open("/v/b.mkv");
-    REQUIRE(q.done == std::vector<std::string>{"stop", "step -1", "open /v/b.mkv "});
+    q.bridge.step(-1, q.keep);
+    REQUIRE(q.answer->has_value());
+    q.bridge.open("/v/b.mkv", "B");
+    REQUIRE(q.done == std::vector<std::string>{"stop", "step -1", "open /v/b.mkv B"});
+    q.bridge.step(1, q.keep);
+    REQUIRE(q.answer->error().code == ErrorCode::NotNow);  // the end of the queue
+}
+
+TEST_CASE("Queue: a cleared queue stays cleared when the list of the folder arrives", "[plugin][queue]") {
+    Queued q({});
+    const auto generation = q.queue->replace({}, {{"b", "B"}}, 0, /*provisional=*/true);  // as after player.open
+    q.bridge.queue_clear(q.keep);
+    REQUIRE(q.answer->has_value());
+    REQUIRE_FALSE(q.queue->resolve(generation, {{"a", "A"}, {"b", "B"}, {"c", "C"}}));
+    REQUIRE(q.paths() == "b");
+}
+
+TEST_CASE("Queue: a plugin plays an entry and keeps the queue", "[plugin][queue]") {
+    Queued q({"a", "b", "c"});  // b is current
+    q.bridge.queue_play(2, "c", q.keep);
+    REQUIRE(q.answer->has_value());
+    REQUIRE(q.queue->position() == 2);
+    REQUIRE(q.paths() == "abc");
+    REQUIRE(q.done == std::vector<std::string>{"entry c", "edited"});
+    q.bridge.queue_play(0, "b", q.keep);
+    REQUIRE(q.answer->error().code == ErrorCode::Stale);
+    q.bridge.queue_play(3, "c", q.keep);
+    REQUIRE(q.answer->error().code == ErrorCode::Stale);
+    REQUIRE(q.queue->position() == 2);
+
+    // The current one: goes on, or starts again after a stop.
+    q.done.clear();
+    q.bridge.queue_play({}, {}, q.keep);
+    q.bridge.queue_play(2, "c", q.keep);
+    REQUIRE(q.done == std::vector<std::string>{"show c", "edited", "show c", "edited"});
+
+    Queued none({});
+    none.bridge.queue_play({}, {}, none.keep);
+    REQUIRE(none.answer->error().code == ErrorCode::NotNow);
+    REQUIRE(none.done.empty());
+}
+
+TEST_CASE("Queue: a playlist becomes the queue", "[plugin][queue]") {
+    Queued q({"a", "b", "c"});
+    q.bridge.play_playlist({"id", "Rewatch", 2}, {{"x", "X"}, {"y", "Y"}}, 1, q.keep);
+    REQUIRE(q.answer->has_value());
+    REQUIRE(q.paths() == "xy");
+    REQUIRE(q.queue->current()->title == "Y");
+    REQUIRE(q.queue->source() == QueueSource{QueueSourceKind::Playlist, "id", "Rewatch"});
+    REQUIRE(q.done == std::vector<std::string>{"show y", "edited"});
+}
+
+TEST_CASE("Playlists: plugins see the store's, the last changed first", "[plugin][playlists]") {
+    test::TempDir tmp("plugin_playlists");
+    const auto store = std::make_shared<PlaylistStore>(PlaylistStore::Options{.dir = tmp.path / "playlists", .post = {}, .now_ms = {}});
+    const auto old = store->create("Old");
+    const auto recent = store->create("New");
+    PlaylistEntry e;
+    e.key = e.path = "/v/a.mkv";
+    e.title = "A";
+    REQUIRE(store->add(*recent, e));
+    plugin::AppBridge bridge;
+    app::bridge_playlists(bridge, store);
+    const auto seen = bridge.playlists();
+    REQUIRE(seen.size() == 2);
+    REQUIRE(seen[0].id == *recent);
+    REQUIRE(seen[0].name == "New");
+    REQUIRE(seen[0].count == 1);
+    REQUIRE(seen[1].id == *old);
 }
 
 // --- Command line -------------------------------------------------------------------------------
