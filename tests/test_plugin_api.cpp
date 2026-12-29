@@ -739,6 +739,7 @@ TEST_CASE("API: a sign-in needs a command, and shows that it waits", "[plugin][a
     REQUIRE(app.done.size() == 1);
     REQUIRE(app.done[0].starts_with("browser https://accounts.example.com/auth?"));
     REQUIRE(app.dialogs.list().at(0).kind == Prompt::Kind::SignIn);
+    REQUIRE("browser " + app.dialogs.list()[0].link == app.done[0]);  // to copy, if no browser opens
     const std::uint64_t ticket = app.dialogs.list()[0].ticket;
     app.on_loop([&] { app.dialogs.answer(ticket, {.accepted = true}); });  // only the browser can finish it
     REQUIRE(replies.empty());

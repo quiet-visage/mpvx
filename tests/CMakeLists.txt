@@ -30,7 +30,7 @@ else()
 endif()
 # Platform tests (docs/android-port-spec.md §11.1, T-platform): own platform only.
 if(MPVX_PLATFORM STREQUAL "linux")
-    target_sources(mpvx_tests PRIVATE test_file_dialog.cpp)
+    target_sources(mpvx_tests PRIVATE test_file_dialog.cpp test_url_opener.cpp)
 else()
     # libslint_cpp.so references the app's slint_main(); the test binary provides an empty one.
     target_sources(mpvx_tests PRIVATE support/android_test_main.cpp)

@@ -157,6 +157,7 @@ void PluginDialogs::show(const PluginUi& g, bool visible) {
         d.text = shared(p.text);
         d.danger = p.danger;
         d.problem = shared(p.problem);
+        d.link = shared(p.link);
         d.submit = shared(p.kind == Prompt::Kind::PickFile ? "Choose another file…" : p.submit.empty() ? "OK" : p.submit);
     }
     g.set_dialog(d);

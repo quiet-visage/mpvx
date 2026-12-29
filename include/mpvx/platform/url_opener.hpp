@@ -1,6 +1,6 @@
 #pragma once
 // Port: hand a URL or local path to the system (docs/android-port-spec.md §3.3).
-// linux: xdg-open (src/platform/linux/url_opener_xdg.cpp)
+// linux: xdg-open, then the desktop portal for web addresses (src/platform/linux/url_opener_xdg.cpp)
 // android: Intent.ACTION_VIEW (Phase 2; Phase 1 logs the request)
 
 #include <concepts>

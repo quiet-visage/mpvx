@@ -160,6 +160,51 @@ component FieldView inherits VerticalLayout {
     }
 }
 
+// The page of a sign-in: nothing tells mpvx whether a browser has opened it.
+component PageLink inherits VerticalLayout {
+    property <bool> copied;
+    spacing: 6px;
+    Text {
+        text: "If no page has opened, copy its link into your browser:";
+        font-size: 12px;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            height: 30px;
+            border-radius: 6px;
+            background: Theme.subtle-fill;
+            border-width: 1px;
+            border-color: Theme.sidebar-border;
+            clip: true;
+            field := TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                text: PluginUi.dialog.link;
+                read-only: true;
+                font-size: 12px;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+                accessible-label: "Link of the sign-in page";
+            }
+        }
+        SecondaryButton {
+            text: root.copied ? "Copied" : "Copy link";
+            clicked => {
+                field.select-all();
+                field.copy();
+                field.clear-selection();
+                root.copied = true;
+            }
+        }
+    }
+}
+
 // Confirm, Form and SignIn, and PickFile while its last file couldn't be used.
 export component PluginDialogView inherits ModalCard {
     property <bool> form: PluginUi.dialog.kind == PluginDialogKind.Form;
@@ -204,6 +249,7 @@ export component PluginDialogView inherits ModalCard {
                     wrap: word-wrap;
                 }
             }
+            if PluginUi.dialog.link != "" : PageLink { }
             if root.form : Flickable {
                 // The width is given, because the rows choose their layout by it.
                 width: frame.width - 36px;

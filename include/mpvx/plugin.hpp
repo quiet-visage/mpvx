@@ -177,7 +177,7 @@ struct Prompt {
         Form,
         PickFile,
         PickFolder,  // among the plugin's own, with PluginHost::browse()
-        SignIn,      // the browser is open; there is only Cancel
+        SignIn,      // the browser should be open; there are only Cancel and `link`
     } kind{Kind::Confirm};
     std::uint64_t ticket{0};
     std::string plugin, plugin_name;
@@ -187,6 +187,7 @@ struct Prompt {
     std::vector<std::string> extensions;  // PickFile, without the dot; empty = any
     std::string purpose, space;           // PickFolder: library or save; where to begin, or ""
     std::string problem;                  // why the last answer was refused
+    std::string link;                     // SignIn: the page, if the browser didn't open
 };
 struct PromptAnswer {
     bool accepted{false};

@@ -114,13 +114,24 @@ TEST_CASE("Dialogs of plugins: a question names the plugin, and one is shown at 
 
 TEST_CASE("Dialogs of plugins: signing in can only be cancelled", "[ui][plugin][dialogs]") {
     PluginsHarness h({view("a", PluginState::Ready)});
-    set_dialogs(h, {prompt(1, Prompt::Kind::SignIn)});
+    Prompt p = prompt(1, Prompt::Kind::SignIn);
+    p.link = "https://accounts.example.com/auth?" + std::string(600, 'x');
+    set_dialogs(h, {p});
     REQUIRE(h.shows("Some text."));
     REQUIRE_FALSE(h.shows("Go"));
     ui_of(h).invoke_submit_dialog();
     REQUIRE(h.host->calls.empty());
+    // The browser may not have opened. However long the link is, the dialog stays as wide as it was.
+    REQUIRE(ui_of(h).get_dialog().link == slint::SharedString(p.link));
+    REQUIRE(h.find("Link of the sign-in page").size() == 1);
+    REQUIRE(h.find("Link of the sign-in page")[0].size().width < 400);
+    h.press_last("Copy link");
+    REQUIRE(h.shows("Copied"));
+    REQUIRE(h.host->calls.empty());  // the dialog stays
     h.press_last("Cancel");
     REQUIRE(h.host->calls == Calls{"close 1"});
+    set_dialogs(h, {prompt(2, Prompt::Kind::Confirm)});
+    REQUIRE_FALSE(h.shows("Copy link"));
 }
 
 TEST_CASE("Dialogs of plugins: a form sends what is in its fields", "[ui][plugin][dialogs]") {

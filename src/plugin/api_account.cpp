@@ -80,6 +80,7 @@ void open(ApiContext& c, Call call) {
     d.plugin_name = call.name;
     d.title = std::format("Sign in to {}", call.name);
     d.text = "Finish signing in in your browser, then return to mpvx.";
+    d.link = p->url;
     *dialog = c.dialogs.show(std::move(d), std::move(call.request), [&c, id = call.id](const Result<PromptAnswer>&) { c.sign_in.cancel(id); });
 }
 
