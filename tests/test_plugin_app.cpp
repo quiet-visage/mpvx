@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -288,6 +289,81 @@ TEST_CASE("Playlists: plugins see the store's, the last changed first", "[plugin
     REQUIRE(seen[0].name == "New");
     REQUIRE(seen[0].count == 1);
     REQUIRE(seen[1].id == *old);
+}
+
+TEST_CASE("Playlists: a plugin changes them like the user, and a deleted one comes back", "[plugin][playlists]") {
+    test::TempDir tmp("plugin_playlist_edits");
+    const auto store = std::make_shared<PlaylistStore>(PlaylistStore::Options{.dir = tmp.path / "playlists", .post = {}, .now_ms = {}});
+    plugin::AppBridge bridge;
+    bridge.watch_info = [](const std::string&) { return plugin::WatchInfo{90, 0, false}; };
+    std::string text;
+    std::function<void()> undo;
+    app::bridge_playlists(bridge, store, [&](std::string t, std::function<void()> u) { text = std::move(t); undo = std::move(u); });
+    const auto paths = [&](const std::string& id) {
+        std::string out;
+        for (const PlaylistEntry& e : store->get(id)->entries) out += e.path + " ";
+        return out;
+    };
+
+    for (const char* bad : {"", "  ", "two\nlines"}) REQUIRE(bridge.playlist_create(bad).error().code == ErrorCode::InvalidParams);
+    const std::string id = *bridge.playlist_create(" Rewatch ");
+    REQUIRE(store->get(id)->name == "Rewatch");
+    const std::string file = (tmp.path / "a.mkv").string();
+    std::ofstream(file) << "12345";
+    REQUIRE(*bridge.playlist_add(id, {{file, "A"}, {"/v/b.mkv", "B"}, {file, "A"}}) == 3);
+    REQUIRE(store->get(id)->entries[0].size == 5);
+    REQUIRE(store->get(id)->entries[0].duration_sec > 89);
+    REQUIRE(store->get(id)->entries[1].key == "/v/b.mkv");
+
+    // The second copy of a video is another entry.
+    REQUIRE(bridge.playlist_move({id, 2, file}, 1));
+    REQUIRE(paths(id) == file + " " + file + " /v/b.mkv ");
+    REQUIRE(bridge.playlist_move({id, 0, file}, 99));
+    REQUIRE(paths(id) == file + " /v/b.mkv " + file + " ");
+    REQUIRE(bridge.playlist_remove({id, 2, file}));
+    REQUIRE(paths(id) == file + " /v/b.mkv ");
+    REQUIRE(bridge.playlist_remove({id, 1, file}).error().code == ErrorCode::Stale);
+    REQUIRE(bridge.playlist_move({id, 9, file}, 0).error().code == ErrorCode::Stale);
+
+    REQUIRE(bridge.playlist_rename(id, "Again"));
+    REQUIRE(bridge.playlist_rename(id, "").error().code == ErrorCode::InvalidParams);
+    REQUIRE(bridge.playlist_delete(id, "MCP"));
+    REQUIRE_FALSE(store->get(id));
+    REQUIRE(text == "MCP deleted the playlist Again");
+    REQUIRE(bridge.playlist_delete(id, "MCP").error().code == ErrorCode::NotFound);
+    undo();
+    REQUIRE(paths(id) == file + " /v/b.mkv ");
+    REQUIRE(bridge.playlist_restore(id));  // it is back already
+    REQUIRE(bridge.playlist_delete(id, "MCP"));
+    REQUIRE(bridge.playlist_restore(id));
+    REQUIRE(store->get(id)->name == "Again");
+    for (const char* none : {"nope", "../../x", "00000000000000000000000000000000"}) {
+        REQUIRE(bridge.playlist_restore(none).error().code == ErrorCode::NotFound);
+        REQUIRE(bridge.playlist_add(none, {{file, "A"}}).error().code == ErrorCode::NotFound);
+        REQUIRE(bridge.playlist_rename(none, "x").error().code == ErrorCode::NotFound);
+    }
+
+    // All or nothing at the limit.
+    REQUIRE(bridge.playlist_add(id, std::vector<plugin::QueueEntry>(kMaxPlaylistEntries, {"/v/c.mkv", "C"})).error().code == ErrorCode::NotNow);
+    REQUIRE(store->get(id)->entries.size() == 2);
+}
+
+TEST_CASE("Playlists: plugins can't change one of a newer mpvx", "[plugin][playlists]") {
+    test::TempDir tmp("plugin_playlist_newer");
+    Playlist newer;
+    newer.id = "0123456789abcdef0123456789abcdef";
+    newer.name = "Newer";
+    newer.version = kPlaylistFormatVersion + 1;
+    std::filesystem::create_directories(tmp.path / "playlists");
+    std::ofstream(tmp.path / "playlists" / (newer.id + ".tsv")) << serialize_playlist(newer);
+    const auto store = std::make_shared<PlaylistStore>(PlaylistStore::Options{.dir = tmp.path / "playlists", .post = {}, .now_ms = {}});
+    plugin::AppBridge bridge;
+    app::bridge_playlists(bridge, store);
+    REQUIRE(bridge.playlists().at(0).read_only);
+    REQUIRE(bridge.playlist_add(newer.id, {{"/v/a.mkv", "A"}}).error().code == ErrorCode::NotNow);
+    REQUIRE(bridge.playlist_rename(newer.id, "x").error().code == ErrorCode::NotNow);
+    REQUIRE(bridge.playlist_delete(newer.id, "MCP").error().code == ErrorCode::NotNow);
+    REQUIRE(store->get(newer.id));
 }
 
 // --- Command line -------------------------------------------------------------------------------

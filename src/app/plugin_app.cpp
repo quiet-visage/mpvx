@@ -61,7 +61,11 @@ void PluginApp::start() {
                                .queue_edited = [w] { if (w->actions.queue_edited) w->actions.queue_edited(); }},
                  on_gui);
     bridge_library(bridge, parts_.library);
-    bridge_playlists(bridge, parts_.playlists);
+    bridge_playlists(bridge, parts_.playlists, [w](std::string text, std::function<void()> undo) {
+        on_gui([w, text = std::move(text), undo = std::move(undo)] {
+            if (w->toast) w->toast(text, "Undo", undo);
+        });
+    });
     sources_->bridge(bridge);
     bridge.metered = [] { return platform::network_metered(); };
     // A folder whose plugin wasn't known until now, because config.toml came from another computer for example.

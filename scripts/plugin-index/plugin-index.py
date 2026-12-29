@@ -26,7 +26,8 @@ PLATFORMS = ("linux-x86_64", "linux-aarch64", "any")
 # The same names as in src/plugin/manifest.cpp.
 PERMISSIONS = {
     "player.observe", "player.paths", "player.control", "player.open_uri", "player.ytdl", "player.read_file",
-    "player.add_subtitles", "library.read", "library.provide", "network", "secrets", "sign_in", "notifications",
+    "player.add_subtitles", "library.read", "playlists.write", "library.provide", "network", "secrets", "sign_in",
+    "notifications",
 }
 OFFICIAL_PERMISSIONS = PERMISSIONS | {"browser_cookies"}
 ID = re.compile(r"(?!mpvx)[a-z][a-z0-9-]{1,31}")

@@ -163,7 +163,7 @@ TEST_CASE("MCP: an assistant searches, plays, seeks and queues", "[.mcp]") {
     const std::string url = "https://github.com/quiet-visage/mpvx-plugin-mcp/releases/download/v0.2.0/mcp-0.2.0-linux-x86_64.tar.gz";
     github.set(url, {200, bytes, {}});
     github.set_index(std::format(
-        R"({{"index":1,"serial":1,"expires":"2100-01-01T00:00:00Z","plugins":[{{"id":"mcp","name":"MCP","description":"d","repo":"quiet-visage/mpvx-plugin-mcp","official":true,"versions":[{{"version":"0.2.0","protocol":1,"min_mpvx":"0.1.0","permissions":["player.observe","player.control","library.read"],"assets":{{"linux-x86_64":{{"url":"{}","size":{},"sha256":"{}"}}}}}}],"revoked":[]}}]}})",
+        R"({{"index":1,"serial":1,"expires":"2100-01-01T00:00:00Z","plugins":[{{"id":"mcp","name":"MCP","description":"d","repo":"quiet-visage/mpvx-plugin-mcp","official":true,"versions":[{{"version":"0.2.0","protocol":1,"min_mpvx":"0.1.0","permissions":["player.observe","player.control","library.read","playlists.write"],"assets":{{"linux-x86_64":{{"url":"{}","size":{},"sha256":"{}"}}}}}}],"revoked":[]}}]}})",
         url, bytes.size(), sha256_hex(bytes)));
 
     plugin::HostOptions options;
@@ -277,6 +277,28 @@ TEST_CASE("MCP: an assistant searches, plays, seeks and queues", "[.mcp]") {
         REQUIRE(queue->size() == 2);  // without the one that is gone
         REQUIRE(client.tool("previous").contains("Done."));
         REQUIRE(plays("Alpha"));
+
+        // Changing playlists.
+        const std::string saved = client.tool("save_queue_as_playlist", R"({"name":"Saved"})");
+        INFO(saved);
+        REQUIRE(saved.contains(R"("added":2)"));
+        const std::string copy = text_of(saved, "playlist");
+        const auto titles = [&] {
+            std::string out;
+            for (const PlaylistEntry& e : playlists->get(copy)->entries) out += fs::path(e.path).stem().string() + " ";
+            return out;
+        };
+        REQUIRE(titles() == "Alpha Beta ");
+        REQUIRE(client.tool("add_to_playlist", std::format(R"({{"playlist":"{}","items":["{}"]}})", copy, strange_id)).contains(R"("added":1)"));
+        REQUIRE(client.tool("move_in_playlist", std::format(R"({{"playlist":"{}","index":1,"item":"{}","to":0}})", copy, beta)).contains("Done."));
+        REQUIRE(client.tool("remove_from_playlist", std::format(R"({{"playlist":"{}","index":2,"item":"{}"}})", copy, strange_id)).contains("Done."));
+        REQUIRE(titles() == "Beta Alpha ");
+        REQUIRE(client.tool("rename_playlist", std::format(R"({{"playlist":"{}","name":"Other"}})", copy)).contains("Done."));
+        REQUIRE(playlists->get(copy)->name == "Other");
+        REQUIRE(client.tool("delete_playlist", std::format(R"({{"playlist":"{}"}})", copy)).contains("Done."));
+        REQUIRE_FALSE(playlists->get(copy));
+        REQUIRE(client.tool("restore_playlist", std::format(R"({{"playlist":"{}"}})", copy)).contains("Done."));
+        REQUIRE(titles() == "Beta Alpha ");
 
         // mpvx closes.
         player->set_media_observer({});

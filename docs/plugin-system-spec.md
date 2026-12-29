@@ -445,6 +445,7 @@ A plugin can add `data.user_message` (plain text, up to 300 characters; **[H-13]
 | ← | `library.search {query, cursor?, limit}`, `library.list {folder?, cursor?, limit}`, `library.continue_watching {cursor?, limit}` |
 | ← | `queue.get`; with `player.control`, also `queue.add {item, next?}`, `queue.remove`, `queue.clear`, **[I-86]** `queue.play {index, item}` |
 | ← | **[I-87]** `playlists.list`, `playlists.get {playlist, cursor?, limit}`; with `player.control`, also `playlists.play {playlist, index?, item?}` |
+| ← | **[I-89]** With `playlists.write`: `playlists.create {name, items?}`, `playlists.add {playlist, items}`, `playlists.remove {playlist, index, item}`, `playlists.move {playlist, index, item, to}`, `playlists.rename {playlist, name}`, `playlists.delete {playlist}`, `playlists.restore {playlist}` |
 | → | `library.changed` (event) |
 
 Items carry an opaque `item` ID: a hash of the history key with a random per-installation salt. It doesn't reveal the path, and it stays the same between sessions.
@@ -603,6 +604,7 @@ The consent dialog shows the text in the last column.
 | `player.add_subtitles` | `player.add_subtitles` (§10.7) | Add subtitles to videos |
 | ~~`discord`~~ | ~~The Discord relay (§10.8)~~ | ~~Talk to the Discord app on this computer~~ **[H-47]** Removed |
 | `library.read` | Search, lists, Continue Watching, **[I-87]** playlists | See your library, playlists and watch history |
+| **[I-89]** `playlists.write` | Changing playlists; needs `library.read` too | Create, change and delete your playlists |
 | `library.provide` | Its own library folders and streams | Add its own videos to your library, loaded from *host names* **[H-21]** |
 | `network` | Outgoing and local connections, including `127.0.0.1` | **Use the internet, your local network and services on this computer** |
 | `secrets` | Its own entries in the keyring | Store passwords for itself |
@@ -1247,6 +1249,7 @@ The client is configured with a command that doesn't change between versions:
 | `search_library`, `list_folder`, `continue_watching` | `library.*` |
 | `play_item`, `queue_item`, `queue_items`, `get_queue`, `play_queue_item`, `remove_from_queue`, `clear_queue` | `player.open {item}`, `queue.*` |
 | `list_playlists`, `get_playlist`, `play_playlist` | `playlists.*` |
+| `create_playlist`, `save_queue_as_playlist`, `add_to_playlist`, `remove_from_playlist`, `move_in_playlist`, `rename_playlist`, `delete_playlist`, `restore_playlist` | `playlists.*`, with `playlists.write` |
 
 ### 14.3 Safety
 
@@ -1819,6 +1822,10 @@ These add to §18. "Source" names the section that decides, or *new* if the beha
 | E-96 | Queue | `queue.play` where `index` and `item` don't match; the current entry | `stale`; it goes on | I-86 |
 | E-97 | Queue | `queue.clear` while the list of the folder is still being made | The list is dropped | I-88 |
 | E-98 | Playlists | `playlists.play` of a video whose file is gone; nothing can be played; a playlist that was deleted | `not_found` | I-87 |
+| E-99 | Playlists | `playlists.remove` or `playlists.move` where `index` and `item` don't match | `stale` | I-89 |
+| E-100 | Playlists | `playlists.create` or `playlists.add` with an unknown item or a folder; more than 10 000 videos in a playlist | `not_found`; `not_now`. Nothing is added. | I-89 |
+| E-101 | Playlists | Changing a playlist of a newer format | `not_now` | [Playlists & Queue Spec §5.2](playlists-queue-spec.md) |
+| E-102 | Playlists | `playlists.restore` after the user's **Undo**; of an unknown or purged playlist | Nothing happens; `not_found` | I-89 |
 
 ---
 
@@ -2227,10 +2234,18 @@ struct ItemsResult { List<Item> items; Opt<Str> cursor; };           // no curso
 struct QueueResult { List<Item> items; Opt<int> current; };
 struct QueueAddParams { Str item; Opt<bool> next; };
 struct QueueRemoveParams { int index; Str item; };                   // both must match; also of queue.play
-struct PlaylistInfo { Str playlist, name; std::uint64_t count; };
+struct PlaylistInfo { Str playlist, name; std::uint64_t count; Opt<bool> read_only; };
 struct PlaylistsResult { List<PlaylistInfo> playlists; };            // the last changed first
 struct PlaylistGetParams { Str playlist; Opt<Str> cursor; Opt<int> limit; };
 struct PlaylistPlayParams { Str playlist; Opt<int> index; Opt<Str> item; };  // both or neither; both must match
+struct PlaylistCreateParams { Str name; Opt<List<Str>> items; };
+struct PlaylistCreateResult { Str playlist; std::uint64_t added; };
+struct PlaylistAddParams { Str playlist; List<Str> items; };
+struct PlaylistAddResult { std::uint64_t added; };
+struct PlaylistRemoveParams { Str playlist; int index; Str item; };  // an entry; both must match
+struct PlaylistMoveParams { Str playlist; int index; Str item; int to; };
+struct PlaylistRenameParams { Str playlist, name; };
+struct PlaylistIdParams { Str playlist; };                           // of playlists.delete and playlists.restore
 
 // Providing a source
 struct HttpSource { Str url; std::map<Str, Str> headers; Opt<double> expires_in_s; };
@@ -2474,7 +2489,8 @@ Where the code differs from the text above, this section is right.
 | I-84 | §13, §16, §20 | `mpvx-plugin-gdrive` takes the SDK from mpvx's source at a pinned commit. Its tests that need the real host are in its own repository and are built with mpvx's option `MPVX_PLUGIN_SOURCE`, which works for any plugin written in C++. `mpvx_secrets` is a part of `mpvx_plugin` again. | mpvx has no code for Google's service, apart from what old libraries and accounts need: the rule for `gdrive://` addresses, `legacy_drive.cpp`, and the copy of the old settings. |
 | I-85 | §10.2 | The sign-in dialog shows the page's link with **Copy link**. If `xdg-open` fails within 10 s, mpvx asks the desktop portal (`OpenURI`) to open a web address. | In a container such as Toolbx, `xdg-open` finds no browser, but the portal opens the host's. Nothing tells mpvx whether a page has really opened, so the link is always there. |
 | I-86 | §5.6 | After `player.stop`, `player.play`, `player.next` and `player.previous` go on with the queue. With `load` they still need an open file. `player.next` and `player.previous` say so if there is no such entry. `queue.play` goes to an entry and keeps the queue, and `player.chapters` lists all chapters. | Stop keeps the queue, but a plugin had no way back to it: only `player.open`, which replaces it. At the end of the queue, a plugin was told that all went well. |
-| I-87 | §5.6, §7.2 | Plugins with `library.read` see the playlists, and with `player.control` they can play one. IDs of playlists are random, so they are given as they are. Changing a playlist isn't possible: that needs a permission of its own. | Playing a playlist changes only the queue. Editing one changes what the user keeps, and "Control playback" doesn't say that. |
+| I-87 | §5.6, §7.2 | Plugins with `library.read` see the playlists, and with `player.control` they can play one. IDs of playlists are random, so they are given as they are. Changing one needs a permission of its own (I-89). | Playing a playlist changes only the queue. Editing one changes what the user keeps, and "Control playback" doesn't say that. |
 | I-88 | §5.6 | `queue.clear` ends a provisional queue, also if it has only the current entry. `player.open` gives the queue the title of the item. | The list of the folder arrived a moment later and filled the queue again. Without that list, the entry had no title. |
+| I-89 | §5.6, §7.2 | Changing playlists has its own permission, `playlists.write`. A plugin names an entry by position and item, so a change by the user in between is noticed. When a plugin deletes a playlist, mpvx shows a message with **Undo**, as for the user's own; the plugin can restore it as well. | Playlists are kept, unlike the queue, so "Control playback" and "See your library" don't cover it. An older mpvx blocks a plugin with this permission (§4.2), so the list must give the right `min_mpvx`. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.

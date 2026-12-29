@@ -94,11 +94,12 @@ struct Method {
 [[nodiscard]] std::span<const Method> plugin_methods();
 [[nodiscard]] std::span<const Method> player_methods();
 [[nodiscard]] std::span<const Method> library_methods();
+[[nodiscard]] std::span<const Method> playlist_methods();  // that change them
 [[nodiscard]] std::span<const Method> media_methods();
 [[nodiscard]] std::span<const Method> source_methods();
 [[nodiscard]] std::span<const Method> ui_methods();
 [[nodiscard]] std::span<const Method> account_methods();
-[[nodiscard]] std::array<std::span<const Method>, 7> all_methods();  // every group above
+[[nodiscard]] std::array<std::span<const Method>, 8> all_methods();  // every group above
 [[nodiscard]] const Method* find_method(std::string_view name) noexcept;
 
 // Looks the method up, checks the permissions and runs it.

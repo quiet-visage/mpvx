@@ -104,7 +104,9 @@ void continue_watching(ApiContext& c, Call call) {
 
 void playlists_list(ApiContext& c, Call call) {
     wire::PlaylistsResult r;
-    for (PlaylistInfo& p : c.app.playlists()) r.playlists.push_back({std::move(p.id), std::move(p.name), p.count});
+    for (PlaylistInfo& p : c.app.playlists()) {
+        r.playlists.push_back({std::move(p.id), std::move(p.name), p.count, p.read_only ? std::optional(true) : std::nullopt});
+    }
     call.reply(wire::encode(r));
 }
 

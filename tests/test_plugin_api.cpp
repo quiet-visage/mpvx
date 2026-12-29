@@ -70,7 +70,7 @@ struct FakeApp {
     std::vector<PlaylistInfo> playlists;
     YtdlData ytdl;
     std::map<std::string, WatchInfo> watched;
-    Result<void> queue_answer;
+    Result<void> queue_answer, edit_answer;
     AppBridge bridge;
     PlayerWatch watch;
     ItemIds items{"salt"};
@@ -163,6 +163,22 @@ struct FakeApp {
             log(std::format("playlist {} {}{}", p.name, start, paths));
             a(queue_answer);
         };
+        const auto edit = [this, log](std::string what) { log(std::move(what)); return edit_answer; };
+        bridge.playlist_create = [this, edit](const std::string& name) -> Result<std::string> {
+            if (const auto r = edit("create " + name); !r) return std::unexpected(r.error());
+            return "new";
+        };
+        bridge.playlist_add = [edit](const std::string& id, const std::vector<QueueEntry>& entries) -> Result<std::size_t> {
+            std::string what = "add to " + id;
+            for (const auto& e : entries) what += std::format(" {}={}", e.path, e.title);
+            if (const auto r = edit(what); !r) return std::unexpected(r.error());
+            return entries.size();
+        };
+        bridge.playlist_remove = [edit](const PlaylistPlace& p) { return edit(std::format("take {} {} {}", p.playlist, p.index, p.path)); };
+        bridge.playlist_move = [edit](const PlaylistPlace& p, std::size_t to) { return edit(std::format("move {} {} {} {}", p.playlist, p.index, p.path, to)); };
+        bridge.playlist_rename = [edit](const std::string& id, const std::string& name) { return edit(std::format("rename {} {}", id, name)); };
+        bridge.playlist_delete = [edit](const std::string& id, const std::string& by) { return edit(std::format("delete {} by {}", id, by)); };
+        bridge.playlist_restore = [edit](const std::string& id) { return edit("restore " + id); };
         bridge.queue_clear = [this, log](AppBridge::Answer a) { log("clear"); a(queue_answer); };
     }
     ~FakeApp() { loop.stop(); }  // sign_in ends its timers without it
@@ -259,8 +275,8 @@ TEST_CASE("API: every method is refused without each of its permissions", "[plug
             REQUIRE((with || with.error().code != ErrorCode::PermissionDenied));
         }
     }
-    REQUIRE(names.size() == 46);
-    REQUIRE(checked == 42);
+    REQUIRE(names.size() == 53);
+    REQUIRE(checked == 56);
     REQUIRE(app.error("player.fly", "{}", std::vector<Permission>{}) == ErrorCode::MethodNotFound);  // E-19
 }
 
@@ -457,6 +473,37 @@ TEST_CASE("API: playlists are listed and played", "[plugin][api][library]") {
     app.library.entries.resize(1);
     REQUIRE(app.error("playlists.play", R"({"playlist":"p1"})") == ErrorCode::NotFound);
     REQUIRE(app.done.size() == 2);
+}
+
+TEST_CASE("API: playlists are changed", "[plugin][api][library]") {
+    FakeApp app;
+    const std::string a = app.items.id_for({"/v/a.mkv", "A"}), b = app.items.id_for({"/v/b.mkv", "B"}), folder = app.items.id_for({"/v", "V", true});
+    REQUIRE(*app.ask("playlists.create", R"({"name":"Empty"})") == R"({"playlist":"new","added":0})");
+    REQUIRE(*app.ask("playlists.create", std::format(R"({{"name":"Two","items":["{}","{}"]}})", a, b)) == R"({"playlist":"new","added":2})");
+    REQUIRE(*app.ask("playlists.add", std::format(R"({{"playlist":"p","items":["{}"]}})", b)) == R"({"added":1})");
+    REQUIRE(app.ask("playlists.remove", std::format(R"({{"playlist":"p","index":3,"item":"{}"}})", a)) == Json("null"));
+    REQUIRE(app.ask("playlists.move", std::format(R"({{"playlist":"p","index":3,"item":"{}","to":0}})", a)));
+    REQUIRE(app.ask("playlists.rename", R"({"playlist":"p","name":"Other"})"));
+    REQUIRE(app.ask("playlists.delete", R"({"playlist":"p"})"));
+    REQUIRE(app.ask("playlists.restore", R"({"playlist":"p"})"));
+    REQUIRE(app.done == std::vector<std::string>{"create Empty", "create Two", "add to new /v/a.mkv=A /v/b.mkv=B", "add to p /v/b.mkv=B", "take p 3 /v/a.mkv",
+                                                 "move p 3 /v/a.mkv 0", "rename p Other", "delete p by Foo", "restore p"});
+
+    // Nothing is made or added if one of the videos is unknown.
+    app.done.clear();
+    for (const std::string& bad : {folder, std::string("nope")}) {
+        REQUIRE(app.error("playlists.create", std::format(R"({{"name":"X","items":["{}","{}"]}})", a, bad)) == ErrorCode::NotFound);
+        REQUIRE(app.error("playlists.add", std::format(R"({{"playlist":"p","items":["{}","{}"]}})", a, bad)) == ErrorCode::NotFound);
+    }
+    REQUIRE(app.error("playlists.add", R"({"playlist":"p","items":[]})") == ErrorCode::InvalidParams);
+    REQUIRE(app.error("playlists.remove", R"({"playlist":"p","index":0,"item":"nope"})") == ErrorCode::Stale);
+    REQUIRE(app.error("playlists.remove", std::format(R"({{"playlist":"p","index":-1,"item":"{}"}})", a)) == ErrorCode::InvalidParams);
+    REQUIRE(app.error("playlists.move", std::format(R"({{"playlist":"p","index":0,"item":"{}","to":-1}})", a)) == ErrorCode::InvalidParams);
+    REQUIRE(app.done.empty());
+    app.edit_answer = fail(ErrorCode::NotNow, "It can't be changed.");
+    for (const auto m : {"playlists.rename", "playlists.delete", "playlists.restore"}) REQUIRE(app.error(m, R"({"playlist":"p","name":"x"})") == ErrorCode::NotNow);
+    // Reading them and controlling the player aren't enough.
+    REQUIRE(app.error("playlists.delete", R"({"playlist":"p"})", std::vector{Permission::LibraryRead, Permission::PlayerControl}) == ErrorCode::PermissionDenied);
 }
 
 TEST_CASE("Item IDs: the same video has one ID, which depends on the installation", "[plugin][api]") {

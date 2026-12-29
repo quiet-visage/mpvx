@@ -48,6 +48,7 @@ struct QueueRemoveParams {  // also of queue.play
 struct PlaylistInfo {
     std::string playlist, name;
     std::uint64_t count{0};
+    std::optional<bool> read_only;  // true: written by a newer mpvx, so it can't be changed; absent otherwise
 };
 struct PlaylistsResult {  // the last changed first
     std::vector<PlaylistInfo> playlists;
@@ -61,6 +62,39 @@ struct PlaylistPlayParams {
     std::string playlist;
     std::optional<int> index;  // in the playlist; absent = the first one that can be played
     std::optional<std::string> item;  // with `index`: both must match
+};
+// Changes, with the permission playlists.write
+struct PlaylistCreateParams {
+    std::string name;
+    std::optional<std::vector<std::string>> items;
+};
+struct PlaylistCreateResult {
+    std::string playlist;
+    std::uint64_t added{0};
+};
+struct PlaylistAddParams {
+    std::string playlist;
+    std::vector<std::string> items;
+};
+struct PlaylistAddResult {
+    std::uint64_t added{0};
+};
+struct PlaylistRemoveParams {  // an entry, not the playlist
+    std::string playlist;
+    int index{0};
+    std::string item;  // both must match
+};
+struct PlaylistMoveParams {
+    std::string playlist;
+    int index{0};
+    std::string item;  // both must match
+    int to{0};         // its index afterwards; behind the end = the last one
+};
+struct PlaylistRenameParams {
+    std::string playlist, name;
+};
+struct PlaylistIdParams {  // of playlists.delete and playlists.restore
+    std::string playlist;
 };
 
 } // namespace mpvx::plugin::wire

@@ -69,6 +69,7 @@ constexpr auto kPermissionNames = std::to_array<std::pair<Permission, std::strin
     {Permission::PlayerReadFile, "player.read_file"},
     {Permission::PlayerAddSubtitles, "player.add_subtitles"},
     {Permission::LibraryRead, "library.read"},
+    {Permission::PlaylistsWrite, "playlists.write"},
     {Permission::LibraryProvide, "library.provide"},
     {Permission::Network, "network"},
     {Permission::Secrets, "secrets"},

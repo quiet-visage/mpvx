@@ -84,6 +84,7 @@ enum class Permission : uint8_t {  // §7.2
     PlayerReadFile,
     PlayerAddSubtitles,
     LibraryRead,
+    PlaylistsWrite,
     LibraryProvide,
     Network,
     Secrets,
@@ -292,6 +293,12 @@ struct QueueView {
 struct PlaylistInfo {
     std::string id, name;
     std::size_t count{0};
+    bool read_only{false};  // written by a newer mpvx
+};
+struct PlaylistPlace {  // an entry: both must match
+    std::string playlist;
+    std::size_t index{0};
+    std::string path;
 };
 struct YtdlData {
     std::string json, format;  // "" if yt-dlp didn't open the current file
@@ -306,7 +313,7 @@ struct NewSubtitles {
 };
 
 // What plugins can see and do in the app. PluginHost calls these on its own thread, so none of
-// them may block, except watch_info, library and open_media, which are called on worker threads.
+// them may block, except watch_info, library, open_media and playlist_*, which are called on worker threads.
 // An `answer` is called exactly once, on any thread. Paths can be addresses.
 struct AppBridge {
     using Answer = std::function<void(Result<void>)>;
@@ -329,6 +336,14 @@ struct AppBridge {
     std::function<void(std::optional<std::size_t> index, std::string path, Answer answer)> queue_play;
     std::function<std::vector<PlaylistInfo>()> playlists;  // the last changed first
     std::function<void(PlaylistInfo playlist, std::vector<QueueEntry> entries, std::size_t start, Answer answer)> play_playlist;
+    // Changes to playlists, as the user makes them. Nothing changes if one fails.
+    std::function<Result<std::string>(const std::string& name)> playlist_create;                                      // returns its ID
+    std::function<Result<std::size_t>(const std::string& id, const std::vector<QueueEntry>& entries)> playlist_add;  // at the end; returns how many
+    std::function<Result<void>(const PlaylistPlace& entry)> playlist_remove;
+    std::function<Result<void>(const PlaylistPlace& entry, std::size_t to)> playlist_move;
+    std::function<Result<void>(const std::string& id, const std::string& name)> playlist_rename;
+    std::function<Result<void>(const std::string& id, const std::string& plugin)> playlist_delete;  // the plugin's name, for the message
+    std::function<Result<void>(const std::string& id)> playlist_restore;
     std::function<WatchInfo(const std::string& path)> watch_info;
     std::function<LibraryPage(const LibraryQuery&)> library;
     std::function<Result<std::shared_ptr<RangeReader>>(const std::string& path)> open_media;  // to read the open file

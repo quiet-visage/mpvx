@@ -29,7 +29,7 @@ public:
         std::shared_ptr<Player> player;
         std::shared_ptr<LibraryService> library;
         std::shared_ptr<PlaybackQueue> queue;
-        std::shared_ptr<const PlaylistStore> playlists;
+        std::shared_ptr<PlaylistStore> playlists;
         std::shared_ptr<ConfigStore> config;
         plugin::HostOptions options;
         std::function<std::string()> default_root;

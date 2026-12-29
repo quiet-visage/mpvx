@@ -287,6 +287,7 @@ if(MPVX_ENABLE_PLUGINS)
         src/plugin/api.cpp
         src/plugin/api_account.cpp
         src/plugin/api_library.cpp
+        src/plugin/api_playlists.cpp
         src/plugin/api_media.cpp
         src/plugin/api_player.cpp
         src/plugin/api_source.cpp

@@ -59,6 +59,13 @@ constexpr std::size_t kMaxLogLine = 2000;  // characters
     fill(app.queue_play, [](std::optional<std::size_t>, std::string, AppBridge::Answer answer) { answer(fail(ErrorCode::NotNow, "Nothing is open.")); });
     fill(app.playlists, [] { return std::vector<PlaylistInfo>{}; });
     fill(app.play_playlist, [](PlaylistInfo, std::vector<QueueEntry>, std::size_t, AppBridge::Answer answer) { answer(fail(ErrorCode::NotNow, "There is no queue.")); });
+    fill(app.playlist_create, [](const std::string&) -> Result<std::string> { return fail(ErrorCode::NotNow, "There are no playlists."); });
+    fill(app.playlist_add, [](const std::string&, const std::vector<QueueEntry>&) -> Result<std::size_t> { return fail(ErrorCode::NotNow, "There are no playlists."); });
+    fill(app.playlist_remove, [](const PlaylistPlace&) -> Result<void> { return fail(ErrorCode::NotNow, "There are no playlists."); });
+    fill(app.playlist_move, [](const PlaylistPlace&, std::size_t) -> Result<void> { return fail(ErrorCode::NotNow, "There are no playlists."); });
+    fill(app.playlist_rename, [](const std::string&, const std::string&) -> Result<void> { return fail(ErrorCode::NotNow, "There are no playlists."); });
+    fill(app.playlist_delete, [](const std::string&, const std::string&) -> Result<void> { return fail(ErrorCode::NotNow, "There are no playlists."); });
+    fill(app.playlist_restore, [](const std::string&) -> Result<void> { return fail(ErrorCode::NotNow, "There are no playlists."); });
     fill(app.watch_info, [](const std::string&) { return WatchInfo{}; });
     fill(app.library, [](const LibraryQuery&) { return LibraryPage{}; });
     fill(app.open_media, [](const std::string&) -> Result<std::shared_ptr<RangeReader>> { return fail(ErrorCode::Unavailable, "The video can't be read."); });

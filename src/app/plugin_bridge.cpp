@@ -1,8 +1,12 @@
 #include "app/plugin_bridge.hpp"
 
+#include <cstddef>
+#include <filesystem>
+#include <format>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -43,11 +47,106 @@ void bridge_library(plugin::AppBridge& bridge, const std::shared_ptr<LibraryServ
     };
 }
 
-void bridge_playlists(plugin::AppBridge& bridge, const std::shared_ptr<const PlaylistStore>& store) {
+namespace {
+
+// The playlist, if plugins may change it.
+[[nodiscard]] plugin::Result<Playlist> editable(const PlaylistStore& store, const std::string& id) {
+    auto playlist = store.get(id);
+    if (!playlist) return plugin::fail(plugin::ErrorCode::NotFound, "There is no such playlist.");
+    if (store.read_only(id)) return plugin::fail(plugin::ErrorCode::NotNow, "This playlist was made by a newer version of mpvx, so it can't be changed.");
+    return std::move(*playlist);
+}
+
+// The ID of an entry that is still where the plugin saw it.
+[[nodiscard]] plugin::Result<std::string> entry_at(const PlaylistStore& store, const plugin::PlaylistPlace& place) {
+    const auto playlist = editable(store, place.playlist);
+    if (!playlist) return std::unexpected(playlist.error());
+    // By key, because one video can have several addresses.
+    if (place.index >= playlist->entries.size() ||
+        LibraryService::history_key_for(playlist->entries[place.index].path) != LibraryService::history_key_for(place.path)) {
+        return plugin::fail(plugin::ErrorCode::Stale, "The playlist has changed.");
+    }
+    return playlist->entries[place.index].id;
+}
+
+// The store says only that it didn't work: somebody else was faster.
+[[nodiscard]] plugin::Result<void> done(bool ok) {
+    if (!ok) return plugin::fail(plugin::ErrorCode::Stale, "The playlist has changed.");
+    return {};
+}
+
+[[nodiscard]] plugin::Result<std::string> playlist_name(const std::string& name) {
+    auto clean = normalize_playlist_name(name);
+    if (!clean) return plugin::fail(plugin::ErrorCode::InvalidParams, std::format("The name of a playlist is one line of 1 to {} characters.", kMaxPlaylistNameChars));
+    return std::move(*clean);
+}
+
+} // namespace
+
+void bridge_playlists(plugin::AppBridge& bridge, const std::shared_ptr<PlaylistStore>& store, PlaylistDeleted deleted) {
+    using plugin::ErrorCode;
+    using plugin::Result;
     bridge.playlists = [store] {
         std::vector<plugin::PlaylistInfo> out;
-        for (PlaylistSummary& p : store->list_by_changed()) out.push_back({std::move(p.id), std::move(p.name), p.count});
+        for (PlaylistSummary& p : store->list_by_changed()) out.push_back({std::move(p.id), std::move(p.name), p.count, p.read_only});
         return out;
+    };
+    bridge.playlist_create = [store](const std::string& name) -> Result<std::string> {
+        const auto clean = playlist_name(name);
+        if (!clean) return std::unexpected(clean.error());
+        auto id = store->create(*clean);
+        if (!id) return plugin::fail(ErrorCode::NotNow, "There are too many playlists.");
+        return std::move(*id);
+    };
+    bridge.playlist_add = [store, info = bridge.watch_info](const std::string& id, const std::vector<plugin::QueueEntry>& videos) -> Result<std::size_t> {
+        const auto playlist = editable(*store, id);
+        if (!playlist) return std::unexpected(playlist.error());
+        if (playlist->entries.size() + videos.size() > kMaxPlaylistEntries) {
+            return plugin::fail(ErrorCode::NotNow, std::format("A playlist has at most {} videos.", kMaxPlaylistEntries));
+        }
+        std::vector<PlaylistEntry> entries;
+        entries.reserve(videos.size());
+        for (const plugin::QueueEntry& v : videos) {
+            PlaylistEntry e;
+            e.path = v.path;
+            e.key = LibraryService::history_key_for(v.path);
+            e.title = v.title;
+            if (info) e.duration_sec = info(v.path).duration;
+            if (v.path.starts_with('/')) {  // to find the file again if it is moved
+                std::error_code error;
+                if (const auto size = std::filesystem::file_size(v.path, error); !error) e.size = size;
+            }
+            entries.push_back(std::move(e));
+        }
+        const std::size_t added = store->add_all(id, std::move(entries));
+        if (added == 0) return plugin::fail(ErrorCode::NotNow, "The videos can't be added to this playlist.");
+        return added;
+    };
+    bridge.playlist_remove = [store](const plugin::PlaylistPlace& place) -> Result<void> {
+        const auto entry = entry_at(*store, place);
+        return entry ? done(store->remove_entry(place.playlist, *entry)) : std::unexpected(entry.error());
+    };
+    bridge.playlist_move = [store](const plugin::PlaylistPlace& place, std::size_t to) -> Result<void> {
+        const auto entry = entry_at(*store, place);
+        return entry ? done(store->move_entry(place.playlist, *entry, to)) : std::unexpected(entry.error());
+    };
+    bridge.playlist_rename = [store](const std::string& id, const std::string& name) -> Result<void> {
+        const auto clean = playlist_name(name);
+        if (!clean) return std::unexpected(clean.error());
+        if (const auto playlist = editable(*store, id); !playlist) return std::unexpected(playlist.error());
+        return done(store->rename(id, *clean));
+    };
+    bridge.playlist_delete = [store, deleted = std::move(deleted)](const std::string& id, const std::string& by) -> Result<void> {
+        const auto playlist = editable(*store, id);
+        if (!playlist) return std::unexpected(playlist.error());
+        if (!store->remove(id)) return plugin::fail(ErrorCode::Unavailable, "The playlist can't be deleted.");
+        if (deleted) deleted(std::format("{} deleted the playlist {}", by, playlist->name), [store, id] { (void)store->restore(id); });
+        return {};
+    };
+    bridge.playlist_restore = [store](const std::string& id) -> Result<void> {
+        if (store->get(id)) return {};  // the user was faster
+        if (!store->restore(id)) return plugin::fail(ErrorCode::NotFound, "There is no such deleted playlist.");
+        return {};
     };
 }
 

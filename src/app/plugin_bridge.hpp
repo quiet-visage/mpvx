@@ -23,7 +23,9 @@ void bridge_player(plugin::AppBridge& bridge, const std::shared_ptr<Player>& pla
 // The library, the watch history, and reading the open file.
 void bridge_library(plugin::AppBridge& bridge, const std::shared_ptr<LibraryService>& library);
 
-void bridge_playlists(plugin::AppBridge& bridge, const std::shared_ptr<const PlaylistStore>& store);
+// `deleted`: a plugin deleted a playlist. Shows the text, with a button that calls `undo`. Any thread.
+using PlaylistDeleted = std::function<void(std::string text, std::function<void()> undo)>;
+void bridge_playlists(plugin::AppBridge& bridge, const std::shared_ptr<PlaylistStore>& store, PlaylistDeleted deleted = {});
 
 // Where the user's plugins are, and what config.toml says about them.
 void use_profile(plugin::HostOptions& options, const platform::AppDirs& dirs, const ConfigStore& config);

@@ -38,8 +38,8 @@ std::span<const Method> plugin_methods() {
     return methods;
 }
 
-std::array<std::span<const Method>, 7> all_methods() {
-    return {plugin_methods(), player_methods(), library_methods(), media_methods(), source_methods(), ui_methods(), account_methods()};
+std::array<std::span<const Method>, 8> all_methods() {
+    return {plugin_methods(), player_methods(), library_methods(), playlist_methods(), media_methods(), source_methods(), ui_methods(), account_methods()};
 }
 
 const Method* find_method(std::string_view name) noexcept {
