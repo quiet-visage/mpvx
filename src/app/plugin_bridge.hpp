@@ -21,7 +21,8 @@ namespace mpvx::app {
 void bridge_player(plugin::AppBridge& bridge, const std::shared_ptr<Player>& player);
 
 // The library, the watch history, and reading the open file.
-void bridge_library(plugin::AppBridge& bridge, const std::shared_ptr<LibraryService>& library);
+// `marking`: a plugin is about to mark this video as watched or not. Any thread.
+void bridge_library(plugin::AppBridge& bridge, const std::shared_ptr<LibraryService>& library, std::function<void(const std::string& path)> marking = {});
 
 // `deleted`: a plugin deleted a playlist. Shows the text, with a button that calls `undo`. Any thread.
 using PlaylistDeleted = std::function<void(std::string text, std::function<void()> undo)>;

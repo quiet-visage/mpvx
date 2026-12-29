@@ -49,6 +49,17 @@ const Method* find_method(std::string_view name) noexcept {
     return nullptr;
 }
 
+Result<std::vector<QueueEntry>> find_videos(const ItemIds& items, const std::vector<std::string>& ids) {
+    std::vector<QueueEntry> out;
+    out.reserve(ids.size());
+    for (const std::string& id : ids) {
+        auto item = items.find(id);
+        if (!item || item->folder) return fail(ErrorCode::NotFound, std::format("There is no video \"{}\".", id.substr(0, 64)));
+        out.push_back({std::move(item->path), std::move(item->title)});
+    }
+    return out;
+}
+
 void dispatch(ApiContext& context, std::string_view method, Call call) {
     const Method* m = find_method(method);
     if (!m) return call.reply(fail(ErrorCode::MethodNotFound, std::format("There is no method \"{}\".", method)));

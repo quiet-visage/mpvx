@@ -60,7 +60,9 @@ void PluginApp::start() {
                                .show = [w](const std::string& path) { if (w->actions.show) w->actions.show(path); },
                                .queue_edited = [w] { if (w->actions.queue_edited) w->actions.queue_edited(); }},
                  on_gui);
-    bridge_library(bridge, parts_.library);
+    bridge_library(bridge, parts_.library, [w](const std::string& path) {
+        on_gui([w, path] { if (w->marking) w->marking(path); });
+    });
     bridge_playlists(bridge, parts_.playlists, [w](std::string text, std::function<void()> undo) {
         on_gui([w, text = std::move(text), undo = std::move(undo)] {
             if (w->toast) w->toast(text, "Undo", undo);

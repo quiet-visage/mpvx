@@ -145,6 +145,7 @@ struct FakeApp {
         bridge.queue_add = [this, log](std::string p, std::string t, bool next, AppBridge::Answer a) { log(std::format("add {} {} {}", p, t, next)); a(queue_answer); };
         bridge.queue_remove = [this, log](std::size_t i, std::string p, AppBridge::Answer a) { log(std::format("remove {} {}", i, p)); a(queue_answer); };
         bridge.watch_info = [this](const std::string& path) { return watched[path]; };
+        bridge.mark_watched = [log](const std::string& path, bool on) { log(std::format("{} {}", on ? "watched" : "unwatched", path)); };
         bridge.library = [this](const mpvx::LibraryQuery& q) { queries.push_back(q); return library; };
         bridge.open_media = [this](const std::string& path) -> Result<std::shared_ptr<mpvx::RangeReader>> {
             opened.push_back(path);
@@ -275,8 +276,8 @@ TEST_CASE("API: every method is refused without each of its permissions", "[plug
             REQUIRE((with || with.error().code != ErrorCode::PermissionDenied));
         }
     }
-    REQUIRE(names.size() == 53);
-    REQUIRE(checked == 56);
+    REQUIRE(names.size() == 54);
+    REQUIRE(checked == 58);
     REQUIRE(app.error("player.fly", "{}", std::vector<Permission>{}) == ErrorCode::MethodNotFound);  // E-19
 }
 
@@ -473,6 +474,39 @@ TEST_CASE("API: playlists are listed and played", "[plugin][api][library]") {
     app.library.entries.resize(1);
     REQUIRE(app.error("playlists.play", R"({"playlist":"p1"})") == ErrorCode::NotFound);
     REQUIRE(app.done.size() == 2);
+}
+
+TEST_CASE("API: videos are marked as watched", "[plugin][api][library]") {
+    FakeApp app;
+    const std::string a = app.items.id_for({"/videos/a.mkv", "A"}), b = app.items.id_for({"/videos/b.mkv", "B"}), c = app.items.id_for({"/videos/c.mkv", "C"});
+    const std::string folder = app.items.id_for({"/videos", "V", true});
+    app.watched["/videos/b.mkv"] = {100, 30, false};
+    app.watched["/videos/c.mkv"] = {100, 100, true};
+    const auto ask = [](const std::vector<std::string>& ids, bool on) {
+        std::string list;
+        for (const auto& id : ids) list += std::format("{}\"{}\"", list.empty() ? "" : ",", id);
+        return std::format(R"({{"items":[{}],"watched":{}}})", list, on);
+    };
+    // Those that are so already are left alone.
+    REQUIRE(app.ask("library.set_watched", ask({a, b, c}, true)) == Json("null"));
+    REQUIRE(app.done == std::vector<std::string>{"watched /videos/a.mkv", "watched /videos/b.mkv"});
+    app.done.clear();
+    REQUIRE(app.ask("library.set_watched", ask({a, b, c}, false)));
+    REQUIRE(app.done == std::vector<std::string>{"unwatched /videos/b.mkv", "unwatched /videos/c.mkv"});
+
+    // All or nothing.
+    app.done.clear();
+    REQUIRE(app.error("library.set_watched", ask({b, folder}, true)) == ErrorCode::NotFound);
+    REQUIRE(app.error("library.set_watched", ask({b, "nope"}, true)) == ErrorCode::NotFound);
+    REQUIRE(app.error("library.set_watched", ask({}, true)) == ErrorCode::InvalidParams);
+    REQUIRE(app.error("library.set_watched", std::format(R"({{"items":["{}"]}})", b)) == ErrorCode::InvalidParams);
+    app.open_file(1);  // a.mkv
+    REQUIRE(app.error("library.set_watched", ask({b, a}, true)) == ErrorCode::NotNow);
+    REQUIRE(app.done.empty());
+    app.watched["/videos/a.mkv"] = {100, 100, true};
+    REQUIRE(app.ask("library.set_watched", ask({b, a}, true)));  // the open one is marked already
+    REQUIRE(app.done == std::vector<std::string>{"watched /videos/b.mkv"});
+    REQUIRE(app.error("library.set_watched", ask({b}, true), std::vector{Permission::LibraryRead, Permission::PlaylistsWrite}) == ErrorCode::PermissionDenied);
 }
 
 TEST_CASE("API: playlists are changed", "[plugin][api][library]") {

@@ -33,6 +33,10 @@ struct ItemsResult {
     std::vector<Item> items;
     std::optional<std::string> cursor;  // absent = last page
 };
+struct SetWatchedParams {  // with the permission history.write
+    std::vector<std::string> items;  // videos
+    bool watched{false};
+};
 struct QueueResult {
     std::vector<Item> items;
     std::optional<int> current;

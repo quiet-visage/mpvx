@@ -85,6 +85,7 @@ enum class Permission : uint8_t {  // §7.2
     PlayerAddSubtitles,
     LibraryRead,
     PlaylistsWrite,
+    HistoryWrite,
     LibraryProvide,
     Network,
     Secrets,
@@ -313,7 +314,7 @@ struct NewSubtitles {
 };
 
 // What plugins can see and do in the app. PluginHost calls these on its own thread, so none of
-// them may block, except watch_info, library, open_media and playlist_*, which are called on worker threads.
+// them may block, except watch_info, mark_watched, library, open_media and playlist_*, which are called on worker threads.
 // An `answer` is called exactly once, on any thread. Paths can be addresses.
 struct AppBridge {
     using Answer = std::function<void(Result<void>)>;
@@ -345,6 +346,7 @@ struct AppBridge {
     std::function<Result<void>(const std::string& id, const std::string& plugin)> playlist_delete;  // the plugin's name, for the message
     std::function<Result<void>(const std::string& id)> playlist_restore;
     std::function<WatchInfo(const std::string& path)> watch_info;
+    std::function<void(const std::string& path, bool watched)> mark_watched;  // either way, forgets the position
     std::function<LibraryPage(const LibraryQuery&)> library;
     std::function<Result<std::shared_ptr<RangeReader>>(const std::string& path)> open_media;  // to read the open file
     std::function<void(NewSubtitles)> add_subtitles;                                          // to the open file

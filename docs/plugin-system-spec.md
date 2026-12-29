@@ -446,6 +446,7 @@ A plugin can add `data.user_message` (plain text, up to 300 characters; **[H-13]
 | ← | `queue.get`; with `player.control`, also `queue.add {item, next?}`, `queue.remove`, `queue.clear`, **[I-86]** `queue.play {index, item}` |
 | ← | **[I-87]** `playlists.list`, `playlists.get {playlist, cursor?, limit}`; with `player.control`, also `playlists.play {playlist, index?, item?}` |
 | ← | **[I-89]** With `playlists.write`: `playlists.create {name, items?}`, `playlists.add {playlist, items}`, `playlists.remove {playlist, index, item}`, `playlists.move {playlist, index, item, to}`, `playlists.rename {playlist, name}`, `playlists.delete {playlist}`, `playlists.restore {playlist}` |
+| ← | **[I-90]** With `history.write`: `library.set_watched {items, watched}` |
 | → | `library.changed` (event) |
 
 Items carry an opaque `item` ID: a hash of the history key with a random per-installation salt. It doesn't reveal the path, and it stays the same between sessions.
@@ -605,6 +606,7 @@ The consent dialog shows the text in the last column.
 | ~~`discord`~~ | ~~The Discord relay (§10.8)~~ | ~~Talk to the Discord app on this computer~~ **[H-47]** Removed |
 | `library.read` | Search, lists, Continue Watching, **[I-87]** playlists | See your library, playlists and watch history |
 | **[I-89]** `playlists.write` | Changing playlists; needs `library.read` too | Create, change and delete your playlists |
+| **[I-90]** `history.write` | `library.set_watched`; needs `library.read` too | Mark your videos as watched or not watched |
 | `library.provide` | Its own library folders and streams | Add its own videos to your library, loaded from *host names* **[H-21]** |
 | `network` | Outgoing and local connections, including `127.0.0.1` | **Use the internet, your local network and services on this computer** |
 | `secrets` | Its own entries in the keyring | Store passwords for itself |
@@ -1250,6 +1252,7 @@ The client is configured with a command that doesn't change between versions:
 | `play_item`, `queue_item`, `queue_items`, `get_queue`, `play_queue_item`, `remove_from_queue`, `clear_queue` | `player.open {item}`, `queue.*` |
 | `list_playlists`, `get_playlist`, `play_playlist` | `playlists.*` |
 | `create_playlist`, `save_queue_as_playlist`, `add_to_playlist`, `remove_from_playlist`, `move_in_playlist`, `rename_playlist`, `delete_playlist`, `restore_playlist` | `playlists.*`, with `playlists.write` |
+| `set_watched` | `library.set_watched`, with `history.write` |
 
 ### 14.3 Safety
 
@@ -1826,6 +1829,8 @@ These add to §18. "Source" names the section that decides, or *new* if the beha
 | E-100 | Playlists | `playlists.create` or `playlists.add` with an unknown item or a folder; more than 10 000 videos in a playlist | `not_found`; `not_now`. Nothing is added. | I-89 |
 | E-101 | Playlists | Changing a playlist of a newer format | `not_now` | [Playlists & Queue Spec §5.2](playlists-queue-spec.md) |
 | E-102 | Playlists | `playlists.restore` after the user's **Undo**; of an unknown or purged playlist | Nothing happens; `not_found` | I-89 |
+| E-103 | History | `library.set_watched` with the open video, unless it is marked so already | `not_now`. None of the videos is marked. | I-90 |
+| E-104 | History | `library.set_watched` with an unknown item or a folder; with a video that is marked so already | `not_found`, and none is marked; that video is skipped | I-90 |
 
 ---
 
@@ -2245,6 +2250,7 @@ struct PlaylistAddResult { std::uint64_t added; };
 struct PlaylistRemoveParams { Str playlist; int index; Str item; };  // an entry; both must match
 struct PlaylistMoveParams { Str playlist; int index; Str item; int to; };
 struct PlaylistRenameParams { Str playlist, name; };
+struct SetWatchedParams { List<Str> items; bool watched; };          // of library.set_watched
 struct PlaylistIdParams { Str playlist; };                           // of playlists.delete and playlists.restore
 
 // Providing a source
@@ -2492,5 +2498,6 @@ Where the code differs from the text above, this section is right.
 | I-87 | §5.6, §7.2 | Plugins with `library.read` see the playlists, and with `player.control` they can play one. IDs of playlists are random, so they are given as they are. Changing one needs a permission of its own (I-89). | Playing a playlist changes only the queue. Editing one changes what the user keeps, and "Control playback" doesn't say that. |
 | I-88 | §5.6 | `queue.clear` ends a provisional queue, also if it has only the current entry. `player.open` gives the queue the title of the item. | The list of the folder arrived a moment later and filled the queue again. Without that list, the entry had no title. |
 | I-89 | §5.6, §7.2 | Changing playlists has its own permission, `playlists.write`. A plugin names an entry by position and item, so a change by the user in between is noticed. When a plugin deletes a playlist, mpvx shows a message with **Undo**, as for the user's own; the plugin can restore it as well. | Playlists are kept, unlike the queue, so "Control playback" and "See your library" don't cover it. An older mpvx blocks a plugin with this permission (§4.2), so the list must give the right `min_mpvx`. |
+| I-90 | §5.6, §7.2 | Marking videos as watched or not has its own permission, `history.write`. It does what the user's own menu does, also while the history isn't recorded. The open video is refused. | Both marks forget the position where the user stopped. The progress of an open video would replace the mark a moment later. |
 
 A bug in the player that predates plugins was fixed on the way: when one file quickly replaced another, the second one's path was lost, and its progress wasn't saved.

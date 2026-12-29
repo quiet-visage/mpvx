@@ -163,7 +163,7 @@ TEST_CASE("MCP: an assistant searches, plays, seeks and queues", "[.mcp]") {
     const std::string url = "https://github.com/quiet-visage/mpvx-plugin-mcp/releases/download/v0.2.0/mcp-0.2.0-linux-x86_64.tar.gz";
     github.set(url, {200, bytes, {}});
     github.set_index(std::format(
-        R"({{"index":1,"serial":1,"expires":"2100-01-01T00:00:00Z","plugins":[{{"id":"mcp","name":"MCP","description":"d","repo":"quiet-visage/mpvx-plugin-mcp","official":true,"versions":[{{"version":"0.2.0","protocol":1,"min_mpvx":"0.1.0","permissions":["player.observe","player.control","library.read","playlists.write"],"assets":{{"linux-x86_64":{{"url":"{}","size":{},"sha256":"{}"}}}}}}],"revoked":[]}}]}})",
+        R"({{"index":1,"serial":1,"expires":"2100-01-01T00:00:00Z","plugins":[{{"id":"mcp","name":"MCP","description":"d","repo":"quiet-visage/mpvx-plugin-mcp","official":true,"versions":[{{"version":"0.2.0","protocol":1,"min_mpvx":"0.1.0","permissions":["player.observe","player.control","library.read","playlists.write","history.write"],"assets":{{"linux-x86_64":{{"url":"{}","size":{},"sha256":"{}"}}}}}}],"revoked":[]}}]}})",
         url, bytes.size(), sha256_hex(bytes)));
 
     plugin::HostOptions options;
@@ -299,6 +299,19 @@ TEST_CASE("MCP: an assistant searches, plays, seeks and queues", "[.mcp]") {
         REQUIRE_FALSE(playlists->get(copy));
         REQUIRE(client.tool("restore_playlist", std::format(R"({{"playlist":"{}"}})", copy)).contains("Done."));
         REQUIRE(titles() == "Beta Alpha ");
+
+        // Watched or not. Alpha is open, so its progress would replace the mark.
+        const auto beta_entry = [&] { return library->get_watch_entry((videos / "Beta.mkv").string()); };
+        const auto set_watched = [&](const std::string& id, bool on) { return client.tool("set_watched", std::format(R"({{"items":["{}"],"watched":{}}})", id, on)); };
+        REQUIRE(set_watched(beta, true).contains("Done."));
+        REQUIRE(beta_entry());
+        REQUIRE(beta_entry()->watched);
+        REQUIRE(client.tool("search_library", R"({"query":"beta"})").contains(R"("watched":true)"));
+        REQUIRE(set_watched(beta, false).contains("Done."));
+        REQUIRE_FALSE(beta_entry());
+        REQUIRE(client.tool("search_library", R"({"query":"beta"})").contains(R"("watched":false)"));
+        const std::string alpha = text_of(client.tool("search_library", R"({"query":"alpha"})"), "item");
+        REQUIRE(set_watched(alpha, true).contains("One of these videos is open"));
 
         // mpvx closes.
         player->set_media_observer({});

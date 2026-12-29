@@ -1624,6 +1624,7 @@ int mpvx::app::run(AppPorts& ports, const AppArgs& args) {
                      auto ui = ui_weak.lock();
                      return ui && (*ui)->window().is_minimized();
                  },
+             .marking = [picker_ui](const std::string& path) { picker_ui->unpin_hero_if_path(path); },
              .commands_changed =
                  [settings_weak](std::vector<mpvx::app::CommandKey> commands) {
                      if (auto s = settings_weak.lock()) s->keybinds().set_commands(std::move(commands));

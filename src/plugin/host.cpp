@@ -67,6 +67,7 @@ constexpr std::size_t kMaxLogLine = 2000;  // characters
     fill(app.playlist_delete, [](const std::string&, const std::string&) -> Result<void> { return fail(ErrorCode::NotNow, "There are no playlists."); });
     fill(app.playlist_restore, [](const std::string&) -> Result<void> { return fail(ErrorCode::NotNow, "There are no playlists."); });
     fill(app.watch_info, [](const std::string&) { return WatchInfo{}; });
+    fill(app.mark_watched, [](const std::string&, bool) {});
     fill(app.library, [](const LibraryQuery&) { return LibraryPage{}; });
     fill(app.open_media, [](const std::string&) -> Result<std::shared_ptr<RangeReader>> { return fail(ErrorCode::Unavailable, "The video can't be read."); });
     fill(app.add_subtitles, [](NewSubtitles) {});

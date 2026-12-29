@@ -27,12 +27,16 @@ void bridge_player(plugin::AppBridge& bridge, const std::shared_ptr<Player>& pla
     bridge.add_subtitles = [player](const plugin::NewSubtitles& s) { (void)player->add_subtitle_file(s.path, s.select, s.title, s.language); };
 }
 
-void bridge_library(plugin::AppBridge& bridge, const std::shared_ptr<LibraryService>& library) {
+void bridge_library(plugin::AppBridge& bridge, const std::shared_ptr<LibraryService>& library, std::function<void(const std::string& path)> marking) {
     using File = std::shared_ptr<RangeReader>;
     bridge.library = [library](const LibraryQuery& query) { return library->query(query); };
     bridge.watch_info = [library](const std::string& path) {
         const auto entry = library->get_watch_entry(path);
         return entry ? plugin::WatchInfo{entry->duration_sec, entry->position_sec, entry->watched} : plugin::WatchInfo{};
+    };
+    bridge.mark_watched = [library, marking = std::move(marking)](const std::string& path, bool watched) {
+        if (marking) marking(path);
+        library->mark_watched(path, watched);
     };
     bridge.open_media = [library](const std::string& path) -> plugin::Result<File> {
         auto file = library->open_range(path);

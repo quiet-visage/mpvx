@@ -48,6 +48,7 @@ public:
         std::function<std::string()> current_path;
         std::function<void(const std::string& uri)> play;
         std::function<bool()> unfocused;
+        std::function<void(const std::string& path)> marking;  // this video becomes watched or not
         std::function<void(std::vector<CommandKey>)> commands_changed;
     };
     void connect(const slint::ComponentHandle<MainWindow>& ui, Window window);

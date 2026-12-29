@@ -30,6 +30,7 @@ namespace {
         case Permission::PlayerAddSubtitles: return "Add subtitles to videos";
         case Permission::LibraryRead: return "See your library, playlists and watch history";
         case Permission::PlaylistsWrite: return "Create, change and delete your playlists";
+        case Permission::HistoryWrite: return "Mark your videos as watched or not watched";
         case Permission::LibraryProvide:
             return m.stream_hosts.empty() ? "Add its own videos to your library"
                                           : std::format("Add its own videos to your library, loaded from {}", list_of(m.stream_hosts));

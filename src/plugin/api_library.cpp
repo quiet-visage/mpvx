@@ -1,5 +1,6 @@
 // The library and the playlists (docs/plugin-system-spec.md §5.6; limits in §26, E-31 to E-33).
 #include "mpvx/queue.hpp"
+#include "mpvx/watch_history.hpp"
 #include "plugin/api.hpp"
 #include "sdk/wire/codec.hpp"
 #include "sdk/wire/library.hpp"
@@ -93,6 +94,32 @@ void continue_watching(ApiContext& c, Call call) {
     ask(c, call, *p, {.kind = LibraryQuery::Kind::ContinueWatching, .text = {}, .folder = {}});
 }
 
+// The open video is refused: its progress would replace the mark a moment later (E-103).
+[[nodiscard]] Result<void> mark(ApiContext& c, const wire::SetWatchedParams& p, const std::string& open) {
+    if (p.items.empty()) return fail(ErrorCode::InvalidParams, "\"items\" is empty.");
+    auto videos = find_videos(c.items, p.items);
+    if (!videos) return std::unexpected(videos.error());
+    std::erase_if(*videos, [&](const QueueEntry& v) {  // nothing to do, and the time it was watched stays
+        const WatchInfo info = c.app.watch_info(v.path);
+        return p.watched ? info.watched : !info.watched && info.position <= 0;
+    });
+    const std::string open_key = open.empty() ? "" : history_key_for(open);
+    if (!open_key.empty() && std::ranges::any_of(*videos, [&](const QueueEntry& v) { return history_key_for(v.path) == open_key; })) {
+        return fail(ErrorCode::NotNow, "One of these videos is open, so its progress would replace the mark. Stop it or play another one first.");
+    }
+    for (const QueueEntry& v : *videos) c.app.mark_watched(v.path, p.watched);
+    return {};
+}
+
+void set_watched(ApiContext& c, Call call) {
+    const auto p = wire::decode<wire::SetWatchedParams>(call.params);
+    if (!p) return call.reply(std::unexpected(p.error()));
+    std::string open = check_open(c, {}) ? c.app.media().path : std::string();
+    c.work([&c, p = *p, open = std::move(open), reply = std::move(call.reply), post = c.post] {
+        post([reply, r = mark(c, p, open)] { r ? reply(Json("null")) : reply(std::unexpected(r.error())); });
+    });
+}
+
 // --- Playlists --------------------------------------------------------------------------------
 
 [[nodiscard]] Result<PlaylistInfo> find_playlist(ApiContext& c, const std::string& id) {
@@ -169,6 +196,7 @@ std::span<const Method> library_methods() {
         Method{"library.search", {LibraryRead}, search},
         Method{"library.list", {LibraryRead}, list},
         Method{"library.continue_watching", {LibraryRead}, continue_watching},
+        Method{"library.set_watched", {LibraryRead, HistoryWrite}, set_watched},
         Method{"playlists.list", {LibraryRead}, playlists_list},
         Method{"playlists.get", {LibraryRead}, playlists_get},
         Method{"playlists.play", {LibraryRead, PlayerControl}, playlists_play},

@@ -113,6 +113,9 @@ void dispatch(ApiContext& context, std::string_view method, Call call);
 // Whether a file is open, and the one the plugin means. Brings `watch` up to date.
 [[nodiscard]] Result<void> check_open(ApiContext& c, std::optional<std::uint64_t> load);
 
+// The videos with these IDs, in this order. Fails if one is unknown or a folder.
+[[nodiscard]] Result<std::vector<QueueEntry>> find_videos(const ItemIds& items, const std::vector<std::string>& ids);
+
 // An absolute path, http(s), or an address of a known scheme: nothing else goes to mpv, whose own
 // schemes include fd:// and edl:// (E-29).
 [[nodiscard]] bool can_be_opened(std::string_view uri) noexcept;

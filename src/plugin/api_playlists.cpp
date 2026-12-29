@@ -31,18 +31,6 @@ void change(ApiContext& c, Call& call, F fn) {
     });
 }
 
-// All of them, or an error that names the first one that is no video.
-[[nodiscard]] Result<std::vector<QueueEntry>> videos(ApiContext& c, const std::vector<std::string>& ids) {
-    std::vector<QueueEntry> out;
-    out.reserve(ids.size());
-    for (const std::string& id : ids) {
-        auto item = c.items.find(id);
-        if (!item || item->folder) return fail(ErrorCode::NotFound, std::format("There is no video \"{}\".", id.substr(0, 64)));
-        out.push_back({std::move(item->path), std::move(item->title)});
-    }
-    return out;
-}
-
 template <class Params>
 [[nodiscard]] Result<PlaylistPlace> place(ApiContext& c, const Params& p) {
     if (p.index < 0) return fail(ErrorCode::InvalidParams, "\"index\" starts at 0.");
@@ -53,7 +41,7 @@ template <class Params>
 
 void create(ApiContext& c, Call call) {
     change<wire::PlaylistCreateParams>(c, call, [&c](const wire::PlaylistCreateParams& p) -> Result<wire::PlaylistCreateResult> {
-        const auto entries = videos(c, p.items.value_or(std::vector<std::string>{}));
+        const auto entries = find_videos(c.items, p.items.value_or(std::vector<std::string>{}));
         if (!entries) return std::unexpected(entries.error());
         const auto id = c.app.playlist_create(p.name);
         if (!id) return std::unexpected(id.error());
@@ -67,7 +55,7 @@ void create(ApiContext& c, Call call) {
 void add(ApiContext& c, Call call) {
     change<wire::PlaylistAddParams>(c, call, [&c](const wire::PlaylistAddParams& p) -> Result<wire::PlaylistAddResult> {
         if (p.items.empty()) return fail(ErrorCode::InvalidParams, "\"items\" is empty.");
-        const auto entries = videos(c, p.items);
+        const auto entries = find_videos(c.items, p.items);
         if (!entries) return std::unexpected(entries.error());
         const auto added = c.app.playlist_add(p.playlist, *entries);
         if (!added) return std::unexpected(added.error());
