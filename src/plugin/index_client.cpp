@@ -102,8 +102,27 @@ Fetch https_fetch(const std::atomic<bool>* cancel) {
     };
 }
 
+namespace {
+
+consteval PublicKey public_key(std::string_view hex) {
+    PublicKey key{};
+    if (hex.size() != key.size() * 2) throw "a public key has 64 hex digits";
+    for (std::size_t i = 0; i < hex.size(); ++i) {
+        const std::size_t digit = std::string_view("0123456789abcdef").find(hex[i]);
+        if (digit == std::string_view::npos) throw "not a hex digit";
+        key[i / 2] = static_cast<std::uint8_t>(key[i / 2] * 16 + digit);
+    }
+    return key;
+}
+
+}  // namespace
+
 const std::vector<PublicKey>& index_keys() {
-    static const std::vector<PublicKey> keys;  // made offline by mpvx's owner: scripts/plugin-index/README.md
+    // The public halves. mpvx's owner made them and keeps the private ones offline: scripts/plugin-index/README.md
+    static const std::vector<PublicKey> keys{
+        public_key("850abdd8ed8255144d90126c761ca1fafc11b44ca9aebc2af43d7ae410dab2ec"),  // current
+        public_key("80cf504299b8e7c68f28a0f00e06c4fe9d6e93b6c5f58d1b263112162fcd04da"),  // next
+    };
     return keys;
 }
 

@@ -28,7 +28,7 @@ using Installed = std::expected<T, InstallFailure>;
 
 [[nodiscard]] Fetch https_fetch(const std::atomic<bool>* cancel);
 
-// The keys that sign the list: the current one and its successor. Empty until they exist.
+// The keys that sign the list: the current one and its successor.
 [[nodiscard]] const std::vector<PublicKey>& index_keys();
 
 class IndexClient {

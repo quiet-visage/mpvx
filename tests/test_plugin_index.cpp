@@ -1,5 +1,6 @@
 // The signed list of plugins and GitHub's releases (docs/plugin-system-spec.md §11.3, §11.4, E-68, E-69).
 #include "plugin/index.hpp"
+#include "plugin/index_client.hpp"
 #include "support/sign_util.hpp"
 #include "support/test_util.hpp"
 
@@ -48,6 +49,16 @@ TEST_CASE("Index: signed by one of the two keys, over exactly these bytes", "[pl
         changed[i] ^= 1;
         REQUIRE_FALSE(verify_index(changed, current.sign(text), keys));
     }
+}
+
+TEST_CASE("Index: mpvx knows two different keys", "[plugin][index]") {
+    const auto& keys = index_keys();
+    REQUIRE(keys.size() == 2);
+    REQUIRE(keys[0] != keys[1]);  // the second one replaces the first when that is lost
+    REQUIRE(keys[0].front() == 0x85);
+    REQUIRE(keys[0].back() == 0xec);
+    REQUIRE(keys[1].front() == 0x80);
+    REQUIRE(keys[1].back() == 0xda);
 }
 
 TEST_CASE("Index: version, serial and expiry", "[plugin][index]") {
