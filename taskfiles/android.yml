@@ -14,9 +14,14 @@ vars:
   NDK_BIN: '{{.NDK}}/toolchains/llvm/prebuilt/linux-x86_64/bin'
   DEPS: '{{.ROOT_DIR}}/.deps/android'
   CLANG_PREFIX: '{{.DEPS}}/clang-p2996/install'
-  MPV_PREFIX: '{{.DEPS}}/mpv-android/buildscripts/prefix/arm64'
+  # PRESET=android-x86_64-debug builds for Waydroid and x86_64 emulators; everything below follows from it.
+  ANDROID_CPU: '{{if contains "x86_64" .ANDROID_PRESET}}x86_64{{else}}aarch64{{end}}'
+  ANDROID_ABI: '{{if contains "x86_64" .ANDROID_PRESET}}x86_64{{else}}arm64-v8a{{end}}'
+  MPV_ARCH: '{{if contains "x86_64" .ANDROID_PRESET}}x86_64{{else}}arm64{{end}}'
+  MPV_STAMP: '{{.DEPS}}/mpv-android{{if contains "x86_64" .ANDROID_PRESET}}-x86_64{{end}}.stamp'
+  MPV_PREFIX: '{{.DEPS}}/mpv-android/buildscripts/prefix/{{.MPV_ARCH}}'
   OUT: '{{.ROOT_DIR}}/build/android'
-  JNILIBS: '{{.OUT}}/jniLibs/arm64-v8a'
+  JNILIBS: '{{.OUT}}/jniLibs/{{.ANDROID_ABI}}'
   ADB_BIN: '{{.ADB_BIN | default "adb"}}'
   ADB: '{{.ADB_BIN}}{{if .SERIAL}} -s {{.SERIAL}}{{end}}'
   DEVICE_TEST_DIR: /data/local/tmp/mpvx-test
@@ -26,9 +31,9 @@ vars:
   IMPORT_DIR: /sdcard/Android/data/{{.APP_ID}}/files/import
   ANDROID_DIR: '{{.ROOT_DIR}}/build/{{.ANDROID_PRESET}}'
   SYMBOLS: '{{.ANDROID_DIR}}/symbols'
-  APK: '{{.OUT}}/mpvx-debug.apk'
+  APK: '{{.OUT}}/mpvx-debug{{if contains "x86_64" .ANDROID_PRESET}}-x86_64{{end}}.apk'
   ACTIVITY: '{{.APP_ID}}/dev.mpvx.android.MpvxActivity'
-  LIB_SEARCH: '{{.ANDROID_DIR}}:{{.ANDROID_DIR}}/_deps/slint-build:{{.MPV_PREFIX}}/lib:{{.NDK}}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android'
+  LIB_SEARCH: '{{.ANDROID_DIR}}:{{.ANDROID_DIR}}/_deps/slint-build:{{.MPV_PREFIX}}/lib:{{.NDK}}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/{{.ANDROID_CPU}}-linux-android'
 
 tasks:
   # ---------------------------------------------------------------- toolchain
@@ -45,13 +50,14 @@ tasks:
         chk "ninja"                        'test -x "{{.TOOLS}}/bin/ninja"'                            "task android:setup"
         chk "meson"                        'test -x "{{.TOOLS}}/bin/meson"'                            "task android:setup"
         chk "gperf"                        'test -x "{{.TOOLS}}/bin/gperf"'                            "task android:setup"
+        [ {{.ANDROID_CPU}} != x86_64 ] || chk "nasm" 'test -x "{{.TOOLS}}/bin/nasm"'                   "task android:setup"
         chk "SDK platform {{.PLATFORM_API}}" 'test -d "{{.SDK}}/platforms/android-{{.PLATFORM_API}}"' "task android:setup"
         chk "build-tools {{.BUILD_TOOLS}}" 'test -x "{{.SDK}}/build-tools/{{.BUILD_TOOLS}}/zipalign"' "task android:setup"
         chk "NDK {{.NDK_VERSION}}"         'grep -q "{{.NDK_VERSION}}" "{{.NDK}}/source.properties"'   "task android:setup"
-        chk "Rust {{.RUST_TOOLCHAIN}} + aarch64-linux-android" 'rustup target list --installed --toolchain {{.RUST_TOOLCHAIN}} | grep -q aarch64-linux-android' "task android:setup"
+        chk "Rust {{.RUST_TOOLCHAIN}} + {{.ANDROID_CPU}}-linux-android" 'rustup target list --installed --toolchain {{.RUST_TOOLCHAIN}} | grep -q {{.ANDROID_CPU}}-linux-android' "task android:setup"
         chk "clang-p2996 @{{.REFLECT_TOOLCHAIN | trunc 9}}" 'grep -q "{{.REFLECT_TOOLCHAIN}}" "{{.CLANG_PREFIX}}/REVISION"' "task android:toolchain"
-        chk "libc++ (p2996) for aarch64-android" 'test -f "{{.CLANG_PREFIX}}/android/aarch64/lib/libc++.a"' "task android:toolchain"
-        chk "libmpv for arm64"            'test -f "{{.MPV_PREFIX}}/lib/libmpv.so"'                   "task android:deps"
+        chk "libc++ (p2996) for {{.ANDROID_CPU}}-android" 'test -f "{{.CLANG_PREFIX}}/android/{{.ANDROID_CPU}}/lib/libc++.a"' "task android:toolchain"
+        chk "libmpv for {{.MPV_ARCH}}"            'test -f "{{.MPV_PREFIX}}/lib/libmpv.so"'                   "task android:deps"
         chk "Slint source {{.SLINT_VERSION}}" 'test -f "{{.DEPS}}/slint/Cargo.toml"'                  "task android:deps"
         chk "adb ({{.ADB_BIN | trunc 40}})" '{{.ADB_BIN}} version'                                     "set ADB_BIN in android/local.env"
         exit $ok
@@ -75,18 +81,23 @@ tasks:
       CXX_aarch64_linux_android: '{{.NDK_BIN}}/aarch64-linux-android{{.MIN_SDK}}-clang++'
       AR_aarch64_linux_android: '{{.NDK_BIN}}/llvm-ar'
       CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
+      CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER: '{{.NDK_BIN}}/x86_64-linux-android{{.MIN_SDK}}-clang'
+      CC_x86_64_linux_android: '{{.NDK_BIN}}/x86_64-linux-android{{.MIN_SDK}}-clang'
+      CXX_x86_64_linux_android: '{{.NDK_BIN}}/x86_64-linux-android{{.MIN_SDK}}-clang++'
+      AR_x86_64_linux_android: '{{.NDK_BIN}}/llvm-ar'
+      CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
     prompt: This downloads several GB into {{.SDK}}, {{.TOOLS}} and ~/.rustup. Continue?
     cmds:
       - scripts/android/setup.sh
 
   toolchain:
-    desc: Build the pinned clang-p2996 compiler plus its libc++ for host and aarch64-android (hours; cached)
+    desc: Build the pinned clang-p2996 compiler plus its libc++ for host and Android (hours; cached). For a second ABI, only its libc++ (minutes)
     env: *android_env
     status:
       - grep -q "{{.REFLECT_TOOLCHAIN}}" "{{.CLANG_PREFIX}}/REVISION"
-      - test -f "{{.CLANG_PREFIX}}/android/aarch64/lib/libc++.a"
+      - test -f "{{.CLANG_PREFIX}}/android/{{.ANDROID_CPU}}/lib/libc++.a"
     cmds:
-      - export PATH="{{.TOOLPATH}}"; scripts/android/build-clang-p2996.sh "{{.DEPS}}/clang-p2996" "{{.NDK}}" "{{.MIN_SDK}}"
+      - export PATH="{{.TOOLPATH}}"; scripts/android/build-clang-p2996.sh "{{.DEPS}}/clang-p2996" "{{.NDK}}" "{{.MIN_SDK}}" "{{.ANDROID_CPU}}"
 
   # ---------------------------------------------------------------- devices
   _one-device:
@@ -105,14 +116,14 @@ tasks:
 
   # ---------------------------------------------------------------- native deps
   deps:
-    desc: Build libmpv + ffmpeg + libass + libplacebo for arm64 (mpv-android buildscripts) and fetch Slint source (cached)
+    desc: Build libmpv + ffmpeg + libass + libplacebo for the preset's ABI (mpv-android buildscripts) and fetch Slint source (cached)
     env: *android_env
     status:
       - test -f "{{.MPV_PREFIX}}/lib/libmpv.so"
-      - grep -qx "{{.MPV_ANDROID_REV}}+lavfi-indev" "{{.DEPS}}/mpv-android.stamp"
+      - grep -qx "{{.MPV_ANDROID_REV}}+lavfi-indev" "{{.MPV_STAMP}}"
       - test -f "{{.DEPS}}/slint/Cargo.toml"
     cmds:
-      - export PATH="{{.TOOLPATH}}"; scripts/android/build-deps.sh "{{.DEPS}}" "{{.NDK}}" "{{.SDK}}"
+      - export PATH="{{.TOOLPATH}}"; scripts/android/build-deps.sh "{{.DEPS}}" "{{.NDK}}" "{{.SDK}}" "{{.MPV_ARCH}}" "{{.MPV_STAMP}}"
 
   deps:clean:
     desc: Remove the Android native dependency builds (.deps/android/mpv-android)
@@ -122,7 +133,7 @@ tasks:
 
   # ---------------------------------------------------------------- build & package
   configure:
-    desc: Configure the Android CMake preset (PRESET=android-arm64-debug|android-arm64-release)
+    desc: Configure the Android CMake preset (PRESET=android-arm64-debug|android-arm64-release|android-x86_64-debug)
     env: *android_env
     status:
       - test -f "{{.ANDROID_DIR}}/CMakeCache.txt"
@@ -147,9 +158,11 @@ tasks:
         export PATH="{{.TOOLPATH}}"
         cd android && ./gradlew --no-daemon -q --max-workers={{.ANDROID_JOBS}} \
           -Pmpvx.appId={{.APP_ID}} -Pmpvx.agpVersion={{.AGP_VERSION}} -Pmpvx.compileSdk={{.PLATFORM_API}} \
-          -Pmpvx.minSdk={{.MIN_SDK}} -Pmpvx.ndkVersion={{.NDK_VERSION}} -Pmpvx.jniLibsDir="{{.OUT}}/jniLibs" \
+          -Pmpvx.abi={{.ANDROID_ABI}} -Pmpvx.minSdk={{.MIN_SDK}} -Pmpvx.ndkVersion={{.NDK_VERSION}} -Pmpvx.jniLibsDir="{{.OUT}}/jniLibs" \
           assembleDebug
-      - cp android/app/build/outputs/apk/debug/app-debug.apk "{{.APK}}"
+      - mv android/app/build/outputs/apk/debug/app-debug.apk "{{.APK}}"
+      # Each of these is another copy of the unstripped libraries, about 350 MB. The next run makes them again.
+      - rm -rf "{{.OUT}}/jniLibs" android/app/build/intermediates/merged_jni_libs android/app/build/intermediates/merged_native_libs
       - ls -l "{{.APK}}"
 
   check:align:

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Builds libmpv + ffmpeg + libass + libplacebo (+ friends) for arm64 with mpv-android's pinned
+# Builds libmpv + ffmpeg + libass + libplacebo (+ friends) with mpv-android's pinned
 # buildscripts against our NDK (docs/android-port-spec.md §4.3), and fetches the Slint source.
-# Invoked only by `task android:deps`. Usage: build-deps.sh <deps-dir> <ndk> <sdk>
+# Invoked only by `task android:deps`. Usage: build-deps.sh <deps-dir> <ndk> <sdk> <arm64|x86_64> <stamp>
 set -euo pipefail
-deps=$1 ndk=$2 sdk=$3
+deps=$1 ndk=$2 sdk=$3 arch=$4 stamp=$5
 : "${MPV_ANDROID_REV:?}" "${MPV_ANDROID_REPO:?}" "${SLINT_VERSION:?}"
 jobs=${JOBS:-2}
 
@@ -61,7 +61,8 @@ for d in deps/*/; do
   if [ -d "$d/.git" ]; then echo "$name $(git -C "$d" rev-parse HEAD)" >> "$lock"; fi
 done
 
-cores=$jobs ./buildall.sh --arch arm64 mpv
-test -f prefix/arm64/lib/libmpv.so
-echo "$MPV_ANDROID_REV+$recipe" > "$deps/mpv-android.stamp"
-echo "libmpv built: $src/buildscripts/prefix/arm64 (resolved revisions in $lock)"
+cores=$jobs ./buildall.sh --arch "$arch" mpv
+test -f "prefix/$arch/lib/libmpv.so"
+echo "$MPV_ANDROID_REV+$recipe" > "$stamp"
+rm -rf deps/*/"_build_$arch"  # hundreds of MB; everything needed is in the prefix
+echo "libmpv built: $src/buildscripts/prefix/$arch (resolved revisions in $lock)"

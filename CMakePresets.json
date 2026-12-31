@@ -83,7 +83,7 @@
       "name": "android-base",
       "hidden": true,
       "inherits": "base",
-      "description": "Android arm64 with clang-p2996 + NDK sysroot (docs/android-port-spec.md \u00a74.5). Use task android:configure.",
+      "description": "Android with clang-p2996 + NDK sysroot (docs/android-port-spec.md \u00a74.5). Use task android:configure.",
       "toolchainFile": "${sourceDir}/cmake/toolchains/android-clang-p2996.cmake",
       "cacheVariables": {
         "MPVX_PLATFORM": "android",
@@ -109,6 +109,15 @@
       "inherits": "android-base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "android-x86_64-debug",
+      "displayName": "Android x86_64 (debuggable, optimized)",
+      "inherits": "android-arm64-debug",
+      "description": "The debuggable build for Waydroid and x86_64 emulators.",
+      "cacheVariables": {
+        "MPVX_ANDROID_ABI": "x86_64"
       }
     },
     {
@@ -154,6 +163,10 @@
     {
       "name": "android-arm64-release",
       "configurePreset": "android-arm64-release"
+    },
+    {
+      "name": "android-x86_64-debug",
+      "configurePreset": "android-x86_64-debug"
     },
     {
       "name": "spike-clang-host",

@@ -381,6 +381,7 @@ Gradle does not invoke CMake: the native build stays under the existing presets 
 ### 4.5 Presets, ABIs, API Levels, Size
 
 - New presets `android-arm64-debug`, `android-arm64-release`, `android-arm64-hwasan` (inherit an `android-base` that sets `CMAKE_TOOLCHAIN_FILE`, `ANDROID_ABI=arm64-v8a`, `ANDROID_PLATFORM=android-29`, `MPVX_PLATFORM=android`, `MPVX_ENABLE_CLOUD`, `MPVX_BUILD_FUZZERS=OFF`, separate `binaryDir`). An `android-x86_64-debug` preset is optional for emulator UI work.
+- **x86_64 (2026-12-31), for testing only:** `PRESET=android-x86_64-debug` makes every `android:` task build for Waydroid and x86_64 emulators (`task android:apk PRESET=android-x86_64-debug` → `build/android/mpvx-debug-x86_64.apk`). It reuses the arm64 compiler and needs its own libc++, libmpv prefix and Rust target, plus `nasm` for ffmpeg's and dav1d's assembly. An APK holds one ABI. Phones and releases stay arm64.
 - **minSdk 29** (AAudio, AImageReader, AHardwareBuffer, `getrandom`, `posix_spawn` all available); **targetSdk** = the Play requirement current at release (check at Phase 3).
 - `-Wl,-z,max-page-size=16384` on everything we link; `task android:check:align` verifies every `.so` in the APK (including prebuilt libmpv) is 16 KB-aligned (C7).
 - Release: LTO, `-ffunction-sections -fdata-sections -Wl,--gc-sections`, strip with unstripped copies kept in `build/<preset>/symbols/` for symbolisation.
@@ -638,7 +639,7 @@ UI-launching tasks (`android:run`, `android:open`, `android:mirror`, `android:be
 | `android:setup` | Install pinned SDK components, NDK, Rust target, host `slint-compiler` | `prompt:` (downloads GBs) |
 | `android:deps` | Build/fetch libmpv, ffmpeg, curl, OpenSSL into `.deps/android/` | cached; `JOBS` |
 | `android:deps:clean` | Remove `.deps/android/` | `prompt:` |
-| `android:configure` / `android:build` | CMake preset (`PRESET=android-arm64-debug` default); Slint's Rust is built through Corrosion | `JOBS` |
+| `android:configure` / `android:build` | CMake preset (`PRESET=android-arm64-debug` default; `android-x86_64-debug` for Waydroid); Slint's Rust is built through Corrosion | `JOBS` |
 | `android:apk` / `android:apk:release` | Gradle packaging; release needs signing vars | |
 | `android:check:align` | 16 KB alignment of every `.so` in the APK | |
 | `android:deploy` | `android:apk`, then `android:install`; checks for a device before building | keeps app data |

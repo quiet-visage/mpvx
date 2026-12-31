@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the pinned Android toolchain at user level (no sudo):
-# JDK, SDK cmdline-tools + platform/build-tools/NDK, ninja, meson, gperf, Gradle, Rust.
+# JDK, SDK cmdline-tools + platform/build-tools/NDK, ninja, meson, gperf, nasm, Gradle, Rust.
 # Invoked only by `task android:setup` (docs/android-port-spec.md §13); reads android/toolchain.env.
 set -euo pipefail
 : "${ANDROID_SDK_ROOT:?}" "${ANDROID_TOOLS_DIR:?}" "${NDK_VERSION:?}" "${RUST_TOOLCHAIN:?}"
@@ -43,6 +43,14 @@ if [ ! -x "$tools/bin/gperf" ]; then
   (cd "$tmp/gperf-$GPERF_VERSION" && ./configure -q --prefix="$tools" && make -s -j"${JOBS:-2}" && make -s install)
 fi
 
+# nasm (ffmpeg's and dav1d's x86_64 assembly)
+if [ ! -x "$tools/bin/nasm" ]; then
+  echo "== nasm $NASM_VERSION"
+  dl "https://www.nasm.us/pub/nasm/releasebuilds/$NASM_VERSION/nasm-$NASM_VERSION.tar.gz" "$tmp/nasm.tgz"
+  tar -xzf "$tmp/nasm.tgz" -C "$tmp"
+  (cd "$tmp/nasm-$NASM_VERSION" && ./configure -q --prefix="$tools" && make -s -j"${JOBS:-2}" && make -s install)
+fi
+
 # Gradle (used once to generate the wrapper; the wrapper pins the version afterwards)
 if [ ! -x "$tools/gradle/bin/gradle" ]; then
   echo "== Gradle $GRADLE_VERSION"
@@ -72,6 +80,6 @@ if ! command -v rustup >/dev/null && [ ! -x "$HOME/.cargo/bin/rustup" ]; then
 fi
 export PATH="$HOME/.cargo/bin:$PATH"
 rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android
+rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android x86_64-linux-android
 
 echo "== done. Run: task android:doctor"

@@ -6,7 +6,12 @@ include("${CMAKE_CURRENT_LIST_DIR}/CPM.cmake")
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
 if(MPVX_PLATFORM STREQUAL "android")
     # Built by `task android:deps` from mpv-android's buildscripts (docs/android-port-spec.md §4.3).
-    set(MPVX_MPV_PREFIX "${CMAKE_SOURCE_DIR}/.deps/android/mpv-android/buildscripts/prefix/arm64"
+    if(ANDROID_ABI STREQUAL "x86_64")
+        set(_mpvx_mpv_arch x86_64)
+    else()
+        set(_mpvx_mpv_arch arm64)
+    endif()
+    set(MPVX_MPV_PREFIX "${CMAKE_SOURCE_DIR}/.deps/android/mpv-android/buildscripts/prefix/${_mpvx_mpv_arch}"
         CACHE PATH "Install prefix of the Android libmpv build")
     if(NOT EXISTS "${MPVX_MPV_PREFIX}/lib/libmpv.so")
         message(FATAL_ERROR "libmpv for Android not found in ${MPVX_MPV_PREFIX}: run task android:deps")
@@ -98,7 +103,7 @@ endif()
 
 # 2. Slint GUI Toolkit
 if(MPVX_PLATFORM STREQUAL "android")
-    # Built from source with Slint's own CMake (Corrosion + cargo for aarch64-linux-android). It
+    # Built from source with Slint's own CMake (Corrosion + cargo for the ABI's Rust target). It
     # selects the Android backend and the Skia renderer, and its runtime library provides
     # android_main, which calls our slint_main() (docs/android-port-spec.md §4.2).
     set(MPVX_SLINT_SOURCE_DIR "${CMAKE_SOURCE_DIR}/.deps/android/slint" CACHE PATH "Slint source checkout (task android:deps)")

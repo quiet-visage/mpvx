@@ -1,4 +1,4 @@
-# Android arm64 cross toolchain: the pinned clang-p2996 reflection compiler with its hermetic
+# Android cross toolchain (MPVX_ANDROID_ABI: arm64-v8a, or x86_64 for emulators and Waydroid): the pinned clang-p2996 reflection compiler with its hermetic
 # libc++ (std::__p2996), against the NDK sysroot (docs/android-port-spec.md §4.1, §4.5).
 # Built by `task android:toolchain`. Used by the android-* presets.
 #
@@ -7,9 +7,17 @@
 # keys off the NDK toolchain variables.
 
 set(CMAKE_SYSTEM_NAME Linux)
-set(CMAKE_SYSTEM_PROCESSOR aarch64)
 set(ANDROID ON)
-set(ANDROID_ABI arm64-v8a)
+set(MPVX_ANDROID_ABI arm64-v8a CACHE STRING "Android ABI: arm64-v8a or x86_64")
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES MPVX_ANDROID_ABI)
+if(MPVX_ANDROID_ABI STREQUAL "arm64-v8a")
+    set(CMAKE_SYSTEM_PROCESSOR aarch64)
+elseif(MPVX_ANDROID_ABI STREQUAL "x86_64")
+    set(CMAKE_SYSTEM_PROCESSOR x86_64)
+else()
+    message(FATAL_ERROR "MPVX_ANDROID_ABI must be arm64-v8a or x86_64, got '${MPVX_ANDROID_ABI}'")
+endif()
+set(ANDROID_ABI ${MPVX_ANDROID_ABI})
 set(MPVX_ANDROID_API 29 CACHE STRING "Android minSdk / API level the native code targets")
 set(ANDROID_PLATFORM android-${MPVX_ANDROID_API})
 
@@ -26,8 +34,10 @@ set(CMAKE_ANDROID_NDK "${MPVX_ANDROID_NDK}")
 set(ANDROID_NDK "${MPVX_ANDROID_NDK}")
 
 set(_ndk_tc "${MPVX_ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64")
-set(_target aarch64-linux-android${MPVX_ANDROID_API})
-set(_libcxx "${MPVX_CLANG_PREFIX}/android/aarch64")
+set(_target ${CMAKE_SYSTEM_PROCESSOR}-linux-android${MPVX_ANDROID_API})
+set(_libcxx "${MPVX_CLANG_PREFIX}/android/${CMAKE_SYSTEM_PROCESSOR}")
+# Each ABI's own libunwind.a; without this clang takes the arm64 one, next to its builtins.
+file(GLOB _unwind "${MPVX_CLANG_PREFIX}/lib/clang/*/lib/linux/${CMAKE_SYSTEM_PROCESSOR}")
 
 set(CMAKE_C_COMPILER "${MPVX_CLANG_PREFIX}/bin/clang")
 set(CMAKE_CXX_COMPILER "${MPVX_CLANG_PREFIX}/bin/clang++")
@@ -52,7 +62,7 @@ set(CMAKE_CXX_FLAGS_INIT "-fPIC -fno-limit-debug-info -nostdinc++ -isystem ${_li
 
 # libc++/libc++abi are linked statically and stay hidden (hermetic build), so they never clash with
 # the NDK libc++_shared.so that libmpv and Skia load into the same process.
-set(_link "-fuse-ld=lld -rtlib=compiler-rt -unwindlib=libunwind -nostdlib++ ${_libcxx}/lib/libc++.a -lm -ldl -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1")
+set(_link "-fuse-ld=lld -L${_unwind} -rtlib=compiler-rt -unwindlib=libunwind -nostdlib++ ${_libcxx}/lib/libc++.a -lm -ldl -Wl,-z,max-page-size=16384 -Wl,--build-id=sha1")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "${_link}")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "${_link} -Wl,--no-undefined")
 set(CMAKE_MODULE_LINKER_FLAGS_INIT "${_link}")
@@ -64,7 +74,8 @@ set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 
 # Rust (Slint's runtime library) links through the NDK's clang driver for the same API level.
-set(ENV{CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER} "${_ndk_tc}/bin/${_target}-clang")
-set(ENV{CC_aarch64_linux_android} "${_ndk_tc}/bin/${_target}-clang")
-set(ENV{CXX_aarch64_linux_android} "${_ndk_tc}/bin/${_target}-clang++")
-set(ENV{AR_aarch64_linux_android} "${_ndk_tc}/bin/llvm-ar")
+string(TOUPPER "${CMAKE_SYSTEM_PROCESSOR}" _cpu_upper)
+set(ENV{CARGO_TARGET_${_cpu_upper}_LINUX_ANDROID_LINKER} "${_ndk_tc}/bin/${_target}-clang")
+set(ENV{CC_${CMAKE_SYSTEM_PROCESSOR}_linux_android} "${_ndk_tc}/bin/${_target}-clang")
+set(ENV{CXX_${CMAKE_SYSTEM_PROCESSOR}_linux_android} "${_ndk_tc}/bin/${_target}-clang++")
+set(ENV{AR_${CMAKE_SYSTEM_PROCESSOR}_linux_android} "${_ndk_tc}/bin/llvm-ar")
